@@ -77,6 +77,7 @@ export function moveShapeHandle(
     return { lobes }
   }
   const tails = JSON.parse(JSON.stringify(layer.tails ?? [])) as NonNullable<Layer['tails']>
+  if (handle.kind === 'tip') delete tails[handle.index].anchor
   tails[handle.index][handle.kind] = normalized.map((v) => clamp(v, -4, 5)) as Point
   return { tails }
 }

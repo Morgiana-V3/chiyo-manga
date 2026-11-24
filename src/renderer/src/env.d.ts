@@ -5,7 +5,11 @@ declare global {
     chiyoCanvasPoints: (points: [number, number][]) => { x: number; y: number }[]
     chiyoFrontendError: () => string
     chiyoSetView: (options: ViewOptions) => ViewOptions
-    chiyoRenderPage: () => Promise<string>
+    chiyoRenderPage: (
+      pageId?: string,
+      panelId?: string,
+      view?: import('../../shared/layers').ArtworkView | 'edit-ink',
+    ) => Promise<string>
     chiyo: ChiyoApi
   }
 }

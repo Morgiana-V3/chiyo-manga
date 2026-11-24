@@ -1,5 +1,49 @@
 import type { Layer } from './model'
 
+export type ArtworkView = 'final' | 'visible' | 'draft' | 'sample-art' | 'sample-final'
+
+export function draftLayerIds(layers: Layer[]): Set<string> {
+  const ids = new Set(layers.filter((layer) => layer.draft).map((layer) => layer.id))
+  if (!ids.size) return ids
+  const children = new Map<string, string[]>()
+  for (const layer of layers) {
+    for (const parent of [layer.folderId, layer.parentId]) {
+      if (!parent) continue
+      const entries = children.get(parent)
+      if (entries) entries.push(layer.id)
+      else children.set(parent, [layer.id])
+    }
+  }
+  // A Set iterator also visits newly added descendants, once per id.
+  for (const id of ids) {
+    for (const child of children.get(id) ?? []) ids.add(child)
+  }
+  return ids
+}
+
+export function artworkLayers(layers: Layer[], view: ArtworkView): Layer[] {
+  if (view === 'visible') return layers
+  const drafts = draftLayerIds(layers)
+  if (view === 'draft')
+    return layers.filter((layer) => layer.kind === 'group' || drafts.has(layer.id))
+  if (view === 'sample-art')
+    return layers.filter((l) => !drafts.has(l.id) && l.kind !== 'text' && l.kind !== 'balloon')
+  return drafts.size ? layers.filter((layer) => !drafts.has(layer.id)) : layers
+}
+
+export function insertPanelArtwork(layers: Layer[], panel: Layer, image: Layer): void {
+  const index = layers.reduce(
+    (last, entry, i) =>
+      entry.parentId === panel.id &&
+      entry.kind === 'image' &&
+      (entry.folderId ?? null) === (panel.folderId ?? null)
+        ? Math.max(last, i)
+        : last,
+    layers.indexOf(panel),
+  )
+  layers.splice(index + 1, 0, image)
+}
+
 export function childrenOf(layers: Layer[], folderId: string | null = null): Layer[] {
   return layers.filter((layer) => (layer.folderId ?? null) === folderId)
 }

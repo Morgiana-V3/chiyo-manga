@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import ForegroundDialog from './ForegroundDialog.vue'
+import ReferenceViewPicker from './ReferenceViewPicker.vue'
 import { Plus, Search, Check, ImagePlus, Link, X } from 'lucide-vue-next'
 import { assetKinds, assetLabels, type Asset } from '../../../shared/model'
+import PanelSample from './PanelSample.vue'
+import AssetLocations from './AssetLocations.vue'
 import {
   state,
   selected,
@@ -9,16 +13,30 @@ import {
   assetUrl,
   placeAsset,
   bindReference,
+  candidateReview,
   execute,
 } from '../editor'
+import { isReference } from '../../../shared/draft-studio'
+const props = defineProps<{ work?: boolean }>()
 import { openMenu } from '../context-menu'
 function menu(event: MouseEvent, asset: Asset): void {
   inspectedId.value = asset.id
   openMenu(event, [
+    {
+      label: '与当前画稿比较',
+      disabled: selected.value?.kind !== 'image' || state.value?.busy,
+      run: () => {
+        candidateReview.value = {
+          assetId: asset.id,
+          targetLayerId: selected.value?.id,
+          sourceAssetId: selected.value?.assetId,
+        }
+      },
+    },
     { label: '放入当前页面', disabled: state.value?.busy, run: () => placeAsset(asset) },
     {
       label: '绑定为参考素材',
-      disabled: !selected.value || state.value?.busy,
+      disabled: props.work || !selected.value || state.value?.busy,
       run: () => bindReference(asset),
     },
     {
@@ -28,9 +46,15 @@ function menu(event: MouseEvent, asset: Asset): void {
     },
   ])
 }
+const matteAsset = ref<Asset>()
 const filter = ref<Asset['kind'] | 'all'>('all')
 const query = ref('')
 const inspectedId = ref<string>()
+const viewId = ref('')
+const grayscale = ref(true)
+watch(inspectedId, () => {
+  viewId.value = ''
+})
 const inspected = computed(() =>
   state.value?.project.assets.find((asset) => asset.id === inspectedId.value),
 )
@@ -38,6 +62,7 @@ const assets = computed(
   () =>
     state.value?.project.assets.filter(
       (asset) =>
+        isReference(state.value!.project, asset) !== !!props.work &&
         (filter.value === 'all' || asset.kind === filter.value) &&
         `${asset.name} ${asset.notes}`.toLowerCase().includes(query.value.toLowerCase()),
     ) ?? [],
@@ -54,19 +79,33 @@ function adopt(): void {
     void execute({ type: 'asset.update', id: inspected.value.id, patch: { adopted: true } })
   }
 }
+async function moveAsset() {
+  if (!inspected.value) return
+  await execute({
+    type: 'asset.update',
+    id: inspected.value.id,
+    patch: { libraryRole: props.work ? 'reference' : 'work' },
+  })
+  if (!state.value?.busy) inspectedId.value = undefined
+}
 function importSelected(): void {
-  void importAssets(filter.value === 'all' ? 'character' : filter.value)
+  if (props.work) {
+    filter.value = 'artwork'
+    void importAssets('artwork', undefined, 'work')
+  } else {
+    void importAssets(filter.value === 'all' ? 'character' : filter.value)
+  }
 }
 </script>
 
 <template>
   <section class="asset-library">
     <div class="section-heading">
-      <h2>素材库</h2>
+      <h2>{{ work ? '制作记录' : '素材库' }}</h2>
       <button
         class="icon-button"
-        title="导入素材"
-        aria-label="导入素材"
+        :title="work ? '导入工作画稿' : '导入参考素材'"
+        :aria-label="work ? '导入工作画稿' : '导入参考素材'"
         :disabled="state?.busy"
         @click="importSelected"
       >
@@ -99,14 +138,24 @@ function importSelected(): void {
       class="empty-state"
     >
       <ImagePlus :size="28" />
-      <p>{{ query ? '没有匹配的素材' : '暂无参考素材' }}</p>
+      <p>{{ query ? '没有匹配的素材' : work ? '暂无工作图' : '暂无参考素材' }}</p>
       <button
-        v-if="!query"
+        v-if="!query && !work"
         @click="importSelected"
       >
         导入图片
       </button>
     </div>
+    <details v-if="work && state?.project.generations.length">
+      <summary>生成任务（{{ state.project.generations.length }}）</summary>
+      <p
+        v-for="g in [...state.project.generations].reverse()"
+        :key="g.id"
+      >
+        {{ g.input.purpose === 'page-draft' ? '整页草稿' : g.input.provider }} · {{ g.status }} ·
+        {{ g.message }}
+      </p>
+    </details>
     <div class="asset-grid">
       <button
         v-for="asset in assets"
@@ -146,6 +195,7 @@ function importSelected(): void {
           <X :size="14" />
         </button>
       </div>
+      <button @click="moveAsset">{{ work ? '由作者收录为参考素材' : '移入工作图区' }}</button>
       <img
         class="asset-preview"
         :src="assetUrl(inspected.id)"
@@ -183,9 +233,84 @@ function importSelected(): void {
         {{ inspected.width }} × {{ inspected.height }} · v{{ inspected.version }} ·
         {{ inspected.adopted ? '采用版' : '候选版' }}
       </p>
+      <button
+        :disabled="state?.busy"
+        @click="matteAsset = inspected"
+      >
+        {{ inspected.matte ? '重调白底提取' : '提取白底前景' }}
+      </button>
+      <button
+        v-if="
+          inspected.matte &&
+          selected?.kind === 'image' &&
+          !selected.sourceCrop &&
+          !selected.sample &&
+          !selected.detailTone &&
+          selected.assetId !== inspected.id &&
+          (selected.assetId === inspected.matte.sourceId ||
+            state?.project.assets.find((a) => a.id === selected?.assetId)?.matte?.sourceId ===
+              inspected.matte.sourceId)
+        "
+        :disabled="state?.busy"
+        @click="
+          execute({
+            type: 'image.replace',
+            id: selected.id,
+            sourceAssetId: selected.assetId!,
+            assetId: inspected.id,
+            useMatteOutline: true,
+          })
+        "
+      >
+        按透明轮廓替换所选画稿
+      </button>
+      <PanelSample
+        v-if="inspected.panelSample"
+        :key="'sample-' + inspected.id"
+        :asset="inspected"
+      />
+      <AssetLocations
+        :key="inspected.id"
+        :asset="inspected"
+      />
+      <details>
+        <summary>设计稿取景</summary>
+        <ReferenceViewPicker
+          :key="inspected.id"
+          v-model="viewId"
+          :asset="inspected"
+          label="设计稿"
+        />
+        <template v-if="inspected.referenceViews?.some((v) => v.id === viewId)">
+          <label
+            ><input
+              v-model="grayscale"
+              type="checkbox"
+            />转为黑白画稿</label
+          >
+          <button
+            :disabled="state?.busy || selected?.kind !== 'panel'"
+            @click="
+              placeAsset(
+                inspected,
+                selected,
+                inspected.referenceViews?.find((v) => v.id === viewId),
+                grayscale,
+              )
+            "
+          >
+            用此取景铺入所选格
+          </button>
+        </template>
+      </details>
       <div class="button-row">
         <button @click="placeAsset(inspected)"><ImagePlus :size="14" />放入画布</button
-        ><button @click="bindReference(inspected)"><Link :size="14" />绑定参考</button>
+        ><button
+          v-if="!work"
+          @click="bindReference(inspected)"
+        >
+          <Link :size="14" />绑定参考
+        </button>
       </div>
       <button
         v-if="!inspected.adopted"
@@ -207,5 +332,18 @@ function importSelected(): void {
         <p class="muted">{{ inspected.sourceName }}</p>
       </details>
     </div>
+    <ForegroundDialog
+      v-if="matteAsset"
+      :asset="matteAsset"
+      @close="matteAsset = undefined"
+      @saved="
+        (id) => {
+          inspectedId = id
+          query = ''
+          filter = 'all'
+          matteAsset = undefined
+        }
+      "
+    />
   </section>
 </template>

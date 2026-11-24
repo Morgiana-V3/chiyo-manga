@@ -209,7 +209,12 @@ function toggle(id: string): void {
               : icons[row.layer.kind]
           "
           :size="14"
-        /><span>{{ row.layer.name }}</span>
+        /><span>{{ row.layer.name }}</span
+        ><small
+          v-if="row.layer.draft"
+          title="仅供编辑与构图"
+          >草稿</small
+        >
       </button>
       <button
         class="icon-button"

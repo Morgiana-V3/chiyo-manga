@@ -1,21 +1,47 @@
 import { defaultTail } from '../../shared/balloon-geometry'
-import { computed, ref } from 'vue'
+import { isReference } from '../../shared/draft-studio'
+import { computed, ref, watch } from 'vue'
 import {
   activePage,
   makeLayer,
   type Action,
   type Asset,
+  type ReferenceView,
   type HostState,
   type Layer,
   type ChiyoApi,
 } from '../../shared/model'
 
 export const state = ref<HostState>()
+export const canvasEditPanelId = ref<string>()
+export const referenceLibrary = computed(() => {
+  const project = state.value?.project
+  return project?.assets.filter((asset) => isReference(project, asset)) ?? []
+})
+export const characterDesigns = computed(() =>
+  referenceLibrary.value.filter((asset) => asset.kind === 'character'),
+)
 export const error = ref('')
 export const notice = ref('')
 export const page = computed(() => (state.value ? activePage(state.value.project) : undefined))
 export const selected = computed(() =>
   page.value?.layers.find((layer) => layer.id === state.value?.project.selectedId),
+)
+export const candidateReview = ref<{
+  assetId: string
+  targetLayerId?: string
+  sourceAssetId?: string
+}>()
+export const activeRegionId = ref<string>()
+export const activeRegion = computed(() =>
+  selected.value?.regions?.find((region) => region.id === activeRegionId.value),
+)
+export const regionGenerationRequest = ref(0)
+watch(
+  () => `${state.value?.project.id}:${selected.value?.id}`,
+  () => {
+    activeRegionId.value = undefined
+  },
 )
 let queue = Promise.resolve()
 
@@ -91,27 +117,52 @@ export async function file(command: Parameters<ChiyoApi['file']>[0]): Promise<vo
     state.value = await window.chiyo.file(command)
   })
 }
-export async function importAssets(kind: Asset['kind'], familyId?: string): Promise<void> {
+export async function importAssets(
+  kind: Asset['kind'],
+  familyId?: string,
+  role?: Asset['libraryRole'],
+): Promise<void> {
   await run(async () => {
-    state.value = await window.chiyo.importAssets(kind, familyId)
+    state.value = await window.chiyo.importAssets(kind, familyId, role)
   })
 }
-export function placeAsset(asset: Asset): void {
-  const panel = selected.value?.kind === 'panel' ? selected.value : undefined
+export async function placeAsset(
+  asset: Asset,
+  destination = selected.value,
+  view?: ReferenceView,
+  grayscale?: boolean,
+): Promise<boolean> {
+  const panel = destination?.kind === 'panel' ? destination : undefined
   const width = Math.min(700, asset.width)
   const layer = makeLayer('image', {
-    name: asset.name,
+    name: view ? (asset.name + ' · ' + view.name).slice(0, 200) : asset.name,
     assetId: asset.id,
     x: panel?.x ?? 80,
     y: panel?.y ?? 80,
     width: panel?.width ?? width,
     height: panel?.height ?? (width * asset.height) / asset.width,
+    rotation: panel?.rotation ?? 0,
     parentId: panel?.id,
-    folderId: selected.value?.kind === 'group' ? selected.value.id : selected.value?.folderId,
-    referenceIds: asset.kind === 'artwork' ? [] : [asset.id],
+    folderId: destination?.kind === 'group' ? destination.id : destination?.folderId,
+    referenceIds:
+      asset.kind !== 'artwork' && referenceLibrary.value.some((a) => a.id === asset.id)
+        ? [asset.id]
+        : [],
     strokeWidth: 0,
+    ...(view
+      ? {
+          grayscale,
+          sourceCrop: [
+            view.left / asset.width,
+            view.top / asset.height,
+            (view.left + view.width) / asset.width,
+            (view.top + view.height) / asset.height,
+          ] as [number, number, number, number],
+        }
+      : {}),
   })
-  void execute({ type: 'layer.add', layer })
+  await execute({ type: 'layer.add', layer, placeInPanel: !!panel })
+  return page.value?.layers.some((item) => item.id === layer.id) ?? false
 }
 export function bindReference(asset: Asset): void {
   if (!selected.value) {

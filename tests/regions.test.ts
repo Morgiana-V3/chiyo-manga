@@ -1,0 +1,271 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import sharp from 'sharp'
+import { applyAction } from '../src/shared/actions'
+import { createProject, makeLayer, type Asset, type Action } from '../src/shared/model'
+import { imagePoint, type Region } from '../src/shared/regions'
+import { renderRegionMask } from '../src/main/region-mask'
+import { designCutout } from '../src/shared/design-cutout'
+import { assetUsages } from '../src/shared/asset-usage'
+
+function setup() {
+  const project = createProject()
+  const asset: Asset = {
+    id: crypto.randomUUID(),
+    familyId: crypto.randomUUID(),
+    name: '原图',
+    kind: 'artwork',
+    notes: '',
+    version: 1,
+    adopted: false,
+    width: 200,
+    height: 100,
+    sha256: '0'.repeat(64),
+    sourceName: 'original.png',
+    createdAt: '',
+    provenance: '',
+  }
+  project.assets.push(asset)
+  const layer = makeLayer('image', { assetId: asset.id, x: 0, y: 0, width: 100, height: 100 })
+  project.pages[0].layers.push(layer)
+  const region: Region = {
+    id: crypto.randomUUID(),
+    name: '人物',
+    kind: 'character',
+    state: '睡衣',
+    notes: '保留姿势',
+    referenceIds: [],
+    points: [
+      [0.25, 0.2],
+      [0.75, 0.2],
+      [0.75, 0.8],
+      [0.25, 0.8],
+    ],
+  }
+  return { project, asset, layer, region }
+}
+test('跨页使用位置保留版本、草稿和选区来源，并能定位到准确图层', () => {
+  const { project, asset, layer, region } = setup()
+  const next = { ...asset, id: crypto.randomUUID(), version: 2 }
+  project.assets.push(next)
+  const folder = makeLayer('group', { draft: true, visible: false })
+  const copy = makeLayer('image', {
+    folderId: folder.id,
+    assetId: next.id,
+    regions: [{ ...region, referenceIds: [asset.id] }],
+  })
+  const second = { ...project.pages[0], id: crypto.randomUUID(), layers: [folder, copy] }
+  project.pages.push(second)
+  const usages = assetUsages(project, next)
+  assert.deepEqual(
+    usages.map((u) => [u.pageNumber, u.kind, u.otherVersion, u.draft, u.hidden]),
+    [
+      [1, '画稿', true, false, false],
+      [2, '画稿', false, true, true],
+      [2, '选区参考', true, true, true],
+    ],
+  )
+  assert.equal(usages[2].regionId, region.id)
+  const location = { type: 'page.select' as const, id: second.id, layerId: copy.id }
+  assert.equal(applyAction(project, location).selectedId, copy.id)
+  assert.throws(() => applyAction(project, { ...location, layerId: layer.id }))
+})
+
+test('取样修补沿用原格和遮罩，阻止越界、反选、陈旧底稿与锁定操作', () => {
+  const { project, layer, asset, region } = setup()
+  layer.rotation = 18
+  layer.sourceCrop = [0.1, 0.1, 0.8, 0.9]
+  region.holes = [
+    [
+      [0.4, 0.4],
+      [0.45, 0.4],
+      [0.42, 0.45],
+    ],
+  ]
+  layer.regions = [region]
+  const action: Action = {
+    type: 'layer.extract',
+    id: layer.id,
+    regionId: region.id,
+    sourceAssetId: asset.id,
+    newLayerId: crypto.randomUUID(),
+    sample: { dx: -9, dy: 8, tone: [-2, 0, 3] },
+  }
+  const patch = applyAction(project, action).pages[0].layers[1]
+  assert.deepEqual(patch.sample, action.sample)
+  assert.deepEqual(patch.imageMask?.holes, region.holes)
+  assert.deepEqual(patch.sourceCrop, layer.sourceCrop)
+  assert.equal(patch.rotation, 18)
+  assert.throws(
+    () => applyAction(project, { ...action, sourceAssetId: crypto.randomUUID() }),
+    /底稿/,
+  )
+  assert.throws(
+    () => applyAction(project, { ...action, sample: { ...action.sample!, dx: 100 } }),
+    /超出/,
+  )
+  region.inverted = true
+  assert.throws(() => applyAction(project, action), /无效/)
+  region.inverted = false
+  layer.locked = true
+  assert.throws(() => applyAction(project, action), /锁定/)
+})
+
+test('选区转换考虑 cover 裁切、缩放与旋转', () => {
+  const { layer, asset } = setup()
+  assert.deepEqual(imagePoint(layer, asset, [0, 50]), [0.25, 0.5])
+  assert.deepEqual(imagePoint(layer, asset, [100, 50]), [0.75, 0.5])
+  assert.deepEqual(imagePoint({ ...layer, rotation: 90 }, asset, [50, 0]), [0.25, 0.5])
+})
+test('设计稿贴片按原始像素宽高比缩放，保留版本、遮罩和落点', () => {
+  const { asset, project, region } = setup()
+  const page = project.pages[0]
+  const id = crypto.randomUUID()
+  const image = designCutout(asset, page, region.points, [0.2, 0.3], 50, true, id)!
+  assert.equal(image.assetId, asset.id)
+  assert.equal(image.grayscale, true)
+  assert.deepEqual(image.imageMask?.points, region.points)
+  assert.deepEqual(image.referenceIds, [asset.id])
+  assert.ok(Math.abs(image.height - 30) < 1e-10)
+  assert.equal(image.x + image.width / 2, page.width * 0.2)
+  assert.equal(image.y + image.height / 2, page.height * 0.3)
+  assert.equal(designCutout(asset, page, [], [0.2, 0.3], 50, true, id), undefined)
+})
+test('选区存储、独立提取与原图保留；锁定和引用校验', () => {
+  const { project, layer, region } = setup()
+  const saved = applyAction(project, { type: 'region.set', id: layer.id, region })
+  assert.equal(project.pages[0].layers[0].regions, undefined)
+  const extracted = applyAction(saved, {
+    type: 'layer.extract',
+    id: layer.id,
+    regionId: region.id,
+    newLayerId: crypto.randomUUID(),
+  })
+  assert.equal(extracted.pages[0].layers.length, 2)
+  assert.deepEqual(extracted.pages[0].layers[1].imageMask?.points, region.points)
+  assert.equal(extracted.pages[0].layers[0].assetId, layer.assetId)
+  assert.throws(
+    () =>
+      applyAction(saved, {
+        type: 'region.set',
+        id: layer.id,
+        region: { ...region, referenceIds: [crypto.randomUUID()] },
+      }),
+    /素材/,
+  )
+  const locked = applyAction(saved, { type: 'layer.update', id: layer.id, patch: { locked: true } })
+  assert.throws(
+    () => applyAction(locked, { type: 'region.remove', id: layer.id, regionId: region.id }),
+    /未锁定/,
+  )
+})
+test('同源特写保留原件、目标格与旋转后的选区坐标', () => {
+  const { project, layer, asset, region } = setup()
+  const panel = makeLayer('panel', { x: 0, y: 0, width: 100, height: 100, rotation: 90 })
+  project.pages[0].layers.push(panel)
+  const saved = applyAction(project, { type: 'region.set', id: layer.id, region })
+  const action: Action = {
+    type: 'region.to-panel',
+    id: layer.id,
+    regionId: region.id,
+    sourceAssetId: asset.id,
+    newLayerId: crypto.randomUUID(),
+    panelId: panel.id,
+  }
+  const result = applyAction(saved, action)
+  const detail = result.pages[0].layers[2]
+  assert.equal(detail.assetId, asset.id)
+  assert.equal(detail.parentId, panel.id)
+  assert.equal(detail.id, result.selectedId)
+  assert.deepEqual(detail.sourceCrop, [0.25, 0.2, 0.75, 0.8])
+  assert.deepEqual(imagePoint(detail, asset, [50, 0]), [0.35, 0.5])
+  assert.deepEqual(result.assets, saved.assets)
+  assert.deepEqual(result.pages[0].layers[0], saved.pages[0].layers[0])
+  assert.throws(() => applyAction(saved, { ...action, sourceAssetId: crypto.randomUUID() }), /变化/)
+  assert.throws(() => applyAction(saved, { ...action, panelId: layer.id }), /漫画格/)
+  const inverted = applyAction(saved, {
+    type: 'region.set',
+    id: layer.id,
+    region: { ...region, inverted: true },
+  })
+  assert.throws(() => applyAction(inverted, action), /正选/)
+})
+test('候选采用保持几何与选区，保留历史，拒绝陈旧版本与不匹配尺寸', () => {
+  const { project, asset, layer, region } = setup()
+  const next = { ...asset, id: crypto.randomUUID(), name: '候选' }
+  project.assets.push(next)
+  const saved = applyAction(project, { type: 'region.set', id: layer.id, region })
+  const action: Action = {
+    type: 'image.replace',
+    id: layer.id,
+    sourceAssetId: asset.id,
+    assetId: next.id,
+  }
+  const result = applyAction(saved, action)
+  assert.equal(result.pages[0].layers[0].assetId, next.id)
+  assert.deepEqual(result.pages[0].layers[0].regions, [region])
+  assert.deepEqual(result.pages[0].layers[0].imageVersions, [asset.id])
+  assert.equal(result.pages[0].layers[0].width, layer.width)
+  assert.throws(() => applyAction(result, action), /已经变化/)
+  project.assets[1].width = 300
+  assert.throws(() => applyAction(project, action), /像素尺寸/)
+})
+test('局部核对记录只写入指定页面，保留同页其他记录并验证参考素材', () => {
+  const { project, asset } = setup()
+  const pageId = project.activePageId
+  const action: Extract<Action, { type: 'proof.set' }> = {
+    type: 'proof.set',
+    pageId,
+    proof: {
+      id: crypto.randomUUID(),
+      referenceId: asset.id,
+      referenceHash: asset.sha256,
+      pageHash: '1'.repeat(64),
+      referenceFocus: [0.25, 0.7],
+      pageFocus: [0.55, 0.3],
+      referenceSpan: 198,
+      pageSpan: 90,
+      verdict: 'revise',
+      note: '复核发夹轮廓',
+    },
+  }
+  const first = applyAction(project, action)
+  const second = { ...action.proof, id: crypto.randomUUID(), note: '核对手提包' }
+  const both = applyAction(first, { ...action, proof: second })
+  const updated = applyAction(both, { ...action, proof: { ...action.proof, verdict: 'match' } })
+  assert.equal(updated.pages[0].proofs?.length, 2)
+  assert.deepEqual(
+    applyAction(updated, { type: 'proof.remove', pageId, id: action.proof.id }).pages[0].proofs,
+    [second],
+  )
+  assert.throws(() => applyAction(first, { ...action, pageId: crypto.randomUUID() }), /页面已切换/)
+  assert.throws(
+    () =>
+      applyAction(first, {
+        ...action,
+        proof: { ...action.proof, referenceId: crypto.randomUUID() },
+      }),
+    /设计稿不存在/,
+  )
+})
+test('实际 PNG 蒙版像素验证：白色选区、黑色挖空及反选', async () => {
+  const { region } = setup()
+  region.holes = [
+    [
+      [0.4, 0.4],
+      [0.6, 0.4],
+      [0.6, 0.6],
+      [0.4, 0.6],
+    ],
+  ]
+  for (const inverted of [false, true]) {
+    const png = await renderRegionMask({ ...region, inverted }, 200, 100)
+    const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true })
+    const pixel = (x: number, y: number) => data[(y * info.width + x) * info.channels]
+    assert.equal(pixel(60, 30), inverted ? 0 : 255)
+    assert.equal(pixel(100, 50), inverted ? 255 : 0)
+    assert.equal(pixel(5, 5), inverted ? 255 : 0)
+    assert.equal(info.width, 200)
+    assert.equal(info.height, 100)
+  }
+})

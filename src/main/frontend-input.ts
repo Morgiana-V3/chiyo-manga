@@ -20,7 +20,7 @@ export function frontendInput(window: BrowserWindow, store: ProjectStore) {
     const modifiers: 'shift'[] = request.shift ? ['shift'] : []
     try {
       const points: { x: number; y: number }[] = await window.webContents.executeJavaScript(
-        `window.chiyoCanvasPoints(${JSON.stringify([request.from, request.to])})`,
+        `window.chiyoCanvasPoints(${JSON.stringify([request.from, ...(request.via ?? []), request.to])})`,
       )
       if (store.busy || store.editing || store.project.revision !== request.expected_revision)
         throw new Error('前台状态已变化，请读取新上下文')
@@ -34,17 +34,24 @@ export function frontendInput(window: BrowserWindow, store: ProjectStore) {
         clickCount: 1,
         modifiers,
       })
-      for (let step = 1; step <= 16; step++) {
-        await new Promise((resolve) => setTimeout(resolve, request.step_delay_ms))
-        last = {
-          x: Math.round(points[0].x + ((points[1].x - points[0].x) * step) / 16),
-          y: Math.round(points[0].y + ((points[1].y - points[0].y) * step) / 16),
+      const steps = Math.max(1, Math.ceil(16 / (points.length - 1)))
+      for (let index = 1; index < points.length; index++) {
+        for (let step = 1; step <= steps; step++) {
+          await new Promise((resolve) => setTimeout(resolve, request.step_delay_ms))
+          last = {
+            x: Math.round(
+              points[index - 1].x + ((points[index].x - points[index - 1].x) * step) / steps,
+            ),
+            y: Math.round(
+              points[index - 1].y + ((points[index].y - points[index - 1].y) * step) / steps,
+            ),
+          }
+          window.webContents.sendInputEvent({
+            type: 'mouseMove',
+            ...last,
+            modifiers: [...modifiers, 'leftbuttondown'],
+          })
         }
-        window.webContents.sendInputEvent({
-          type: 'mouseMove',
-          ...last,
-          modifiers: [...modifiers, 'leftbuttondown'],
-        })
       }
       window.webContents.sendInputEvent({
         type: 'mouseUp',

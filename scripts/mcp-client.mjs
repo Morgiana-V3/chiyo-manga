@@ -1,18 +1,32 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { join } from 'node:path'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { mkdirSync, writeFileSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 // Diagnostic client for the current desktop host. It never starts another host.
 const request = JSON.parse(process.argv[2])
 const reportDirectory = process.env.CHIYO_REPORT_DIR || join(tmpdir(), 'chiyo-v01-acceptance')
 mkdirSync(reportDirectory, { recursive: true })
-const child = spawn(
-  process.execPath,
-  ['scripts/mcp-bridge.mjs', join(process.env.APPDATA, 'chiyo-manga-dev', 'bridge.json')],
-  { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true },
-)
+const profile = join(process.env.APPDATA, 'chiyo-manga-dev')
+const candidates = readdirSync(profile)
+  .filter((name) => /^bridge-\d+\.json$/.test(name))
+  .map((name) => join(profile, name))
+  .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
+const descriptor =
+  candidates.find((path) => {
+    try {
+      const entry = JSON.parse(readFileSync(path, 'utf8'))
+      process.kill(entry.pid, 0)
+      return resolve(entry.root).toLowerCase() === resolve('.').toLowerCase()
+    } catch {
+      return false
+    }
+  }) ?? join(profile, 'bridge.json')
+const child = spawn(process.execPath, ['scripts/mcp-bridge.mjs', descriptor], {
+  stdio: ['pipe', 'pipe', 'inherit'],
+  windowsHide: true,
+})
 const pending = new Map()
 const lines = createInterface({ input: child.stdout })
 let sequence = 0

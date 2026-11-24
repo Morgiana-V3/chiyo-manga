@@ -24,3 +24,8 @@ SVG 为画布、效果及文字的统一渲染基础，裁切几何由 `PanelCli
 `canvas-geometry.ts` 只计算拖动预览补丁，松手经 layer.update 提交一次；取消不写入。`balloon-text.ts` 使用实际系统字体测量并二分查找可容纳字号，避免长对白逐字号遍历。样式控件使用 Less。
 
 MCP 视图操作调用当前 Renderer 的窄函数与已有 Vue refs；`frontend-input.ts` 只向当前 BrowserWindow 发送鼠标输入，不建立编辑器状态。画布操作回执最多 128 条。所有工程改动最终仍由 ProjectStore 执行。MCP 必须在加载 Renderer 前建立，使前端加载失败时仍能读取真实工程上下文、保存与正常关闭。
+
+
+v0.5 的选区是画稿图层中的可选 regions，原图归一化坐标使移动、旋转、缩放与跨页复制不丢绑定。region-actions.ts 提供保存、删除、提取和版本替换的共享领域入口；提取只增加引用原素材的 imageMask 图层。ImageArtwork 与 RegionOverlay 使用相同黑白蒙版语义，画布/缩略图/导出共用实际图像渲染。region-mask.ts 将共享 maskSvg 栅格化为原图尺寸二值 PNG，供导出与真实重绘共用。
+
+候选比较是只读视图，采用统一走 image.replace；当前版本与尺寸检查避免陈旧候选覆盖已改动的画稿。regionId 选中状态只在工程/图层身份改变时清除，普通 revision 更新保留选区。生成记录保存蒙版快照、原始回执和原始 PNG；经 get_operation 确认 failed 的操作更新为失败，不自动重放。

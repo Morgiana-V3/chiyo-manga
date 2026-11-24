@@ -1,8 +1,14 @@
 <script setup lang="ts">
+import DraftStudio from './components/DraftStudio.vue'
+import StoryImport from './components/StoryImport.vue'
+import ArtworkPages from './components/ArtworkPages.vue'
+import LetteringDesk from './components/LetteringDesk.vue'
+import BookReader from './components/BookReader.vue'
 import { ref, watch, onMounted, onUnmounted } from 'vue'
 import {
   MousePointer2,
   Scissors,
+  Lasso,
   Spline,
   Hand,
   PanelsTopLeft,
@@ -13,30 +19,32 @@ import {
   ScanLine,
   Undo2,
   Redo2,
-  Plus,
   ZoomIn,
   ZoomOut,
   Frame,
   X,
 } from 'lucide-vue-next'
 import { makeLayer, type Layer } from '../../shared/model'
+import PageStrip from './components/PageStrip.vue'
 import {
   state,
+  activeRegionId,
+  canvasEditPanelId,
+  candidateReview,
   page,
   selected,
   error,
   notice,
   execute,
   file,
-  importAssets,
   addLayer,
   run,
 } from './editor'
+import StoryboardPanel from './components/StoryboardPanel.vue'
+import CandidateReview from './components/CandidateReview.vue'
 import PageCanvas from './components/PageCanvas.vue'
-import LayerArtwork from './components/LayerArtwork.vue'
 import LayerTree from './components/LayerTree.vue'
 import AppMenu from './components/AppMenu.vue'
-import PanelClips from './components/PanelClips.vue'
 import AssetLibrary from './components/AssetLibrary.vue'
 import ObjectInspector from './components/ObjectInspector.vue'
 import AgentPanel from './components/AgentPanel.vue'
@@ -57,6 +65,49 @@ const zoom = ref(0.4)
 const splitGap = ref(20)
 const showGuides = ref(true)
 const rightTab = ref('properties')
+type Desk = 'script' | 'draft' | 'artwork' | 'lettering' | 'reader'
+const desk = ref<Desk>()
+function chooseTask(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const task = select.value
+  select.value = ''
+  if (task === 'draw') {
+    leftTab.value = 'story'
+    rightTab.value = 'properties'
+    tool.value = 'panel'
+  } else if (task === 'revise') {
+    rightTab.value = 'properties'
+    const panel =
+      selected.value?.kind === 'panel'
+        ? selected.value
+        : page.value?.layers.find((l) => l.kind === 'panel' && l.id === selected.value?.parentId)
+    if (panel) {
+      if (selected.value?.id !== panel.id) void execute({ type: 'selection.set', id: panel.id })
+      canvasEditPanelId.value = panel.id
+      tool.value = 'select'
+    } else {
+      tool.value = 'edit-frame'
+    }
+  } else if (task === 'generate') {
+    leftTab.value = 'assets'
+    rightTab.value = 'generation'
+    tool.value = 'select'
+  } else if (
+    task === 'script' ||
+    task === 'draft' ||
+    task === 'artwork' ||
+    task === 'lettering' ||
+    task === 'reader'
+  ) {
+    desk.value = task
+  }
+}
+watch(
+  () => state.value?.project.id,
+  () => {
+    desk.value = undefined
+  },
+)
 const leftTab = ref('assets')
 const canvas = ref<InstanceType<typeof PageCanvas>>()
 let unsubscribe: (() => void) | undefined
@@ -65,6 +116,7 @@ const tools = [
   { id: 'hand', label: '抓手平移 (H / 空格 / 中键)', icon: Hand },
   { id: 'panel', label: '绘制漫画格 (F)', icon: PanelsTopLeft },
   { id: 'knife', label: '切分漫画格 (K)', icon: Scissors },
+  { id: 'region', label: '圈选画稿区域 (R)', icon: Lasso },
   { id: 'nodes', label: '编辑轮廓与尾巴 (N)', icon: Spline },
   { id: 'balloon', label: '添加气泡 (B)', icon: MessageCircle },
   { id: 'text', label: '添加文字 (T)', icon: Type },
@@ -79,20 +131,6 @@ function useTool(id: string): void {
   } else {
     tool.value = id
   }
-}
-function addPage(): void {
-  if (!page.value || !state.value) {
-    return
-  }
-  void execute({
-    type: 'page.add',
-    page: {
-      ...JSON.parse(JSON.stringify(page.value)),
-      id: crypto.randomUUID(),
-      name: `第 ${state.value.project.pages.length + 1} 页`,
-      layers: [],
-    },
-  })
 }
 async function template(): Promise<void> {
   if (!page.value || page.value.layers.length) {
@@ -189,6 +227,7 @@ function shortcut(event: KeyboardEvent): void {
     f: 'panel',
     k: 'knife',
     n: 'nodes',
+    r: 'region',
     b: 'balloon',
     t: 'text',
     p: 'pen',
@@ -203,6 +242,28 @@ function shortcut(event: KeyboardEvent): void {
 }
 onMounted(async () => {
   window.chiyoSetView = (options) => {
+    if (options.reviewAssetId !== undefined) {
+      if (
+        options.reviewAssetId &&
+        !state.value?.project.assets.some((asset) => asset.id === options.reviewAssetId)
+      )
+        throw new Error('候选素材不存在')
+      candidateReview.value = options.reviewAssetId
+        ? {
+            assetId: options.reviewAssetId,
+            targetLayerId: selected.value?.id,
+            sourceAssetId: selected.value?.assetId,
+          }
+        : undefined
+    }
+    if (options.regionId !== undefined) {
+      if (
+        options.regionId &&
+        !selected.value?.regions?.some((region) => region.id === options.regionId)
+      )
+        throw new Error('当前画稿中没有这个选区')
+      activeRegionId.value = options.regionId ?? undefined
+    }
     if (options.tool) tool.value = options.tool
     if (options.leftTab) leftTab.value = options.leftTab
     if (options.rightTab) rightTab.value = options.rightTab
@@ -258,6 +319,31 @@ onUnmounted(() => {
     "
   >
     <ContextMenu />
+    <CandidateReview
+      v-if="candidateReview"
+      v-bind="candidateReview"
+      @close="candidateReview = undefined"
+    />
+    <DraftStudio
+      v-if="desk === 'draft'"
+      @close="desk = undefined"
+    />
+    <StoryImport
+      v-if="desk === 'script'"
+      @close="desk = undefined"
+    />
+    <ArtworkPages
+      v-if="desk === 'artwork'"
+      @close="desk = undefined"
+    />
+    <LetteringDesk
+      v-if="desk === 'lettering'"
+      @close="desk = undefined"
+    />
+    <BookReader
+      v-if="desk === 'reader'"
+      @close="desk = undefined"
+    />
     <AppMenu
       @fit="canvas?.fit()"
       @zoom="canvas?.setZoom($event)"
@@ -301,54 +387,33 @@ onUnmounted(() => {
       :style="layout.style.value"
     >
       <aside class="left-sidebar">
-        <section class="pages-section">
-          <div class="section-heading">
-            <h2>页面</h2>
-            <button
-              class="icon-button"
-              aria-label="添加页面"
-              title="添加页面"
-              :disabled="state.busy"
-              @click="addPage"
-            >
-              <Plus :size="16" />
-            </button>
-          </div>
-          <div class="page-strip">
-            <button
-              v-for="entry in state.project.pages"
-              :key="entry.id"
-              class="page-tile"
-              :class="{ active: entry.id === page.id }"
-              @click="execute({ type: 'page.select', id: entry.id })"
-            >
-              <svg
-                viewBox="0 0 1200 1800"
-                aria-hidden="true"
-              >
-                <rect
-                  width="1200"
-                  height="1800"
-                  fill="white"
-                />
-                <svg
-                  :viewBox="`0 0 ${entry.width} ${entry.height}`"
-                  width="1200"
-                  height="1800"
-                >
-                  <PanelClips
-                    :panels="entry.layers.filter((item) => item.kind === 'panel')"
-                    prefix="thumb-clip-"
-                  />
-                  <LayerArtwork
-                    :layers="entry.layers"
-                    clip-prefix="thumb-clip-"
-                  />
-                </svg></svg
-              ><span>{{ entry.name }}</span>
-            </button>
-          </div>
-        </section>
+        <select
+          class="full-width"
+          aria-label="漫画制作入口"
+          :disabled="state.busy"
+          @change="chooseTask"
+        >
+          <option
+            value=""
+            disabled
+            selected
+          >
+            选择制作任务…
+          </option>
+          <optgroup label="起稿与分镜">
+            <option value="script">从剧本建立分镜页</option>
+            <option value="draw">在当前页手绘分格</option>
+            <option value="draft">整页底稿工作台</option>
+          </optgroup>
+          <optgroup label="作画与完稿">
+            <option value="generate">打开生图与参考面板</option>
+            <option value="revise">GPT 单格修订 · 选格或框选画稿</option>
+            <option value="artwork">已有画稿组页</option>
+            <option value="lettering">整册台词校对</option>
+            <option value="reader">跨页阅读校样</option>
+          </optgroup>
+        </select>
+        <PageStrip />
         <div class="panel-tabs">
           <button
             :class="{ active: leftTab === 'assets' }"
@@ -356,15 +421,30 @@ onUnmounted(() => {
           >
             素材库</button
           ><button
+            :class="{ active: leftTab === 'work' }"
+            @click="leftTab = 'work'"
+          >
+            制作记录</button
+          ><button
             :class="{ active: leftTab === 'layers' }"
             @click="leftTab = 'layers'"
           >
-            图层 <span class="tab-count">{{ page.layers.length }}</span>
+            图层 <span class="tab-count">{{ page.layers.length }}</span></button
+          ><button
+            :class="{ active: leftTab === 'story' }"
+            @click="leftTab = 'story'"
+          >
+            分镜
           </button>
         </div>
         <div class="sidebar-scroll">
-          <AssetLibrary v-if="leftTab === 'assets'" />
-          <LayerTree v-else />
+          <AssetLibrary
+            v-if="leftTab === 'assets' || leftTab === 'work'"
+            :key="leftTab"
+            :work="leftTab === 'work'"
+          />
+          <LayerTree v-else-if="leftTab === 'layers'" />
+          <StoryboardPanel v-else />
         </div>
       </aside>
       <div
@@ -441,10 +521,15 @@ onUnmounted(() => {
             @click="template"
           >
             添加四格版式</button
-          ><button @click="importAssets('artwork')">导入画稿</button>
+          ><button
+            :disabled="state.busy"
+            @click="desk = 'artwork'"
+          >
+            导入画稿…
+          </button>
         </div>
         <div
-          v-if="tool === 'knife' || tool === 'nodes'"
+          v-if="['knife', 'nodes', 'region', 'region-erase', 'edit-frame'].includes(tool)"
           class="geometry-options"
         >
           <template v-if="tool === 'knife'"
@@ -460,7 +545,11 @@ onUnmounted(() => {
               px</label
             ><span>拖过格框切分 · Shift 限制水平 / 垂直</span></template
           >
-          <span v-else>选择格框或气泡后拖动节点 · Esc 退出</span>
+          <span v-else-if="tool === 'nodes'">选择格框或气泡后拖动节点 · Esc 退出</span
+          ><span v-else-if="tool === 'edit-frame'"
+            >在画稿上拖出要修订的一格，松手预览墨稿 · Esc 取消</span
+          >
+          <span v-else>拖动圈选画稿，松手保存 · Esc 取消 · 在属性面板绑定参考与准备修改</span>
         </div>
         <PageCanvas
           ref="canvas"
@@ -542,10 +631,11 @@ onUnmounted(() => {
           </button>
         </div>
         <div class="sidebar-scroll">
-          <ObjectInspector v-if="rightTab === 'properties'" /><GenerationPanel
-            v-else-if="rightTab === 'generation'"
-          />
-          <AgentPanel v-else />
+          <ObjectInspector v-if="rightTab === 'properties'" />
+          <KeepAlive :key="state.project.id"
+            ><GenerationPanel v-if="rightTab === 'generation'"
+          /></KeepAlive>
+          <AgentPanel v-if="rightTab === 'agent'" />
         </div>
         <div class="connection-status"><span class="status-dot" />前台 MCP 已就绪</div>
       </aside>

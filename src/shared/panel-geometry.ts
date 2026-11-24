@@ -106,3 +106,21 @@ export function splitPanel(layer: Layer, from: Point, to: Point, gap: number): [
   }
   return [clip(1), clip(-1)]
 }
+
+export function outsidePanel(panel: Layer, point: Point): boolean {
+  const [x, y] = localPoint(panel, point)
+  const vertices = panelVertices(panel)
+  let positive = false
+  let negative = false
+  for (let i = 0; i < vertices.length; i++) {
+    const [ax, ay] = vertices[i]
+    const [bx, by] = vertices[(i + 1) % vertices.length]
+    const dx = (bx - ax) * panel.width
+    const dy = (by - ay) * panel.height
+    const cross = dx * (y - ay * panel.height) - dy * (x - ax * panel.width)
+    const tolerance = Math.hypot(dx, dy) * 0.5
+    if (cross > tolerance) positive = true
+    if (cross < -tolerance) negative = true
+  }
+  return positive && negative
+}

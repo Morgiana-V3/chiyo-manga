@@ -2,7 +2,43 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createProject, makeLayer, projectSchema } from '../src/shared/model'
 import { applyAction } from '../src/shared/actions'
-import { isLayerLocked, isLayerVisible } from '../src/shared/layers'
+import { artworkLayers, isLayerLocked, isLayerVisible } from '../src/shared/layers'
+
+test('草稿目录和草稿格的内容可以单独取景，成页排除草稿，解除分组保留属性', () => {
+  const folder = makeLayer('group', { draft: true })
+  const panel = makeLayer('panel', { folderId: folder.id })
+  const stroke = makeLayer('stroke', { parentId: panel.id })
+  const text = makeLayer('text')
+  const layers = [folder, panel, stroke, text]
+  assert.deepEqual(artworkLayers(layers, 'final'), [text])
+  assert.deepEqual(artworkLayers(layers, 'draft'), [folder, panel, stroke])
+  assert.equal(artworkLayers(layers, 'visible'), layers)
+  const project = createProject()
+  project.pages[0].layers = layers
+  const ungrouped = applyAction(project, { type: 'layer.ungroup', id: folder.id })
+  assert.deepEqual(artworkLayers(ungrouped.pages[0].layers, 'final'), [text])
+})
+
+test('返图放回已旋转格框下的画稿顺序，锁定格不接受新稿', () => {
+  const project = createProject()
+  const panel = makeLayer('panel', { rotation: 18 })
+  const old = makeLayer('image', { parentId: panel.id })
+  const speech = makeLayer('balloon', { parentId: panel.id })
+  project.pages[0].layers = [panel, old, speech]
+  const next = makeLayer('image', { parentId: panel.id, rotation: panel.rotation })
+  const action = { type: 'layer.add' as const, layer: next, placeInPanel: true }
+  assert.deepEqual(
+    applyAction(project, action).pages[0].layers.map((l) => l.id),
+    [panel.id, old.id, next.id, speech.id],
+  )
+  project.pages[0].layers = [old, panel, speech]
+  assert.deepEqual(
+    applyAction(project, action).pages[0].layers.map((l) => l.id),
+    [old.id, panel.id, next.id, speech.id],
+  )
+  panel.locked = true
+  assert.throws(() => applyAction(project, action), /不可编辑/)
+})
 
 test('图层拖入文件夹不改变坐标和裁切，移出后仍保留内容', () => {
   const folder = makeLayer('group')

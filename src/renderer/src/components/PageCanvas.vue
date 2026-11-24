@@ -1,12 +1,27 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { anchoredLayer } from '../../../shared/tail-anchor'
 import { makeLayer, type Layer } from '../../../shared/model'
-import { page, selected, state, execute, run, notice, error } from '../editor'
+import {
+  page,
+  selected,
+  state,
+  execute,
+  run,
+  notice,
+  error,
+  activeRegion,
+  activeRegionId,
+  canvasEditPanelId,
+} from '../editor'
+import { renderPanelInk, renderPrintPage } from '../print-page'
 import LayerVisual from './LayerVisual.vue'
 import PanelClips from './PanelClips.vue'
 import LayerArtwork from './LayerArtwork.vue'
 import { isLayerLocked, isLayerVisible } from '../../../shared/layers'
 import { layerMenu, openMenu, pasteMenuItem } from '../context-menu'
+import RegionOverlay from './RegionOverlay.vue'
+import { imagePoint, validRegion } from '../../../shared/regions'
 import ShapeHandles from './ShapeHandles.vue'
 import { moveShapeHandle, type ShapeHandle } from '../canvas-geometry'
 import { splitPanel, type Point } from '../../../shared/panel-geometry'
@@ -69,13 +84,23 @@ const gesture = ref<{
   revision: number
   handle?: ShapeHandle
   end?: Point
+  regionPoints?: Point[]
+  regionId?: string
 }>()
-const layers = computed(
-  () =>
-    page.value?.layers.map((layer) => (preview.value?.id === layer.id ? preview.value : layer)) ??
-    [],
+const layers = computed(() => {
+  if (!page.value || !state.value) return []
+  if (!preview.value) return page.value.layers
+  const next = {
+    ...page.value,
+    layers: page.value.layers.map((l) => (l.id === preview.value?.id ? preview.value : l)),
+  }
+  return next.layers.map((l) => anchoredLayer(next, state.value!.project.assets, l))
+})
+const selection = computed(() =>
+  preview.value
+    ? (layers.value.find((l) => l.id === preview.value?.id) ?? preview.value)
+    : selected.value,
 )
-const selection = computed(() => preview.value ?? selected.value)
 const panels = computed(() => layers.value.filter((layer) => layer.kind === 'panel'))
 const svgWidth = computed(() => (page.value?.width ?? 1200) * props.zoom)
 const svgHeight = computed(() => (page.value?.height ?? 1800) * props.zoom)
@@ -94,6 +119,35 @@ function down(event: PointerEvent, layer?: Layer, resize = false): void {
   const location = point(event)
   canvas.value.setPointerCapture(event.pointerId)
   window.chiyo.setEditing(true)
+  if (props.tool === 'region' || props.tool === 'region-erase') {
+    const target = layer?.kind === 'image' ? layer : selected.value
+    const asset = state.value?.project.assets.find((entry) => entry.id === target?.assetId)
+    if (!target || target.kind !== 'image' || !asset || isLayerLocked(page.value.layers, target)) {
+      notice.value = '请先选择未锁定的画稿，再圈选轮廓'
+      window.chiyo.setEditing(false)
+      return
+    }
+    if (
+      props.tool === 'region-erase' &&
+      (!activeRegion.value || selected.value?.id !== target.id)
+    ) {
+      notice.value = '请先在属性面板选择要挖空的选区'
+      window.chiyo.setEditing(false)
+      return
+    }
+    if (selected.value?.id !== target.id) void execute({ type: 'selection.set', id: target.id })
+    gesture.value = {
+      mode: props.tool,
+      layer: JSON.parse(JSON.stringify(target)),
+      revision: state.value!.project.revision,
+      startX: location.x,
+      startY: location.y,
+      regionPoints: [imagePoint(target, asset, [location.x, location.y])],
+      regionId: activeRegion.value?.id,
+    }
+    preview.value = JSON.parse(JSON.stringify(target))
+    return
+  }
   if (props.tool === 'pen' || props.tool === 'white') {
     const stroke = makeLayer('stroke', {
       x: 0,
@@ -114,7 +168,7 @@ function down(event: PointerEvent, layer?: Layer, resize = false): void {
     }
     return
   }
-  if (props.tool === 'panel') {
+  if (props.tool === 'panel' || props.tool === 'edit-frame') {
     const panel = makeLayer('panel', { x: location.x, y: location.y, width: 8, height: 8 })
     preview.value = panel
     gesture.value = {
@@ -203,7 +257,15 @@ function applyMove(event: PointerEvent): void {
   const location = point(event)
   const deltaX = location.x - current.startX
   const deltaY = location.y - current.startY
-  if (current.mode === 'knife') {
+  if (current.regionPoints) {
+    const asset = state.value?.project.assets.find((entry) => entry.id === current.layer.assetId)
+    if (asset && current.regionPoints.length < 512) {
+      const next = imagePoint(current.layer, asset, [location.x, location.y])
+      const previous = current.regionPoints[current.regionPoints.length - 1]
+      if (Math.hypot(next[0] - previous[0], next[1] - previous[1]) > 0.002)
+        current.regionPoints.push(next)
+    }
+  } else if (current.mode === 'knife') {
     let end: Point = [location.x, location.y]
     if (event.shiftKey)
       end =
@@ -244,7 +306,36 @@ async function up(event: PointerEvent): Promise<void> {
   if (canvas.value?.hasPointerCapture(event.pointerId)) {
     canvas.value.releasePointerCapture(event.pointerId)
   }
-  if (current.mode === 'knife' && current.end) {
+  if (current.regionPoints) {
+    if (validRegion(current.regionPoints)) {
+      const existing = current.layer.regions?.find((entry) => entry.id === current.regionId)
+      const id = crypto.randomUUID()
+      if (current.mode === 'region-erase' && existing) {
+        await execute({
+          type: 'region.set',
+          id: current.layer.id,
+          region: { ...existing, holes: [...(existing.holes ?? []), current.regionPoints] },
+        })
+      } else {
+        await execute({
+          type: 'region.set',
+          id: current.layer.id,
+          region: {
+            id,
+            name: `选区 ${(current.layer.regions?.length ?? 0) + 1}`,
+            kind: 'character',
+            state: '',
+            notes: '',
+            referenceIds: [],
+            points: current.regionPoints,
+          },
+        })
+        activeRegionId.value = id
+      }
+    } else {
+      notice.value = '选区太小，请拖动圈出一个完整轮廓'
+    }
+  } else if (current.mode === 'knife' && current.end) {
     const from: Point = [current.startX, current.startY]
     await run(async () => {
       splitPanel(current.layer, from, current.end!, props.splitGap)
@@ -285,7 +376,14 @@ async function up(event: PointerEvent): Promise<void> {
       result.height = Math.max(8, Math.max(...ys) - result.y)
       result.points = result.points.map(([x, y]) => [x - result.x, y - result.y])
     }
+    const editFrame = current.mode === 'create' && props.tool === 'edit-frame'
+    if (editFrame) {
+      result.name = '修订格'
+      result.opacity = 0
+      result.strokeWidth = 0
+    }
     await execute({ type: 'layer.add', layer: result })
+    if (editFrame && !error.value) canvasEditPanelId.value = result.id
     if (current.mode === 'create') {
       emit('update:tool', 'select')
     }
@@ -313,43 +411,20 @@ async function exportPage(): Promise<void> {
     if (path) notice.value = `已导出：${path}`
   })
 }
-async function renderPng(): Promise<string> {
-  if (!canvas.value || !page.value) {
-    throw new Error('页面尚未就绪')
+async function renderPng(
+  pageId = page.value?.id,
+  panelId?: string,
+  view: import('../../../shared/layers').ArtworkView | 'edit-ink' = 'final',
+): Promise<string> {
+  const target = state.value?.project.pages.find((item) => item.id === pageId)
+  if (!target) throw new Error('页面尚未就绪')
+  const panel = target.layers.find((layer) => layer.kind === 'panel' && layer.id === panelId)
+  if (panelId && !panel) throw new Error('目标格框已变化')
+  if (view === 'edit-ink') {
+    if (!panel) throw new Error('请选择要编辑的画格')
+    return renderPanelInk(target, panel)
   }
-  const clone = canvas.value.cloneNode(true) as SVGSVGElement
-  clone.querySelectorAll('[data-editor-only]').forEach((element) => element.remove())
-  clone.setAttribute('width', String(page.value.width))
-  clone.setAttribute('height', String(page.value.height))
-  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
-  for (const image of clone.querySelectorAll('image')) {
-    const blob = await (await fetch(image.getAttribute('href')!)).blob()
-    const dataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result))
-      reader.readAsDataURL(blob)
-    })
-    image.setAttribute('href', dataUrl)
-  }
-  const blob = new Blob([new XMLSerializer().serializeToString(clone)], {
-    type: 'image/svg+xml;charset=utf-8',
-  })
-  const url = URL.createObjectURL(blob)
-  try {
-    const image = new Image()
-    await new Promise<void>((resolve, reject) => {
-      image.onload = () => resolve()
-      image.onerror = () => reject(new Error('页面渲染失败'))
-      image.src = url
-    })
-    const output = document.createElement('canvas')
-    output.width = page.value.width
-    output.height = page.value.height
-    output.getContext('2d')!.drawImage(image, 0, 0)
-    return output.toDataURL('image/png')
-  } finally {
-    URL.revokeObjectURL(url)
-  }
+  return renderPrintPage(target, panel, view)
 }
 onMounted(() => {
   window.chiyoFrontendError = () => error.value
@@ -454,6 +529,20 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage })
           v-if="preview && (gesture?.mode === 'create' || gesture?.mode === 'draw')"
           :layer="preview"
           data-editor-only="true"
+        />
+        <RegionOverlay
+          v-if="selection?.kind === 'image' && activeRegion && !gesture?.regionPoints"
+          :layer="selection"
+          :points="activeRegion.points"
+          :holes="activeRegion.holes"
+          :inverted="activeRegion.inverted"
+          :zoom="zoom"
+        />
+        <RegionOverlay
+          v-if="gesture?.regionPoints"
+          :layer="gesture.layer"
+          :points="gesture.regionPoints"
+          :zoom="zoom"
         />
         <ShapeHandles
           v-if="

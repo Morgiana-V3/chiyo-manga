@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 import { Save, Download } from 'lucide-vue-next'
-import { state, selected, execute, file, addFolder } from '../editor'
+import { state, selected, execute, file, addFolder, run, notice } from '../editor'
 import { canPasteLayers, copyLayer, pasteLayers, duplicateLayer } from '../layer-clipboard'
 function clipboardAction(action: 'copy' | 'paste' | 'duplicate'): void {
   menu.value = ''
@@ -10,6 +10,42 @@ function clipboardAction(action: 'copy' | 'paste' | 'duplicate'): void {
   if (action === 'duplicate') void duplicateLayer()
 }
 const emit = defineEmits<{ fit: []; zoom: [value: number]; export: []; layers: [] }>()
+import ReprintDialog from './ReprintDialog.vue'
+const reprinting = ref(false)
+function openReprint() {
+  menu.value = ''
+  reprinting.value = true
+}
+import FeatureBoard from './FeatureBoard.vue'
+const boardOpen = ref(false)
+function openFeatureBoard() {
+  menu.value = ''
+  boardOpen.value = true
+}
+import BookPreflight from './BookPreflight.vue'
+import BookReader from './BookReader.vue'
+import PressDialog from './PressDialog.vue'
+const pressOpen = ref(false)
+import GrayEdition from './GrayEdition.vue'
+const grayProof = ref(false)
+function openPress() {
+  menu.value = ''
+  pressOpen.value = true
+}
+function openGrayProof() {
+  menu.value = ''
+  grayProof.value = true
+}
+const reading = ref(false)
+function openReader() {
+  menu.value = ''
+  reading.value = true
+}
+const checking = ref(false)
+function openPreflight() {
+  menu.value = ''
+  checking.value = true
+}
 const menu = ref('')
 const container = ref<HTMLElement>()
 function close(event: PointerEvent): void {
@@ -44,6 +80,13 @@ function view(value: number | 'fit'): void {
 function exportPage(): void {
   menu.value = ''
   emit('export')
+}
+async function exportBook(): Promise<void> {
+  menu.value = ''
+  await run(async () => {
+    const result = await window.chiyo.exportBook()
+    if (result) notice.value = `整册漫画已导出：${result}`
+  })
 }
 onMounted(() => window.addEventListener('pointerdown', close))
 onUnmounted(() => window.removeEventListener('pointerdown', close))
@@ -118,6 +161,48 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
             >
               导出 PNG…
             </button>
+            <button
+              role="menuitem"
+              :disabled="state?.busy"
+              @click="openPreflight"
+            >
+              整册出稿检查…
+            </button>
+            <button
+              role="menuitem"
+              :disabled="state?.busy"
+              @click="openFeatureBoard"
+            >
+              设计特征巡检…
+            </button>
+            <button
+              role="menuitem"
+              :disabled="state?.busy"
+              @click="openGrayProof"
+            >
+              灰度校样与出稿…
+            </button>
+            <button
+              role="menuitem"
+              :disabled="state?.busy"
+              @click="openPress"
+            >
+              印刷 PDF 出稿…
+            </button>
+            <button
+              role="menuitem"
+              :disabled="state?.busy"
+              @click="openReprint"
+            >
+              续版出稿…
+            </button>
+            <button
+              role="menuitem"
+              :disabled="state?.busy"
+              @click="exportBook"
+            >
+              导出整册 CBZ…
+            </button>
           </template>
           <template v-else-if="name === '编辑'">
             <button
@@ -174,6 +259,13 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
           <template v-else>
             <button
               role="menuitem"
+              :disabled="!state || state.busy"
+              @click="openReader"
+            >
+              对页试读…
+            </button>
+            <button
+              role="menuitem"
               @click="view('fit')"
             >
               适合窗口<kbd>Ctrl+0</kbd>
@@ -227,4 +319,29 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
       </button>
     </div>
   </header>
+  <PressDialog
+    v-if="pressOpen"
+    @close="pressOpen = false"
+  />
+  <GrayEdition
+    v-if="grayProof"
+    @close="grayProof = false"
+  />
+  <BookReader
+    v-if="reading"
+    @close="reading = false"
+  />
+  <ReprintDialog
+    v-if="reprinting"
+    @close="reprinting = false"
+  />
+  <FeatureBoard
+    v-if="boardOpen"
+    @close="boardOpen = false"
+  />
+  <BookPreflight
+    v-if="checking"
+    @close="checking = false"
+    @export="exportBook"
+  />
 </template>

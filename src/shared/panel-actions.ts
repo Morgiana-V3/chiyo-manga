@@ -1,3 +1,4 @@
+import { remapTailAnchors } from './tail-anchor'
 import type { Action, Page } from './model'
 import { isLayerLocked } from './layers'
 import { splitPanel } from './panel-geometry'
@@ -29,8 +30,10 @@ export function applyPanelSplit(
   page.layers.splice(page.layers.indexOf(layer) + 1, 0, next)
   // Insert next to each original so relative artwork stacking remains unchanged.
   for (const child of children) {
+    const copy = structuredClone(child)
+    remapTailAnchors(copy, (id) => action.childIds[id] ?? id)
     page.layers.splice(page.layers.indexOf(child) + 1, 0, {
-      ...structuredClone(child),
+      ...copy,
       id: action.childIds[child.id],
       parentId: next.id,
     })

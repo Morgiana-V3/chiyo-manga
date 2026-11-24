@@ -1,14 +1,46 @@
 <script setup lang="ts">
+import PanelSample from './PanelSample.vue'
+import PanelEditDesk from './PanelEditDesk.vue'
+import MotionEditor from './MotionEditor.vue'
+import SoundEditor from './SoundEditor.vue'
+import ScreenMountEditor from './ScreenMountEditor.vue'
+import SceneCameraEditor from './SceneCameraEditor.vue'
+import RegionInspector from './RegionInspector.vue'
 import BalloonInspector from './BalloonInspector.vue'
 import { computed } from 'vue'
 import { ArrowUp, ArrowDown, Trash2, LockKeyhole, Copy, X } from 'lucide-vue-next'
-import { type Layer } from '../../../shared/model'
-import { state, page, selected, execute, patchSelected, assetUrl } from '../editor'
+import { makeLayer, type Layer } from '../../../shared/model'
+import {
+  state,
+  page,
+  selected,
+  execute,
+  patchSelected,
+  assetUrl,
+  canvasEditPanelId,
+} from '../editor'
 import { isLayerLocked, subtreeIds } from '../../../shared/layers'
 import { copyLayer } from '../layer-clipboard'
 const effectiveLocked = computed(() =>
   selected.value && page.value ? isLayerLocked(page.value.layers, selected.value) : false,
 )
+const editOpen = computed(() => canvasEditPanelId.value === selected.value?.id)
+const panelSound = computed(() => {
+  const p = selected.value
+  if (p?.kind !== 'panel') return
+  return makeLayer('text', {
+    name: '拟声字',
+    text: '沙沙',
+    parentId: p.id,
+    folderId: p.folderId,
+    x: p.x,
+    y: p.y,
+    width: p.width,
+    height: p.height,
+    rotation: p.rotation,
+    fontSize: Math.max(8, Math.min(40, Math.round(Math.min(p.width, p.height) * 0.14))),
+  })
+})
 const folders = computed(() => {
   if (!page.value || !selected.value) {
     return []
@@ -108,6 +140,14 @@ function crop(event: Event): void {
       </button>
     </div>
     <label
+      ><input
+        type="checkbox"
+        :checked="!!selected.draft"
+        :disabled="effectiveLocked || state?.busy"
+        @change="patchSelected({ draft: ($event.target as HTMLInputElement).checked })"
+      />草稿层 · 仅供编辑与构图</label
+    >
+    <label
       >所属文件夹<select
         :value="selected.folderId ?? ''"
         :disabled="effectiveLocked || state?.busy"
@@ -137,6 +177,65 @@ function crop(event: Event): void {
       v-else
       :disabled="effectiveLocked || state?.busy"
     >
+      <template v-if="selected.kind === 'panel' && page">
+        <button
+          :aria-expanded="editOpen"
+          @click="canvasEditPanelId = editOpen ? undefined : selected.id"
+        >
+          {{ editOpen ? '收起 GPT 单格修订' : '从当前墨稿修订本格…' }}
+        </button>
+        <PanelEditDesk
+          v-if="editOpen"
+          :key="selected.id"
+          :page="page"
+          :panel="selected"
+          source="canvas"
+        />
+      </template>
+      <MotionEditor
+        v-if="
+          selected.kind === 'panel' || (selected.kind === 'effect' && selected.effect === 'action')
+        "
+        :key="'motion-' + selected.id"
+        :layer="selected"
+      />
+      <PanelSample
+        v-if="selected.kind === 'panel'"
+        :key="'sample-' + selected.id"
+        :panel="selected"
+      />
+      <SceneCameraEditor
+        v-if="selected.kind === 'panel'"
+        :key="selected.id"
+        :panel="selected"
+      />
+      <ScreenMountEditor
+        v-if="selected.kind === 'image' && selected.assetId"
+        :key="selected.id"
+        :layer="selected"
+      />
+      <SoundEditor
+        v-if="selected.kind === 'text'"
+        :key="selected.id"
+        :layer="selected"
+      />
+      <SoundEditor
+        v-if="panelSound"
+        :key="'sound-' + selected.id"
+        :layer="panelSound"
+        create
+      />
+      <label v-if="selected.kind === 'image' && selected.grayscale"
+        >黑白画稿黑点
+        <input
+          aria-label="黑白画稿黑点"
+          type="number"
+          min="0"
+          max="220"
+          :value="selected.inkBlackPoint ?? 0"
+          @change="update('inkBlackPoint', $event, true)"
+      /></label>
+      <RegionInspector v-if="selected.kind === 'image'" />
       <div class="field-grid">
         <label
           >X<input
@@ -221,6 +320,7 @@ function crop(event: Event): void {
           <option value="tone">网点</option>
           <option value="speed">速度线</option>
           <option value="focus">集中线</option>
+          <option value="action">局部动作线</option>
         </select></label
       >
       <template v-if="selected.kind === 'text' || selected.kind === 'balloon'">

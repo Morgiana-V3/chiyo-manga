@@ -1,4 +1,18 @@
+import { samplers, schedules } from './nai-controls'
 import { z } from 'zod'
+import {
+  approvedDraftSchema,
+  draftFrameSchema,
+  panelEditSchema,
+  type PanelEdit,
+} from './draft-schema'
+import { motionSchema } from './motion-lines'
+import type { PressBook, PrintSettings } from './print-edition'
+import { continuitySchema } from './continuity'
+import { soundCurveSchema, validSoundText } from './sound-lettering'
+import { screenPhotoSchema } from './screen-photo'
+import { matteSchema, type Matte } from './foreground'
+import { regionSchema, maskSchema, validRegion, validToneArea } from './regions'
 import { validPanel } from './panel-geometry'
 
 export const assetKinds = ['character', 'outfit', 'prop', 'scene', 'style', 'artwork'] as const
@@ -13,27 +27,51 @@ export const assetLabels: Record<(typeof assetKinds)[number], string> = {
 const identifier = z.string().uuid()
 const color = z.string().regex(/^(#[0-9a-fA-F]{6}|none)$/)
 const boundedText = z.string().max(10000)
+const pixelOffset = z.number().int().min(-100000).max(100000)
+const channelShift = z.number().int().min(-255).max(255)
+const sampleSchema = z.object({
+  matchTone: z.boolean().optional(),
+  dx: pixelOffset,
+  dy: pixelOffset,
+  tone: z.tuple([channelShift, channelShift, channelShift]),
+})
 const point = z.tuple([z.number().min(-4).max(5), z.number().min(-4).max(5)])
 export const layerSchema = z.object({
+  draftFrame: draftFrameSchema.optional(),
+  editBrief: z
+    .object({ instruction: z.string().max(2500), referenceIds: z.array(identifier).max(15) })
+    .optional(),
   id: identifier,
   kind: z.enum(['panel', 'image', 'text', 'balloon', 'stroke', 'effect', 'group']),
   name: z.string().min(1).max(200),
+  continuityReview: continuitySchema.nullish(),
   x: z.number().min(-10000).max(10000),
   y: z.number().min(-10000).max(10000),
   width: z.number().min(8).max(10000),
   height: z.number().min(8).max(10000),
   rotation: z.number().min(-360).max(360).default(0),
   visible: z.boolean().default(true),
+  draft: z.boolean().optional(),
   locked: z.boolean().default(false),
   opacity: z.number().min(0).max(1).default(1),
   fill: color.default('#ffffff'),
   stroke: color.default('#171717'),
   strokeWidth: z.number().min(0).max(40).default(3),
   text: boundedText.default(''),
+  soundCurve: soundCurveSchema.nullish(),
   fontSize: z.number().min(8).max(300).default(28),
   vertical: z.boolean().default(false),
   tail: z.number().min(-200).max(200).default(35),
   shape: z.enum(['rectangle', 'ellipse', 'slant', 'polygon']).default('rectangle'),
+  screenPhoto: screenPhotoSchema.nullish(),
+  followArtVersion: z.boolean().optional(),
+  sceneCamera: z
+    .object({
+      assetId: identifier,
+      focus: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]),
+      zoom: z.number().min(1).max(12),
+    })
+    .nullish(),
   vertices: z
     .array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]))
     .min(3)
@@ -42,7 +80,20 @@ export const layerSchema = z.object({
   balloonStyle: z.enum(['oval', 'organic', 'thought', 'shout', 'whisper', 'caption']).optional(),
   outline: z.array(point).length(8).optional(),
   tails: z
-    .array(z.object({ tip: point, bend: point, width: z.number().min(0.02).max(0.6) }))
+    .array(
+      z.object({
+        tip: point,
+        bend: point,
+        anchor: z
+          .object({
+            layerId: identifier,
+            assetId: identifier,
+            point: z.tuple([z.number().nonnegative(), z.number().nonnegative()]),
+          })
+          .optional(),
+        width: z.number().min(0.02).max(0.6),
+      }),
+    )
     .max(4)
     .optional(),
   lobes: z
@@ -59,8 +110,31 @@ export const layerSchema = z.object({
     .optional(),
   textPadding: z.number().min(0).max(100).optional(),
   autoFit: z.boolean().optional(),
-  effect: z.enum(['tone', 'speed', 'focus']).default('tone'),
+  effect: z.enum(['tone', 'speed', 'focus', 'action']).default('tone'),
+  motion: motionSchema.optional(),
   assetId: identifier.optional(),
+  regions: z.array(regionSchema).max(32).optional(),
+  sourceCrop: z
+    .tuple([
+      z.number().min(0).max(1),
+      z.number().min(0).max(1),
+      z.number().min(0).max(1),
+      z.number().min(0).max(1),
+    ])
+    .refine(([left, top, right, bottom]) => left < right && top < bottom)
+    .optional(),
+  imageMask: maskSchema.optional(),
+  sample: sampleSchema.optional(),
+  inkDensity: z.number().min(0).max(1).optional(),
+  grayscale: z.boolean().optional(),
+  inkBlackPoint: z.number().int().min(0).max(220).optional(),
+  detailTone: z
+    .object({
+      points: maskSchema.shape.points.max(64),
+      amount: z.number().int().min(-100).max(100),
+    })
+    .nullish(),
+  imageVersions: z.array(identifier).max(50).optional(),
   referenceIds: z.array(identifier).max(30).default([]),
   parentId: identifier.nullable().optional(),
   folderId: identifier.nullable().optional(),
@@ -68,11 +142,53 @@ export const layerSchema = z.object({
     .array(z.tuple([z.number(), z.number()]))
     .max(5000)
     .default([]),
+  speaker: z.string().max(100).optional(),
+  speakerDesignId: identifier.nullish(),
+  readingOrder: z.number().int().min(1).max(500).nullable().optional(),
   prompt: boundedText.default(''),
   notes: boundedText.default(''),
 })
 export type Layer = z.infer<typeof layerSchema>
+const pixelRectSchema = z.object({
+  left: z.number().int().nonnegative(),
+  top: z.number().int().nonnegative(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+})
+export const sampleViewSchema = z.enum(['sample-art', 'sample-final'])
+export const sampleRequestSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  kind: z.enum(assetKinds),
+  rect: pixelRectSchema,
+  previewHash: z.string().regex(/^[a-f0-9]{64}$/),
+})
+export type SampleRequest = z.infer<typeof sampleRequestSchema>
+export type SampleView = z.infer<typeof sampleViewSchema>
+const panelSampleSchema = z.object({
+  pageId: identifier,
+  panelId: identifier,
+  pageName: z.string(),
+  panelName: z.string(),
+  sourceWidth: z.number().int().positive(),
+  sourceHeight: z.number().int().positive(),
+  rect: pixelRectSchema,
+  view: sampleViewSchema,
+  pixelHash: z.string().regex(/^[a-f0-9]{64}$/),
+})
+const referenceViewSchema = pixelRectSchema.extend({
+  requirement: z.string().trim().min(1).max(240).optional(),
+  id: identifier,
+  name: z.string().trim().min(1).max(100),
+})
+export type ReferenceView = z.infer<typeof referenceViewSchema>
+export type PixelRect = z.infer<typeof pixelRectSchema>
+export function fitsImage(rect: PixelRect, image: { width: number; height: number }) {
+  return rect.left + rect.width <= image.width && rect.top + rect.height <= image.height
+}
 export const assetSchema = z.object({
+  draftRejected: z.boolean().optional(),
+  libraryRole: z.enum(['reference', 'work']).optional(),
+  panelEdit: panelEditSchema.optional(),
   id: identifier,
   name: z.string().min(1).max(200),
   kind: z.enum(assetKinds),
@@ -86,44 +202,148 @@ export const assetSchema = z.object({
   sourceName: z.string().max(500),
   createdAt: z.string(),
   provenance: boundedText.default(''),
+  panelSample: panelSampleSchema.optional(),
+  matte: matteSchema.optional(),
+  referenceViews: z.array(referenceViewSchema).max(32).optional(),
 })
 export type Asset = z.infer<typeof assetSchema>
+const focusSchema = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])
+const proofSchema = z.object({
+  id: identifier,
+  referenceId: identifier,
+  referenceHash: z.string().regex(/^[a-f0-9]{64}$/),
+  pageHash: z.string().regex(/^[a-f0-9]{64}$/),
+  pageFocus: focusSchema,
+  referenceFocus: focusSchema,
+  pageSpan: z.number().int().min(32).max(1024),
+  referenceSpan: z.number().int().min(32).max(1024),
+  feature: z
+    .object({
+      view: referenceViewSchema.required({ requirement: true }),
+      panelId: identifier.nullable(),
+      shotHash: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+    })
+    .optional(),
+  verdict: z.enum(['match', 'revise', 'hidden']),
+  note: z.string().trim().min(1).max(1000),
+})
+export type DesignProof = z.infer<typeof proofSchema>
+const anchorSchema = z.object({
+  at: z.number().int().min(0).max(10000),
+  text: z.string().min(1).max(10000),
+  before: z.string().max(32),
+  after: z.string().max(32),
+  unique: z.boolean(),
+})
+export type StoryAnchor = z.infer<typeof anchorSchema>
+const storyLinkSchema = z.object({
+  id: z.string().uuid(),
+  anchor: anchorSchema,
+  targetId: z.string().uuid(),
+  mode: z.enum(['literal', 'adapt', 'visual']),
+  snapshot: z.string().max(250000),
+  note: z.string().max(500),
+})
+export type StoryLink = z.infer<typeof storyLinkSchema>
 export const pageSchema = z.object({
+  approvedDraft: approvedDraftSchema.optional(),
   id: identifier,
   name: z.string().min(1).max(200),
   width: z.number().int().min(256).max(6000),
   height: z.number().int().min(256).max(6000),
   dpi: z.number().int().min(72).max(1200),
   margin: z.number().min(0).max(300),
+  printRenderer: z.literal('software-v1').optional(),
+  story: boundedText.optional(),
+  storyLinks: z.array(storyLinkSchema).max(2000).optional(),
+  proofs: z.array(proofSchema).max(5000).optional(),
   layers: z.array(layerSchema).max(500),
 })
 export type Page = z.infer<typeof pageSchema>
-export const generationInputSchema = z.object({
-  prompt: z.string().min(1).max(10000),
-  negative: z.string().max(10000).default(''),
-  width: z.number().int().min(64).max(2048).multipleOf(64).default(832),
-  height: z.number().int().min(64).max(2048).multipleOf(64).default(1216),
-  version: z.enum(['v5', 'v4.5']).default('v5'),
-  steps: z.number().int().min(1).max(28).default(23),
-  scale: z.number().min(0).max(10).default(5),
-  seed: z.number().int().min(0).max(4294967295).optional(),
-  referenceIds: z.array(identifier).max(30).default([]),
-  acknowledgeTextOnly: z.boolean().default(false),
-  targetLayerId: identifier.optional(),
-  sourceAssetId: identifier.optional(),
-  rectangles: z
-    .array(
-      z.object({
-        x: z.number().int().nonnegative(),
-        y: z.number().int().nonnegative(),
-        width: z.number().int().positive(),
-        height: z.number().int().positive(),
-      }),
-    )
-    .max(20)
-    .default([]),
-  strength: z.number().min(0.01).max(1).default(0.6),
+export function isBlankPage(page: Page): boolean {
+  return (
+    !page.layers.length &&
+    !page.story &&
+    !page.storyLinks?.length &&
+    !page.proofs?.length &&
+    !page.approvedDraft
+  )
+}
+const gridCell = z.number().int().min(1).max(5)
+const subjectSchema = z.object({
+  designId: identifier.optional(),
+  action: z.string().trim().max(1500).optional(),
+  prompt: z.string().trim().min(1).max(3000),
+  negative: z.string().max(2000).default(''),
+  position: z.tuple([gridCell, gridCell]).optional(),
+  center: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional(),
 })
+export type GenerationSubject = z.infer<typeof subjectSchema>
+export const generationInputSchema = z
+  .object({
+    purpose: z.literal('page-draft').optional(),
+    provider: z.enum(['novelprompt', 'comfy-qwen', 'nai-precise']).optional(),
+    characterStrength: z.number().min(0.01).max(1).optional(),
+    referenceCrops: z
+      .array(referenceViewSchema.extend({ assetId: identifier }))
+      .max(2)
+      .optional(),
+    subjects: z.array(subjectSchema).max(6).optional(),
+    castSource: z
+      .object({
+        pageId: identifier,
+        layerId: identifier,
+        generationId: identifier,
+        label: z.string().min(1).max(200),
+      })
+      .optional(),
+    styleStrength: z.number().min(0.01).max(1).optional(),
+    referenceResolution: z.number().int().min(256).max(1024).multipleOf(32).optional(),
+    artistPrompt: z.string().max(2000).optional(),
+    prompt: z.string().max(10000),
+    negative: z.string().max(10000).default(''),
+    width: z.number().int().min(64).max(2048).multipleOf(64).default(832),
+    height: z.number().int().min(64).max(2048).multipleOf(64).default(1216),
+    version: z.enum(['v5', 'v4.5']).default('v5'),
+    sampler: z.enum(samplers).optional(),
+    noiseSchedule: z.enum(schedules).optional(),
+    cfgRescale: z.number().min(0).max(1).optional(),
+    qualityTags: z.boolean().optional(),
+    ucPreset: z.enum(['none', 'light', 'heavy', 'human']).optional(),
+    steps: z.number().int().min(1).max(50).default(23),
+    scale: z.number().min(0).max(10).default(5),
+    seed: z.number().int().min(0).max(4294967295).optional(),
+    referenceIds: z.array(identifier).max(30).default([]),
+    acknowledgeTextOnly: z.boolean().default(false),
+    targetLayerId: identifier.optional(),
+    sourceAssetId: identifier.optional(),
+    mask: maskSchema.optional(),
+    regionId: identifier.optional(),
+    rectangles: z
+      .array(
+        z.object({
+          x: z.number().int().nonnegative(),
+          y: z.number().int().nonnegative(),
+          width: z.number().int().positive(),
+          height: z.number().int().positive(),
+        }),
+      )
+      .max(20)
+      .default([]),
+    strength: z.number().min(0.01).max(1).default(0.6),
+    guideGray: z.number().int().min(0).max(255).optional(),
+    compositionAssetId: identifier.optional(),
+    compositionNoise: z.number().min(0).max(1).optional(),
+  })
+  .refine(
+    (v) =>
+      v.prompt.length > 0 ||
+      (v.provider === 'nai-precise' && v.purpose === 'page-draft' && !!v.subjects?.length),
+    { message: '请填写总提示词或出场角色', path: ['prompt'] },
+  )
 export type GenerationInput = z.infer<typeof generationInputSchema>
 export const generationSchema = z.object({
   id: identifier,
@@ -132,12 +352,14 @@ export const generationSchema = z.object({
   createdAt: z.string(),
   sourceRevision: z.number().int(),
   resultAssetId: identifier.optional(),
+  stopReason: z.string().optional(),
   providerImageName: z.string().optional(),
   resultPath: z.string().optional(),
   message: z.string(),
   receipt: z.string(),
 })
 export type Generation = z.infer<typeof generationSchema>
+const bindingSchema = z.object({ direction: z.enum(['rtl', 'ltr']), firstSingle: z.boolean() })
 export const projectSchema = z.object({
   schema: z.literal(1),
   id: identifier,
@@ -146,6 +368,7 @@ export const projectSchema = z.object({
   activePageId: identifier,
   selectedId: identifier.nullable(),
   pages: z.array(pageSchema).min(1).max(100),
+  binding: bindingSchema.optional(),
   assets: z.array(assetSchema).max(1000),
   generations: z.array(generationSchema).max(500).default([]),
   updatedAt: z.string(),
@@ -165,7 +388,48 @@ function patchObject<T extends z.ZodRawShape>(shape: T) {
     ) as OptionalShape,
   )
 }
+const pageAnchor = z.object({ id: identifier, side: z.enum(['before', 'after']) })
+const letteringFields = z.object({
+  parts: z.array(boundedText).min(1).max(4),
+  speaker: z.string().max(100),
+  design: identifier.nullish(),
+  order: z.number().int().min(1).max(500).nullable(),
+})
 export const actionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('region.set'), id: identifier, region: regionSchema }),
+  z.object({ type: z.literal('region.remove'), id: identifier, regionId: identifier }),
+  z.object({
+    type: z.literal('layer.extract'),
+    inkDensity: z.number().min(0).max(1).optional(),
+    sample: sampleSchema.optional(),
+    sourceAssetId: identifier.optional(),
+    id: identifier,
+    regionId: identifier,
+    newLayerId: identifier,
+  }),
+  z.object({
+    type: z.literal('region.to-panel'),
+    id: identifier,
+    sourceAssetId: identifier,
+    regionId: identifier,
+    panelId: identifier,
+    newLayerId: identifier,
+  }),
+  z.object({
+    type: z.literal('image.patch'),
+    id: identifier,
+    sourceAssetId: identifier,
+    assetId: identifier,
+    regionId: identifier,
+    newLayerId: identifier,
+  }),
+  z.object({
+    type: z.literal('image.replace'),
+    useMatteOutline: z.literal(true).optional(),
+    id: identifier,
+    sourceAssetId: identifier,
+    assetId: identifier,
+  }),
   z.object({
     type: z.literal('panel.split'),
     id: identifier,
@@ -175,7 +439,11 @@ export const actionSchema = z.discriminatedUnion('type', [
     gap: z.number().min(0).max(100),
     childIds: z.record(identifier, identifier),
   }),
-  z.object({ type: z.literal('layer.add'), layer: layerSchema }),
+  z.object({
+    type: z.literal('layer.add'),
+    layer: layerSchema,
+    placeInPanel: z.boolean().optional(),
+  }),
   z.object({
     type: z.literal('layer.paste'),
     sourceProjectId: identifier,
@@ -197,18 +465,80 @@ export const actionSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('layer.ungroup'), id: identifier }),
   z.object({ type: z.literal('selection.set'), id: identifier.nullable() }),
-  z.object({ type: z.literal('page.add'), page: pageSchema }),
-  z.object({ type: z.literal('page.select'), id: identifier }),
+  z.object({
+    type: z.literal('page.add'),
+    page: pageSchema,
+    anchor: pageAnchor.optional(),
+  }),
+  z.object({ type: z.literal('page.move'), id: identifier, anchor: pageAnchor }),
+  z.object({
+    type: z.literal('pages.insert'),
+    pages: z.array(pageSchema).min(1).max(100),
+    anchor: pageAnchor.extend({ side: z.enum(['before', 'after', 'use-blank']) }),
+  }),
+  z.object({ type: z.literal('page.select'), id: identifier, layerId: identifier.optional() }),
+  z.object({
+    type: z.literal('continuity.set'),
+    pageId: identifier,
+    id: identifier,
+    review: continuitySchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('panel.bind-design'),
+    pageId: identifier,
+    panelId: identifier,
+    referenceId: identifier,
+  }),
+  z.object({
+    type: z.literal('draft.confirm'),
+    assetId: identifier,
+    pageId: identifier,
+    name: z.string().trim().min(1).max(200),
+    width: z.number().int().min(256).max(6000),
+    styleId: identifier.optional(),
+    toneLpi: z.number().int().min(20).max(100).optional(),
+    confirmedAt: z.string().datetime(),
+  }),
+  z.object({
+    type: z.literal('draft.cut'),
+    pageId: identifier,
+    panelId: identifier,
+    frame: draftFrameSchema,
+  }),
+  z.object({ type: z.literal('draft.adopt'), assetId: identifier }),
+  z.object({ type: z.literal('story.link.set'), pageId: identifier, link: storyLinkSchema }),
+  z.object({ type: z.literal('story.link.remove'), pageId: identifier, id: identifier }),
+  z.object({ type: z.literal('proof.set'), pageId: identifier, proof: proofSchema }),
+  z.object({ type: z.literal('proof.remove'), pageId: identifier, id: identifier }),
   z.object({
     type: z.literal('page.update'),
-    patch: pageSchema.omit({ id: true, layers: true }).partial(),
+    patch: pageSchema
+      .omit({ id: true, layers: true, proofs: true, storyLinks: true, approvedDraft: true })
+      .partial(),
   }),
+  z.object({
+    type: z.literal('lettering.edit'),
+    pageId: identifier,
+    id: identifier,
+    before: letteringFields,
+    after: letteringFields,
+  }),
+  z.object({ type: z.literal('project.binding'), binding: bindingSchema }),
   z.object({ type: z.literal('project.rename'), name: z.string().min(1).max(200) }),
+  z.object({ type: z.literal('asset.view.set'), id: identifier, view: referenceViewSchema }),
+  z.object({ type: z.literal('asset.view.remove'), id: identifier, viewId: identifier }),
   z.object({
     type: z.literal('asset.update'),
     id: identifier,
     patch: patchObject(
-      assetSchema.pick({ name: true, kind: true, notes: true, adopted: true }).shape,
+      assetSchema.pick({
+        name: true,
+        kind: true,
+        notes: true,
+        adopted: true,
+        libraryRole: true,
+        draftRejected: true,
+      }).shape,
     ),
   }),
   z.object({ type: z.literal('history.undo') }),
@@ -249,13 +579,57 @@ export interface CommandRequest {
   operationId: string
 }
 export interface ChiyoApi {
+  importStudioDraft(): Promise<Asset | null>
+  studioKey(value?: string): Promise<boolean>
+  studioEdit(
+    request: PanelEdit,
+    revision: number,
+    mode: 'api' | 'export' | 'import',
+  ): Promise<{ assetId?: string; file?: string } | null>
   setEditing(editing: boolean): void
   state(): Promise<HostState>
   execute(request: CommandRequest): Promise<HostState>
   file(command: 'new' | 'open' | 'save' | 'saveAs'): Promise<HostState>
-  importAssets(kind: Asset['kind'], familyId?: string): Promise<HostState>
+  foreground(
+    recipe: Matte,
+    revision: number,
+    save: boolean,
+  ): Promise<{ url?: string; assetId?: string }>
+  importAssets(
+    kind: Asset['kind'],
+    familyId?: string,
+    role?: Asset['libraryRole'],
+  ): Promise<HostState>
+  exportMask(layerId: string, regionId: string): Promise<string | null>
   exportPng(dataUrl: string): Promise<string | null>
+  captureComposition(
+    pageId: string,
+    revision: number,
+    panelId?: string,
+    view?: 'visible' | 'draft' | SampleView,
+    sample?: SampleRequest,
+  ): Promise<Asset>
+  choosePressBook(projectId: string, revision: number): Promise<PressBook | null>
+  exportPressPdf(
+    projectId: string,
+    revision: number,
+    ticket: string,
+    options: PrintSettings,
+  ): Promise<string | null>
+  exportBook(): Promise<string | null>
+  exportReprint(
+    id: string,
+    revision: number,
+  ): Promise<{ file: string; pages: ReprintPage[] } | null>
+  exportGrayEdition(
+    projectId: string,
+    revision: number,
+    pageId?: string,
+    fromBook?: boolean,
+  ): Promise<string | null>
   proposal(id: string, adopt: boolean): Promise<HostState>
+  setPreciseToken(token: string): Promise<boolean>
+  preciseReady(): Promise<boolean>
   providerStatus(): Promise<unknown>
   generate(
     input: GenerationInput,
@@ -294,6 +668,7 @@ export function createProject(name = '未命名作品'): Project {
     name: '第 1 页',
     width: 1200,
     height: 1800,
+    printRenderer: 'software-v1',
     dpi: 300,
     margin: 60,
     layers: [],
@@ -323,6 +698,36 @@ export function activePage(project: Project): Page {
 export function validateProject(project: Project): void {
   projectSchema.parse(project)
   activePage(project)
+  for (const asset of project.assets) {
+    if (
+      asset.matte &&
+      !project.assets.some(
+        (a) =>
+          a.id === asset.matte?.sourceId &&
+          a.sha256 === asset.matte.sourceHash &&
+          !a.matte &&
+          a.width === asset.width &&
+          a.height === asset.height,
+      )
+    )
+      throw new Error('透明前景的原始画稿缺失或不匹配')
+    if (
+      asset.panelSample &&
+      (asset.width !== asset.panelSample.rect.width ||
+        asset.height !== asset.panelSample.rect.height ||
+        !fitsImage(asset.panelSample.rect, {
+          width: asset.panelSample.sourceWidth,
+          height: asset.panelSample.sourceHeight,
+        }))
+    )
+      throw new Error('画格取样尺寸与素材不符')
+    const views = asset.referenceViews ?? []
+    if (
+      new Set(views.map((v) => v.id)).size !== views.length ||
+      views.some((v) => !fitsImage(v, asset))
+    )
+      throw new Error('参考取景重复或超出素材边界')
+  }
   const ids = [
     ...project.pages,
     ...project.assets,
@@ -332,16 +737,124 @@ export function validateProject(project: Project): void {
     throw new Error('工程中存在重复编号')
   }
   for (const page of project.pages) {
+    if (page.approvedDraft) {
+      const draft = project.assets.find((a) => a.id === page.approvedDraft?.assetId)
+      if (!draft || draft.sha256 !== page.approvedDraft.sha256)
+        throw new Error('已确认底稿缺失或校验不符')
+      if (
+        page.approvedDraft.styleId &&
+        !project.assets.some((a) => a.id === page.approvedDraft!.styleId)
+      )
+        throw new Error('底稿画风母版缺失')
+    }
+    const proofs = page.proofs ?? []
+    if (new Set(proofs.map((proof) => proof.id)).size !== proofs.length)
+      throw new Error('成页核对记录编号重复')
+    if (proofs.some((proof) => !project.assets.some((asset) => asset.id === proof.referenceId)))
+      throw new Error('成页核对记录引用的设计稿不存在')
     if (page.margin * 2 >= Math.min(page.width, page.height)) {
       throw new Error('安全边距必须小于页面短边的一半')
     }
     for (const layer of page.layers) {
+      for (const tail of layer.tails ?? [])
+        if (tail.anchor) {
+          const anchor = tail.anchor
+          const image = page.layers.find((l) => l.id === anchor.layerId && l.kind === 'image')
+          const asset = project.assets.find((a) => a.id === anchor.assetId)
+          if (
+            layer.kind !== 'balloon' ||
+            !image ||
+            !asset ||
+            anchor.point[0] > asset.width ||
+            anchor.point[1] > asset.height
+          )
+            throw new Error('说话人落点需要同页画稿和有效的原图坐标')
+        }
+      if (
+        layer.continuityReview &&
+        (layer.kind !== 'panel' || layer.id === layer.continuityReview.sourceId)
+      )
+        throw new Error('接戏核对需要两个不同的画格')
+      if (layer.soundCurve && (layer.kind !== 'text' || !validSoundText(layer.text)))
+        throw new Error('拟声字需要 1 至 96 个单行字符')
+      if (
+        layer.screenPhoto &&
+        (layer.kind !== 'image' ||
+          !layer.assetId ||
+          !project.assets.some((a) => a.id === layer.screenPhoto?.assetId))
+      )
+        throw new Error('屏内照片必须引用已有画稿和照片')
+      if (
+        layer.followArtVersion &&
+        (layer.kind !== 'image' ||
+          !layer.assetId ||
+          layer.imageMask ||
+          layer.sourceCrop ||
+          layer.sample)
+      )
+        throw new Error('系列同步仅用于完整画稿')
+      if (
+        layer.detailTone &&
+        (layer.kind !== 'image' ||
+          !layer.assetId ||
+          !layer.imageMask ||
+          !layer.sourceCrop ||
+          !validToneArea(layer.detailTone.points))
+      ) {
+        throw new Error('细节明暗需要带有取景和有效轮廓的贴片')
+      }
+      if (
+        layer.sceneCamera &&
+        (layer.kind !== 'panel' || !project.assets.some((a) => a.id === layer.sceneCamera?.assetId))
+      )
+        throw new Error('场景机位必须绑定在画格上，并引用工程中的素材')
+      if (layer.sample) {
+        const a = project.assets.find((a) => a.id === layer.assetId)
+        const { dx, dy } = layer.sample
+        if (
+          layer.kind !== 'image' ||
+          !a ||
+          !layer.imageMask ||
+          layer.imageMask.inverted ||
+          (!dx && !dy) ||
+          layer.imageMask.points.some(
+            ([x, y]) =>
+              x * a.width + dx < 0 ||
+              x * a.width + dx > a.width ||
+              y * a.height + dy < 0 ||
+              y * a.height + dy > a.height,
+          )
+        ) {
+          throw new Error('取样轮廓超出原图或修补选区无效')
+        }
+      }
       if (
         layer.kind === 'panel' &&
         layer.shape === 'polygon' &&
         (!layer.vertices || !validPanel(layer.vertices))
       )
         throw new Error('格框顶点必须形成不交叉的凸多边形')
+      if (
+        (layer.regions?.length ||
+          layer.imageMask ||
+          layer.imageVersions?.length ||
+          layer.sourceCrop) &&
+        layer.kind !== 'image'
+      ) {
+        throw new Error('选区与图片版本只能属于画稿图层')
+      }
+      if (
+        new Set((layer.regions ?? []).map((region) => region.id)).size !==
+        (layer.regions?.length ?? 0)
+      ) {
+        throw new Error('画稿内选区编号重复')
+      }
+      for (const mask of [
+        ...(layer.regions ?? []),
+        ...(layer.imageMask ? [layer.imageMask] : []),
+      ]) {
+        if (!validRegion(mask.points)) throw new Error('选区面积太小')
+      }
       const visited = new Set([layer.id])
       let folderId = layer.folderId
       while (folderId) {
@@ -358,7 +871,13 @@ export function validateProject(project: Project): void {
         }
         folderId = folder.folderId
       }
-      for (const id of [...layer.referenceIds, ...(layer.assetId ? [layer.assetId] : [])]) {
+      for (const id of [
+        ...layer.referenceIds,
+        ...(layer.speakerDesignId ? [layer.speakerDesignId] : []),
+        ...(layer.assetId ? [layer.assetId] : []),
+        ...(layer.imageVersions ?? []),
+        ...(layer.regions ?? []).flatMap((region) => region.referenceIds),
+      ]) {
         if (!project.assets.some((asset) => asset.id === id)) {
           throw new Error('图层引用的素材不存在')
         }
@@ -377,4 +896,12 @@ export function validateProject(project: Project): void {
   ) {
     throw new Error('选中对象不存在')
   }
+}
+
+export type ReprintPage = {
+  number: number
+  name: string
+  previous?: number
+  result: 'retained' | 'changed' | 'new'
+  differingPixels: number
 }

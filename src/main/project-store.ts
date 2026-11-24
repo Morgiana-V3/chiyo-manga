@@ -9,7 +9,7 @@ import {
 } from 'node:fs'
 import { join, basename, extname } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
+import { zipSync, strToU8 } from 'fflate'
 import sharp from 'sharp'
 import {
   actionSchema,
@@ -24,8 +24,16 @@ import {
   type Activity,
   type Proposal,
 } from '../shared/model'
+import { readProjectArchive } from './project-archive'
 import { applyAction } from '../shared/actions'
 
+function requiresAuthor(action: Action) {
+  return (
+    action.type === 'draft.confirm' ||
+    (action.type === 'page.add' && !!action.page.approvedDraft) ||
+    (action.type === 'pages.insert' && action.pages.some((p) => p.approvedDraft))
+  )
+}
 export class ProjectStore {
   project = createProject()
   activities: Activity[] = []
@@ -117,6 +125,8 @@ export class ProjectStore {
       throw new Error('Agent 正在执行方案，请等待完成')
     }
     const action = actionSchema.parse(input)
+    if (source !== '手动编辑' && requiresAuthor(action))
+      throw new Error('整页底稿须由作者在工作台确认')
     const fingerprint = JSON.stringify(action)
     const previous = this.operations.get(operationId)
     if (previous) {
@@ -157,6 +167,8 @@ export class ProjectStore {
                 (record) =>
                   record.resultAssetId === asset.id ||
                   record.input.sourceAssetId === asset.id ||
+                  record.input.compositionAssetId === asset.id ||
+                  record.input.subjects?.some((subject) => subject.designId === asset.id) ||
                   record.input.referenceIds.includes(asset.id),
               ),
           ),
@@ -193,14 +205,23 @@ export class ProjectStore {
     return join(this.directory, 'assets', `${id}.png`)
   }
   async importImage(
-    path: string,
+    path: string | Buffer,
     kind: Asset['kind'],
-    options: { name?: string; familyId?: string; provenance?: string } = {},
+    options: {
+      name?: string
+      familyId?: string
+      provenance?: string
+      libraryRole?: Asset['libraryRole']
+      panelEdit?: Asset['panelEdit']
+      matte?: Asset['matte']
+      panelSample?: Asset['panelSample']
+    } = {},
   ): Promise<Asset> {
-    if (statSync(path).size > 30 * 1024 * 1024) {
+    if ((typeof path === 'string' ? statSync(path).size : path.length) > 30 * 1024 * 1024) {
       throw new Error('单张图片不能超过 30 MB')
     }
-    const input = readFileSync(path)
+    const sourceName = typeof path === 'string' ? basename(path) : '构图草稿.png'
+    const input = typeof path === 'string' ? readFileSync(path) : path
     const metadata = await sharp(input, { limitInputPixels: 80000000 }).metadata()
     if (!['png', 'jpeg', 'webp'].includes(metadata.format ?? '')) {
       throw new Error('支持 PNG、JPEG 和 WebP 图片')
@@ -221,7 +242,7 @@ export class ProjectStore {
     )
     const asset = assetSchema.parse({
       id,
-      name: options.name || basename(path, extname(path)),
+      name: options.name || basename(sourceName, extname(sourceName)),
       kind,
       familyId: family?.familyId ?? id,
       adopted: false,
@@ -229,8 +250,12 @@ export class ProjectStore {
       width: info.width,
       height: info.height,
       sha256: createHash('sha256').update(png).digest('hex'),
-      sourceName: basename(path),
+      sourceName,
       createdAt: new Date().toISOString(),
+      libraryRole: options.libraryRole,
+      panelEdit: options.panelEdit,
+      matte: options.matte,
+      panelSample: options.panelSample,
       provenance: options.provenance ?? '本地导入',
     })
     writeFileSync(join(this.directory, 'assets', `${id}.png`), png, { flag: 'wx' })
@@ -260,30 +285,7 @@ export class ProjectStore {
     this.persist()
   }
   open(path: string): void {
-    if (statSync(path).size > 512 * 1024 * 1024) {
-      throw new Error('工程文件不能超过 512 MB')
-    }
-    let expanded = 0
-    const files = unzipSync(readFileSync(path), {
-      filter(entry) {
-        expanded += entry.originalSize
-        if (expanded > 1024 * 1024 * 1024) {
-          throw new Error('工程解压大小超过 1 GB')
-        }
-        return entry.name === 'project.json' || /^assets\/[0-9a-f-]{36}\.png$/.test(entry.name)
-      },
-    })
-    if (!files['project.json']) {
-      throw new Error('不是有效的 Chiyo 工程')
-    }
-    const project = projectSchema.parse(JSON.parse(strFromU8(files['project.json'])))
-    validateProject(project)
-    for (const asset of project.assets) {
-      const image = files[`assets/${asset.id}.png`]
-      if (!image || createHash('sha256').update(image).digest('hex') !== asset.sha256) {
-        throw new Error(`素材损坏或缺失：${asset.name}`)
-      }
-    }
+    const { project, files } = readProjectArchive(path)
     for (const asset of project.assets) {
       writeFileSync(
         join(this.directory, 'assets', `${asset.id}.png`),
@@ -312,6 +314,7 @@ export class ProjectStore {
     if (revision !== this.project.revision) {
       throw new Error('方案基于旧版本，请重新读取上下文')
     }
+    if (actions.some(requiresAuthor)) throw new Error('整页底稿须由作者在工作台确认')
     let candidate = this.project
     for (const action of actions) {
       candidate = applyAction(candidate, action)
@@ -383,6 +386,12 @@ export class ProjectStore {
 function describeAction(action: Action): string {
   const names: Record<Action['type'], string> = {
     'layer.add': '添加对象',
+    'region.to-panel': '将选区取景放入漫画格',
+    'region.set': '保存画稿选区与参考设定',
+    'region.remove': '删除画稿选区',
+    'layer.extract': '提取选区为独立图层',
+    'image.patch': '只贴回选区内候选画稿',
+    'image.replace': '采用画稿版本',
     'panel.split': '切分漫画格与关联画稿',
     'layer.paste': '粘贴图层及关联内容',
     'layer.update': '修改对象',
@@ -392,10 +401,25 @@ function describeAction(action: Action): string {
     'layer.ungroup': '解除文件夹分组',
     'selection.set': '选择对象',
     'page.add': '添加页面',
+    'pages.insert': '插入漫画页',
+    'page.move': '调整页序',
     'page.select': '切换页面',
     'page.update': '调整页面',
+    'continuity.set': '保存跨格接戏核对',
+    'panel.bind-design': '补绑画格设计稿',
+    'draft.confirm': '作者确认整页底稿',
+    'draft.cut': '从底稿划分画格',
+    'draft.adopt': '采用单格修订',
+    'story.link.set': '保存原文对应',
+    'story.link.remove': '移除原文对应',
+    'proof.set': '记录成页设计核对',
+    'proof.remove': '移除成页核对记录',
+    'lettering.edit': '校改成页台词',
+    'project.binding': '修改试读装订',
     'project.rename': '重命名作品',
     'asset.update': '更新素材',
+    'asset.view.set': '保存参考图取景',
+    'asset.view.remove': '移除参考图取景',
     'history.undo': '撤销',
     'history.redo': '重做',
   }

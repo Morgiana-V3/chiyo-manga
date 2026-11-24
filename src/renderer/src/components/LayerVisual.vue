@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { defaultMotion, motionPath } from '../../../shared/motion-lines'
 import { computed } from 'vue'
 import type { Layer } from '../../../shared/model'
 import { panelPoints } from '../../../shared/panel-geometry'
+import SoundVisual from './SoundVisual.vue'
+import SceneBackdrop from './SceneBackdrop.vue'
 import BalloonVisual from './BalloonVisual.vue'
-import { assetUrl } from '../editor'
+import ImageArtwork from './ImageArtwork.vue'
 const props = defineProps<{ layer: Layer }>()
 const padding = computed(() =>
   props.layer.kind === 'balloon' ? 14 : Math.min(12, props.layer.fontSize * 0.25),
@@ -30,19 +33,20 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
     :transform="`translate(${layer.x} ${layer.y}) rotate(${layer.rotation} ${layer.width / 2} ${layer.height / 2})`"
     :opacity="layer.opacity"
   >
+    <SceneBackdrop
+      v-if="layer.kind === 'panel' && layer.sceneCamera"
+      :panel="layer"
+    />
     <polygon
-      v-if="layer.kind === 'panel'"
+      v-else-if="layer.kind === 'panel'"
       :points="panelPoints(layer)"
       :fill="layer.fill"
       :stroke="layer.stroke"
       :stroke-width="layer.strokeWidth"
     />
-    <image
+    <ImageArtwork
       v-else-if="layer.kind === 'image' && layer.assetId"
-      :href="assetUrl(layer.assetId)"
-      :width="layer.width"
-      :height="layer.height"
-      preserveAspectRatio="xMidYMid slice"
+      :layer="layer"
     />
     <BalloonVisual
       v-else-if="layer.kind === 'balloon' && layer.balloonStyle"
@@ -93,6 +97,24 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
         :height="layer.height"
         :fill="`url(#tone-${layer.id})`"
       />
+      <svg
+        v-else-if="layer.effect === 'action'"
+        :width="layer.width"
+        :height="layer.height"
+        overflow="hidden"
+      >
+        <path
+          :d="
+            motionPath(
+              layer.motion ?? defaultMotion(),
+              layer.width,
+              layer.height,
+              layer.strokeWidth,
+            )
+          "
+          :fill="layer.fill"
+        />
+      </svg>
       <g
         v-else-if="layer.effect === 'speed'"
         :stroke="layer.fill"
@@ -122,7 +144,14 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
         />
       </g>
     </template>
-    <template v-if="layer.kind === 'text' || (layer.kind === 'balloon' && !layer.balloonStyle)">
+    <SoundVisual
+      v-if="layer.kind === 'text' && layer.soundCurve"
+      :layer="layer"
+      :curve="layer.soundCurve"
+    />
+    <template
+      v-else-if="layer.kind === 'text' || (layer.kind === 'balloon' && !layer.balloonStyle)"
+    >
       <text
         v-if="layer.vertical"
         :x="layer.width - layer.fontSize"

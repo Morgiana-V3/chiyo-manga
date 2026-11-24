@@ -1,5 +1,6 @@
+import { remapTailAnchors } from './tail-anchor'
 import { activePage, type Action, type Layer, type Project } from './model'
-import { orderedLayers, subtreeIds } from './layers'
+import { draftLayerIds, orderedLayers, subtreeIds } from './layers'
 
 export interface LayerCopy {
   projectId: string
@@ -32,11 +33,13 @@ export function captureLayer(
     }
   }
   const layers = structuredClone(page.layers.filter((layer) => included.has(layer.id)))
+  const drafts = draftLayerIds(page.layers)
   for (const layer of layers) {
     if (layer.folderId && !included.has(layer.folderId)) {
       let ancestor = page.layers.find((entry) => entry.id === layer.folderId)
       while (ancestor && preserveInheritedAppearance) {
         layer.visible = layer.visible && ancestor.visible
+        if (ancestor.draft) layer.draft = true
         layer.opacity *= ancestor.opacity
         ancestor = page.layers.find((entry) => entry.id === ancestor!.folderId)
       }
@@ -59,6 +62,7 @@ export function captureLayer(
       folderId: null,
       parentId: null,
       visible: false,
+      ...(preserveInheritedAppearance && drafts.has(panel.id) ? { draft: true } : {}),
     })
   }
   return {
@@ -76,6 +80,7 @@ export function createPasteAction(
   const ids = new Map(copy.layers.map((layer) => [layer.id, crypto.randomUUID()]))
   const layers = copy.layers.map((source) => {
     const layer = structuredClone(source)
+    remapTailAnchors(layer, (id) => ids.get(id))
     layer.id = ids.get(source.id)!
     layer.folderId =
       source.folderId && ids.has(source.folderId) ? ids.get(source.folderId)! : folderId

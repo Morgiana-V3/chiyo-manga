@@ -1,0 +1,184 @@
+import { makeLayer, type Page } from './model'
+import { defaultTail } from './balloon-geometry'
+
+export interface ScriptLine {
+  id: string
+  text: string
+  speaker: string
+  designId?: string
+  quotation?: string
+}
+export interface ScriptShot {
+  id: string
+  pageBreakBefore?: boolean
+  source: string
+  direction: string
+  lines: ScriptLine[]
+}
+export function scriptLine(text = ''): ScriptLine {
+  return { id: crypto.randomUUID(), speaker: '', text }
+}
+
+export function storyQuotations(source: string) {
+  const out: { text: string; quotation: string; start: number }[] = []
+  for (const m of source.matchAll(/“([^”]*)”|「([^」]*)」|"([^"\n]+)"/gu)) {
+    const text = (m[1] ?? m[2] ?? m[3]).trim()
+    out.push({ text, quotation: m[0], start: m.index })
+  }
+  return out
+}
+
+export function parseStory(source: string): ScriptShot[] {
+  const text = source.replace(/\r\n?/g, '\n').trim()
+  if (!text) return []
+  const blocks = text.split(/\n[\t ]*\n+/)
+  return blocks.map((source) => {
+    const matches = storyQuotations(source)
+    const lines = matches
+      .filter((q) => q.text)
+      .map((q) => ({ ...scriptLine(q.text), quotation: q.quotation }))
+    let directionText = ''
+    let start = 0
+    for (const q of matches) {
+      directionText += source.slice(start, q.start)
+      start = q.start + q.quotation.length
+    }
+    const direction = (directionText + source.slice(start))
+      .trim()
+      .replace(/[：:]$/, '')
+      .trim()
+    return { id: crypto.randomUUID(), source, direction, lines }
+  })
+}
+
+type Layout = 'strip' | 'grid'
+export function splitScriptShot(shot: ScriptShot, index: number): ScriptShot {
+  let cursor = 0
+  let cut = -1
+  for (const line of shot.lines.slice(0, index + 1)) {
+    if (!line.quotation) {
+      cut = -1
+      continue
+    }
+    cut = shot.source.indexOf(line.quotation, cursor)
+    if (cut >= 0) cursor = cut + line.quotation.length
+  }
+  const source = cut >= 0 ? shot.source.slice(cut) : ''
+  if (cut >= 0) shot.source = shot.source.slice(0, cut)
+  return { id: crypto.randomUUID(), source, direction: '', lines: shot.lines.splice(index) }
+}
+export function scriptPages(
+  shots: ScriptShot[],
+  paper: Page,
+  title: string,
+  perPage: number,
+  layout: Layout,
+  rtl: boolean,
+): Page[] {
+  if (!Number.isInteger(perPage) || perPage < 1 || perPage > 6)
+    throw new Error('每页请选择一至六格')
+  const { width, height, margin, dpi } = paper
+  const innerW = width - 2 * margin
+  const innerH = height - 2 * margin
+  const gap = Math.min(24, Math.round(Math.min(innerW, innerH) * 0.035))
+  const pages: Page[] = []
+  const groups: ScriptShot[][] = []
+  for (const shot of shots) {
+    const last = groups.at(-1)
+    if (!last || last.length === perPage || shot.pageBreakBefore) groups.push([shot])
+    else last.push(shot)
+  }
+  for (const group of groups) {
+    const rows = layout === 'strip' ? group.length : Math.ceil(group.length / 2)
+    const h = (innerH - gap * (rows - 1)) / rows
+    const page: Page = {
+      id: crypto.randomUUID(),
+      name: groups.length > 1 ? `${title} · ${pages.length + 1}` : title,
+      width,
+      height,
+      dpi,
+      margin,
+      printRenderer: 'software-v1',
+      layers: [],
+      story: group.map((s) => s.source).join('\n\n'),
+    }
+    let at = 0
+    for (let row = 0; row < rows; row++) {
+      const single = layout === 'strip' || (group.length % 2 === 1 && row === 0)
+      const columns = single ? 1 : 2
+      const w = (innerW - gap * (columns - 1)) / columns
+      if (w < 32 || h < 32) throw new Error('画格空间不足，请减少每页格数或调整页面边距')
+      for (let col = 0; col < columns; col++) {
+        const shot = group[at++]
+        const x = margin + (rtl ? columns - 1 - col : col) * (w + gap)
+        const y = margin + row * (h + gap)
+        const spoken = shot.lines.filter((l) => l.text.trim())
+        const references = [...new Set(spoken.flatMap((l) => (l.designId ? [l.designId] : [])))]
+        const panel = makeLayer('panel', {
+          id: shot.id,
+          name: `第 ${at} 格`,
+          x,
+          y,
+          width: w,
+          height: h,
+          readingOrder: at,
+          prompt: shot.direction,
+          referenceIds: references,
+          strokeWidth: Math.max(2, Math.round(Math.min(width, height) / 190)),
+        })
+        page.layers.push(panel)
+        const pad = Math.min(18, w * 0.05, h * 0.05)
+        const slot = (h - 2 * pad) / Math.max(1, spoken.length)
+        if (spoken.length && slot < 18)
+          throw new Error(`第 ${pages.length + 1} 页第 ${at} 格的对白太密，请另拆一格`)
+        for (const [i, line] of spoken.entries()) {
+          const size = Math.max(12, Math.min(36, Math.round(width / 31)))
+          const bw = Math.max(
+            18,
+            Math.min(
+              w - 2 * pad,
+              Math.max(w * 0.42, Math.min(w * 0.73, (Array.from(line.text).length + 2) * size)),
+            ),
+          )
+          const bh = Math.max(
+            12,
+            Math.min(
+              slot * 0.78,
+              Math.max(
+                48,
+                (Math.ceil((Array.from(line.text).length * size) / (bw * 0.73)) + 1.2) * size,
+              ),
+            ),
+          )
+          const right = (i % 2 === 1) !== rtl
+          page.layers.push(
+            makeLayer('balloon', {
+              id: line.id,
+              name: line.speaker.trim() ? `${line.speaker.trim()} · 对白` : '对白',
+              speaker: line.speaker.trim() || undefined,
+              speakerDesignId: line.designId,
+              readingOrder: i + 1,
+              text: line.text,
+              parentId: panel.id,
+              x: right ? x + w - pad - bw : x + pad,
+              y: y + pad + i * slot,
+              width: bw,
+              height: bh,
+              fontSize: size,
+              textPadding: Math.min(9, bh * 0.07),
+              autoFit: true,
+              strokeWidth: Math.max(1.5, panel.strokeWidth * 0.6),
+              tails: [defaultTail()],
+              balloonStyle: 'oval',
+              referenceIds: line.designId ? [line.designId] : [],
+            }),
+          )
+        }
+      }
+    }
+    if ((page.story?.length ?? 0) > 10000 || page.layers.length > 500)
+      throw new Error('单页内容超过工程容量，请减少每页格数或分段处理')
+    pages.push(page)
+  }
+  return pages
+}

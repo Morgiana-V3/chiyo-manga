@@ -1,3 +1,4 @@
+import { renderRegionMask } from './region-mask'
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { writeFileSync, existsSync } from 'node:fs'
@@ -12,6 +13,12 @@ import type { GenerationService } from './generation'
 import { viewSchema, canvasDragSchema, type CanvasDrag, type ViewOptions } from '../shared/view'
 
 const schemas = {
+  chiyo_export_mask: z.object({
+    layer_id: z.string().uuid(),
+    region_id: z.string().uuid(),
+    path: z.string(),
+    expected_revision: z.number().int(),
+  }),
   chiyo_canvas_drag: canvasDragSchema,
   chiyo_set_view: viewSchema,
   chiyo_save_project: z.object({
@@ -57,6 +64,8 @@ const schemas = {
   }),
 }
 const descriptions: Record<keyof typeof schemas, string> = {
+  chiyo_export_mask:
+    '导出指定画稿选区的真实原图尺寸黑白 PNG 蒙版（白色修改，黑色保留），不覆盖已有文件。',
   chiyo_canvas_drag:
     '在当前真实画布执行可见鼠标拖动。from/to 是页面像素坐标，必须位于可见工作区；先选择工具和对象。走人工指针处理器，operation_id 去重。不接受屏幕外坐标。',
   chiyo_set_view: '切换当前前台工具、侧栏、缩放和辅助线，与人工共享视图，不改变工程。',
@@ -69,8 +78,8 @@ const descriptions: Record<keyof typeof schemas, string> = {
   chiyo_provider_status:
     '核实当前 NovelPrompt 开发宿主路径、模式和数据目录，查询真实 NovelAI 余额。只读。',
   chiyo_generate:
-    '使用现有 NovelPrompt 配置真实生成或局部重绘一张，结果进入素材库等待采用。需已有用户生成授权。先看图、展示方案并采纳；referenceIds 为 Agent 上下文引用，当前宿主接口不传参考图片，需 acknowledgeTextOnly 明确同意。未知结果先查询，禁止重试。',
-  chiyo_recover_generation: '查询未知操作在 NovelPrompt 的记录，不重试生成。',
+    '生成一张实际候选。provider=comfy-qwen 时 referenceIds 按顺序传入本机 Qwen Image 2.1 的一至两张参考图，referenceResolution 为参考分辨率；provider=nai-precise 时由 NovelAI V4.5 使用工程参考图片生成，需前台已配置会话密钥；默认 NovelPrompt 走文字或局部重绘，有参考时需 acknowledgeTextOnly。未知结果按原操作查询。',
+  chiyo_recover_generation: '查询该次操作所属服务的记录，不重试生成。',
   chiyo_get_context:
     '读取当前真实宿主、页面、图层、素材版本、方案和操作记录。开始前核实项目路径、运行模式和数据目录。',
   chiyo_view_image:
@@ -129,7 +138,7 @@ export async function startMcp(
         result = {
           protocolVersion: supported.includes(requested) ? requested : supported[0],
           capabilities: { tools: {} },
-          serverInfo: { name: 'chiyo-manga', version: '0.4.0' },
+          serverInfo: { name: 'chiyo-manga', version: '0.5.0' },
           instructions:
             '所有工具连接当前桌面实例。先 chiyo_get_context 核实环境，再 view_image/view_workspace 亲自看图。编辑方案须前台可见。素材引用不等于已传给生图服务；外部生成必须如实记录输入参考与来源。未知写入不重试，先查询操作记录。',
         }
@@ -166,6 +175,7 @@ export async function startMcp(
           if (
             store.editing &&
             [
+              'chiyo_export_mask',
               'chiyo_set_view',
               'chiyo_save_project',
               'chiyo_close_window',
@@ -181,7 +191,33 @@ export async function startMcp(
             throw new Error('用户正在输入或拖动画布，请等待编辑结束后读取新上下文')
           }
           let output: unknown
-          if (name === 'chiyo_canvas_drag') {
+          if (name === 'chiyo_export_mask') {
+            const parsed = schemas.chiyo_export_mask.parse(args)
+            if (store.busy || parsed.expected_revision !== store.project.revision)
+              throw new Error('页面已经变化')
+            const layer = store.project.pages
+              .flatMap((page) => page.layers)
+              .find((entry) => entry.id === parsed.layer_id)
+            const region = layer?.regions?.find((entry) => entry.id === parsed.region_id)
+            const asset = store.project.assets.find((entry) => entry.id === layer?.assetId)
+            if (
+              !region ||
+              !asset ||
+              !isAbsolute(parsed.path) ||
+              extname(parsed.path).toLowerCase() !== '.png'
+            )
+              throw new Error('选区不存在或路径不是绝对 PNG 路径')
+            const png = await renderRegionMask(region, asset.width, asset.height)
+            if (store.busy || store.editing || parsed.expected_revision !== store.project.revision)
+              throw new Error('页面已经变化')
+            writeFileSync(parsed.path, png, { flag: 'wx' })
+            output = {
+              path: parsed.path,
+              width: asset.width,
+              height: asset.height,
+              revision: parsed.expected_revision,
+            }
+          } else if (name === 'chiyo_canvas_drag') {
             output = await dragCanvas(canvasDragSchema.parse(args))
           } else if (name === 'chiyo_set_view') {
             if (store.busy) throw new Error('正在执行，请稍后切换视图')
@@ -370,9 +406,23 @@ export async function startMcp(
   if (!address || typeof address === 'string') {
     throw new Error('MCP 桥接启动失败')
   }
-  writeFileSync(
-    join(store.directory, 'bridge.json'),
-    JSON.stringify({ port: address.port, token, pid: process.pid, root: store.runtime.root }),
-  )
+  const descriptor = JSON.stringify({
+    port: address.port,
+    token,
+    pid: process.pid,
+    root: store.runtime.root,
+  })
+  try {
+    // A previous process may have used this PID; only this live process can own it now.
+    writeFileSync(join(store.directory, `bridge-${process.pid}.json`), descriptor)
+  } catch (error) {
+    server.close()
+    throw error
+  }
+  try {
+    writeFileSync(join(store.directory, 'bridge.json'), descriptor)
+  } catch {
+    store.log('MCP', '旧连接文件不可更新；请复制 AI 协作面板中的当前实例配置')
+  }
   return () => server.close()
 }

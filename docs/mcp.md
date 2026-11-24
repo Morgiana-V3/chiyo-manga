@@ -1,4 +1,4 @@
-# 前台 MCP 契约 v0.4.0
+# 前台 MCP 契约 v0.5.0
 
 协议入口为 `scripts/mcp-bridge.mjs <bridge.json绝对路径>`，stdio JSON-RPC，一行一条消息；支持 initialize、notifications/initialized、ping、tools/list、tools/call。具体参数 schema 来自 `src/main/mcp.ts`，通过 tools/list 获取，不维护另一套业务模型。
 
@@ -46,3 +46,51 @@ referenceIds 只表示 Agent 上下文与素材来源；当前 NovelPrompt 生�
 气泡 `balloonStyle` 为 oval/organic/thought/shout/whisper/caption；`outline` 为八个归一化轮廓节点；`tails` 最多四条，每条包含归一化 tip、bend 和 width；`lobes` 最多三个，包含归一化 x/y/width/height 与独立 text。可通过 layer.update 编辑，人工控件与 Agent 共用同一动作。画布节点工具 N 编辑轮廓、尾尖、弯曲点和连体位置，K 拖动切格，Shift 限制水平/垂直切线。
 
 `textPadding` 是像素边距；`autoFit` 默认启用，字号下限 8 px。超出空间时保留完整原文，前台提示，导出按气泡轮廓裁切。字体使用当前系统 Microsoft YaHei/sans-serif。旧文件缺少新字段时继续使用旧版气泡与文字渲染，不自动迁移。
+
+
+### 画稿选区与版本（v0.5）
+
+画稿的可选 `regions` 最多 32 个。选区 ID 在所属图层内唯一；保存 name、kind（character/prop/background/other）、state、notes、具体素材 referenceIds、points、holes、inverted。points 与 holes 均使用原图归一化坐标，每个多边形最多 512 点，holes 最多 20 个。画稿显示使用居中 cover 裁切，圈选坐标逆变换包括旋转、缩放和裁切偏移。
+
+- `region.set {id,region}` 新建或替换完整选区；`region.remove {id,regionId}` 删除。均检查图层锁定，进入一次撤销。
+- `layer.extract {id,regionId,newLayerId}` 创建使用同一素材、带 imageMask 的独立图层，原图保留；不补画被遮挡的背景。已经带 imageMask 的图层须返回原图再提取。
+- `image.replace {id,sourceAssetId,assetId}` 原子采用画稿，要求目标当前素材等于 sourceAssetId 且新旧像素尺寸相同。保留坐标、裁切、选区，旧素材进入最多 50 个 imageVersions；恢复版本使用同一动作。
+- `chiyo_export_mask {layer_id,region_id,path,expected_revision}` 导出原图尺寸的二值 PNG，白色修改、黑色保护，不覆盖文件。人工入口在选区属性中。
+- `chiyo_generate.input` 新增 `regionId` 与 `mask`。regionId 必须属于 targetLayerId，并且该画稿引用 sourceAssetId；主进程捕获真实选区快照并合并参考 ID。显式 mask 与 rectangles 互斥，仍仅支持已通过 NovelPrompt 生成的源图。PNG 蒙版保存在 executions/<operation_id>/mask.png，并以 mask_base64 传输给现有 inpaint_image 接口，不依赖两个进程共享路径。参考图片依然不作为条件图像传输。
+- `chiyo_set_view` 增加 region/region-erase 工具、regionId（null 清除选中）与 reviewAssetId（null 关闭比较）。候选比较与人工共用同一对话框，不自动采用。
+- `chiyo_canvas_drag` 可带 via 页面像素点数组（最多 128），按顺序经过这些点再到 to，可真实操作圈选与挖空。
+
+连接配置采用当前实例的 bridge-<pid>.json，旧 bridge.json 仅作兼容别名。旧文件不可更新不会阻止当前实例启动。诊断客户端优先选择与本仓库路径一致、进程存活的实例描述；启动时不能复用旧描述中的地址。
+
+### 分镜和局部贴回
+
+`chiyo_set_view` 的 leftTab 支持 story。page.update.patch.story 保存本页剧本，layer.update.patch.readingOrder 接受 1 到 500 的整数，null 清除顺序。格框的 prompt 与分镜台本共用。
+
+`image.patch {id, sourceAssetId, assetId, regionId, newLayerId}` 在未锁定的原画稿上方插入独立遮罩图层。候选与源图像素尺寸必须一致，regionId 属于源图层；保留格框裁切、几何和文件夹，一次撤销可移除本次贴回。
+### 本机 Qwen 参考图生成
+
+在生图面板将服务选为「本地 ComfyUI · Qwen Image 2.1」，按顺序选取一至两张工程素材，在提示词中用 `<image1>` 和 `<image2>` 指明人物、物体或画风的用途。第一张参考的宽高比决定候选画幅。服务使用本机 127.0.0.1:8188 和已安装的 Qwen Image 2.1 工作流模型。生成结果进入素材库，供比较与采用。
+
+`chiyo_generate.input` 中 provider 为 comfy-qwen 时，referenceIds 保存实际图片的顺序，referenceResolution 指定近似等面积方图的边长（256–1024，32 的倍数，默认 640），steps 和 seed 传给采样器。采样器为 Euler、simple、CFG 1；width/height、version 和 scale 为旧接口字段，在此模式下不参与采样。断开后可使用 chiyo_recover_generation 查询原任务。默认 NovelPrompt 模式仍使用原接口。
+
+### NovelAI 精准参考
+
+在生图服务选择「NovelAI V4.5 · 精准参考」。会话密钥仅保存在千代主进程内存中，退出后清除；也可在面板中主动清除。参考图直接发送至 NovelAI 图像服务。第一张按素材分类选择 character 或 style，第二张按 style 处理。通过 characterStrength、styleStrength 调整各自强度。模式固定为 V4.5 Full。每份参考有额外 Anlas 费用，可展开生成记录查看当次余额变化。保留供应商原始 PNG。账户已扣费但本机未收到图片时，查询原操作不会重新发起生成。
+
+MCP 复用相同服务，provider=nai-precise，referenceIds 指向按顺序选取的工程素材。会话密钥仅通过本地生图面板配置，MCP 参数、工程及操作记录不包含密钥。
+
+精准参考局部重绘使用同一服务，指定 sourceAssetId 和 regionId（同时给出 targetLayerId）、mask 或 rectangles 中的一种选区。referenceIds 明确列出实际发送的参考图。服务将底稿补齐至 64 像素的倍数，按 8 像素单元准备供应商蒙版，返回后只在原始精确选区内合成到原尺寸候选，供应商原始 PNG 同时保留。可选 guideGray 为 0 至 255 的整数，在发送的底稿里用选定灰阶铺出新增物件的轮廓。strength 控制重绘强度。
+
+### 构图生图与草稿层
+
+精准参考模式的 compositionAssetId 指定一张工程素材作为整幅构图底稿，strength 控制重画幅度，compositionNoise 控制附加噪声。生图面板的「按构图生图」可以截取当前页或格框。取景会保存当时的图像版本，返图可与该版本并排比较，再放入目标格。异形格只截取框内，旋转格会转正。长宽比不同的底稿按比例补白。
+
+图层和文件夹可通过 layer.update.patch.draft 设为草稿。普通 PNG、整册、成页校对和书页缩略图排除草稿。父文件夹或所属格框标为草稿时，内容也继承该属性。「仅可见草稿层」取景保留草稿与其文件夹显隐、透明度和裁切。正式画面可以一直留在画布中供对照。
+
+### 双人分镜与站位
+
+在 nai-precise 模式下，subjects 可列出最多六个角色。每项含 prompt、negative、可选的 designId 和可选的 position。position 采用 [列, 行]，两个数均为 1 至 5。角色设计稿用于核对与沿用描述，实际上传的图片由 referenceIds 单独指定。后续分镜可以在生图面板选「沿用上次角色」，再分别修改动作、禁用特征和站位。
+
+### 从原画补特写
+
+`region.to-panel {id, sourceAssetId, regionId, panelId, newLayerId}` 从当前页的画稿取出实心正选区域的外接矩形，按比例填满目标格框。新图层保存原素材 ID 和归一化裁切范围，后续选区仍使用原素材坐标。源画稿和目标格须可编辑，支持一次撤销。

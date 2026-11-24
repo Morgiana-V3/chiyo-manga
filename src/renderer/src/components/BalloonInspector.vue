@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import TailAnchorEditor from './TailAnchorEditor.vue'
 import type { Layer } from '../../../shared/model'
 import {
   balloonStyles,
@@ -106,6 +107,10 @@ function tailWidth(index: number, event: Event): void {
         <button @click="patchSelected({ tails: layer.tails?.filter((_, i) => i !== index) })">
           移除
         </button>
+        <TailAnchorEditor
+          :layer="layer"
+          :index="index"
+        />
       </div>
       <div class="button-row">
         <button
@@ -199,6 +204,7 @@ function tailWidth(index: number, event: Event): void {
 }
 
 .balloon-tail-row {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;

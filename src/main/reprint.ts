@@ -1,0 +1,88 @@
+import sharp from 'sharp'
+import type { Page, Project, ReprintPage } from '../shared/model'
+import { encodeBookPage, writeBook } from './book-export'
+import { differentFromSource, publishedPages } from './published-book'
+
+function printInputs(page: Page, project: Project) {
+  const ids = new Set(
+    page.layers
+      .flatMap((l) => [l.assetId, l.screenPhoto?.assetId, l.sceneCamera?.assetId])
+      .filter(Boolean),
+  )
+  const sources = project.assets
+    .filter((a) => ids.has(a.id))
+    .map((a) => [a.id, a.sha256, a.width, a.height])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+  return JSON.stringify([
+    page.width,
+    page.height,
+    page.dpi,
+    page.printRenderer,
+    page.layers.map((layer) => ({ ...layer, referenceIds: undefined })),
+    sources,
+  ])
+}
+
+async function comparePublished(original: Buffer, current: Buffer, page: Page, number: number) {
+  if (original.equals(current)) return 0
+  const old = sharp(original)
+  const meta = await old.metadata()
+  if (
+    meta.format !== 'png' ||
+    meta.width !== page.width ||
+    meta.height !== page.height ||
+    meta.density !== page.dpi ||
+    meta.space !== 'srgb' ||
+    meta.depth !== 'uchar' ||
+    (meta.pages ?? 1) !== 1
+  )
+    throw new Error(`旧版第 ${number} 页的原色格式、尺寸或分辨率与工程不一致`)
+  const pixels = (image: ReturnType<typeof sharp>) =>
+    image.toColourspace('srgb').ensureAlpha().raw().toBuffer()
+  const [a, b] = await Promise.all([pixels(old), pixels(sharp(current))])
+  const legacy = !page.printRenderer && !page.layers.some((l) => l.screenPhoto || l.sceneCamera)
+  let changed = 0
+  for (let i = 0; i < a.length; i += 4) {
+    const delta = Math.max(
+      Math.abs(a[i] - b[i]),
+      Math.abs(a[i + 1] - b[i + 1]),
+      Math.abs(a[i + 2] - b[i + 2]),
+    )
+    if (a[i + 3] !== b[i + 3] || delta > (legacy ? 1 : 0))
+      throw new Error(`旧版第 ${number} 页与当前画面不符，请核对旧工程和原色 CBZ 是否配套`)
+    if (delta) changed++
+  }
+  return changed
+}
+
+export async function exportReprint(
+  previous: Project,
+  current: Project,
+  source: string,
+  destination: string,
+  render: (id: string) => Promise<string>,
+) {
+  if (previous.id !== current.id) throw new Error('旧版与当前工程的作品标识不同')
+  await differentFromSource(source, destination)
+  const published = await publishedPages(source, previous.pages)
+  const byId = new Map(previous.pages.map((page, index) => [page.id, { page, index }]))
+  const records: ReprintPage[] = []
+  await writeBook(destination, current.pages, async (page, index) => {
+    const old = byId.get(page.id)
+    const fresh = await encodeBookPage(await render(page.id), page, index, false)
+    const entry: ReprintPage = {
+      number: index + 1,
+      name: page.name,
+      previous: old ? old.index + 1 : undefined,
+      result: old ? 'changed' : 'new',
+      differingPixels: 0,
+    }
+    records.push(entry)
+    if (!old || printInputs(old.page, previous) !== printInputs(page, current)) return fresh
+    const original = await published(old.page.id)
+    entry.differingPixels = await comparePublished(original, fresh, page, old.index + 1)
+    entry.result = 'retained'
+    return original
+  })
+  return { file: destination, pages: records }
+}
