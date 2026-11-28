@@ -124,3 +124,26 @@ export function renderPanelInk(page: Page, panel: Layer) {
   const { sourcePage } = canvasPanelSource(page, panel)
   return renderPrintPage({ ...sourcePage, printRenderer: 'software-v1' }, panel, 'visible')
 }
+
+export function renderWorkspacePage(
+  pages: Page[] | undefined,
+  pageId?: string,
+  panelId?: string,
+  view: ArtworkView | 'edit-ink' = 'final',
+): Promise<string> {
+  const page = pages?.find((entry) => entry.id === pageId)
+  if (!page) {
+    throw new Error('页面尚未就绪')
+  }
+  const panel = page.layers.find((layer) => layer.kind === 'panel' && layer.id === panelId)
+  if (panelId && !panel) {
+    throw new Error('目标格框已变化')
+  }
+  if (view === 'edit-ink') {
+    if (!panel) {
+      throw new Error('请选择要编辑的画格')
+    }
+    return renderPanelInk(page, panel)
+  }
+  return renderPrintPage(page, panel, view)
+}

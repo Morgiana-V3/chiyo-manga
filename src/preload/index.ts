@@ -1,7 +1,35 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ChiyoApi, HostState } from '../shared/model'
 
 const api: ChiyoApi = {
+  boardRunNaiV5: (id) => ipcRenderer.invoke('board:run-nai-v5', id),
+  boardCancelNaiV5: (id) => ipcRenderer.invoke('board:cancel-nai-v5', id),
+  importBoardImage: (x, y, boardId) => ipcRenderer.invoke('board:import-image', x, y, boardId),
+  importBoardFiles: (files, x, y, boardId) =>
+    ipcRenderer.invoke(
+      'board:import-files',
+      files.map((file) => webUtils.getPathForFile(file)).filter(Boolean),
+      x,
+      y,
+      boardId,
+    ),
+  pruneUnusedAssets: () => ipcRenderer.invoke('assets:prune-unused'),
+  aiSettingsGet: () => ipcRenderer.invoke('ai-settings:get'),
+  aiSettingsSave: (patch) => ipcRenderer.invoke('ai-settings:save', patch),
+  workspaceAgentSend: (request) => ipcRenderer.invoke('workspace-agent:send', request),
+  workspaceAgentCancel: (id) => ipcRenderer.invoke('workspace-agent:cancel', id),
+  workspaceSkillsList: () => ipcRenderer.invoke('workspace-skills:list'),
+  workspaceSkillsSave: (input) => ipcRenderer.invoke('workspace-skills:save', input),
+  workspaceSkillsDelete: (id) => ipcRenderer.invoke('workspace-skills:delete', id),
+  workspaceSkillsImport: () => ipcRenderer.invoke('workspace-skills:import'),
+  importDraftPage: () => ipcRenderer.invoke('page:import-draft'),
+  annotationEnqueue: (pageId, ids) => ipcRenderer.invoke('annotation:enqueue', pageId, ids),
+  annotationCancel: (id) => ipcRenderer.invoke('annotation:cancel', id),
+  annotationExportPack: (pageId, id) => ipcRenderer.invoke('annotation:export-pack', pageId, id),
+  annotationImportResult: (pageId, id) =>
+    ipcRenderer.invoke('annotation:import-result', pageId, id),
+  exportPanelPng: (dataUrl, defaultName) =>
+    ipcRenderer.invoke('panel:export-png', dataUrl, defaultName),
   importStudioDraft: () => ipcRenderer.invoke('studio:import-draft'),
   studioKey: (value) => ipcRenderer.invoke('studio:key', value),
   studioEdit: (request, revision, mode) =>

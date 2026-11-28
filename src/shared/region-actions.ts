@@ -1,9 +1,9 @@
-import type { Action, Project } from './model'
-import { activePage, makeLayer } from './model'
+import { makeLayer, type Action, type Page, type Project } from './model'
 import { insertPanelArtwork, isLayerLocked } from './layers'
 
 export function applyImageAction(
   project: Project,
+  page: Page,
   action: Extract<
     Action,
     {
@@ -16,8 +16,7 @@ export function applyImageAction(
         | 'image.patch'
     }
   >,
-): void {
-  const page = activePage(project)
+): string | undefined {
   const layer = page.layers.find((entry) => entry.id === action.id)
   if (!layer || layer.kind !== 'image' || !layer.assetId || isLayerLocked(page.layers, layer)) {
     throw new Error('请先选择未锁定的画稿')
@@ -52,7 +51,7 @@ export function applyImageAction(
       prompt: region.state,
     })
     insertPanelArtwork(page.layers, panel, image)
-    project.selectedId = image.id
+    return image.id
   } else if (action.type === 'region.set') {
     layer.regions = [
       ...(layer.regions ?? []).filter((entry) => entry.id !== action.region.id),
@@ -96,7 +95,7 @@ export function applyImageAction(
       notes: region.notes,
       imageVersions: [],
     })
-    project.selectedId = action.newLayerId
+    return action.newLayerId
   } else {
     if (layer.assetId !== action.sourceAssetId)
       throw new Error('画稿版本已经变化，请重新比较后采用')

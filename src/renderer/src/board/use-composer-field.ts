@@ -1,0 +1,224 @@
+import { h, render, ref, toRaw, onMounted, watch } from 'vue'
+import { Image, Frame, Type, X } from 'lucide-vue-next'
+import type {
+  WorkspaceAgentSegment,
+  WorkspaceAgentReference,
+} from '../../../shared/workspace-agent'
+export const caretMarker = '\u200b'
+export function useComposerField(
+  getDraft: () => WorkspaceAgentSegment[],
+  isBusy: () => boolean,
+  onDraft: (segments: WorkspaceAgentSegment[]) => void,
+) {
+  const editor = ref<HTMLElement>()
+  let bookmark: Range | undefined
+  const icons = { image: Image, page: Frame, text: Type }
+  let emittedDraft: WorkspaceAgentSegment[] | undefined
+  const chipReferences = new WeakMap<Node, WorkspaceAgentReference>()
+  function makeChip(item: WorkspaceAgentReference): HTMLElement {
+    const chip = document.createElement('span')
+    chip.className = 'agent-inline-chip'
+    chip.title = item.name
+    chip.contentEditable = 'false'
+    chipReferences.set(chip, item)
+    if (item.thumbnailUrl) {
+      const thumbnail = document.createElement('img')
+      thumbnail.src = item.thumbnailUrl
+      thumbnail.alt = ''
+      thumbnail.draggable = false
+      chip.append(thumbnail)
+    } else {
+      const icon = document.createElement('span')
+      render(h(icons[item.kind], { size: 13, 'aria-hidden': true }), icon)
+      chip.append(icon)
+    }
+    const name = document.createElement('span')
+    name.className = 'agent-inline-name'
+    name.textContent = item.name
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'agent-inline-remove'
+    remove.tabIndex = -1
+    remove.setAttribute('aria-label', '移除引用 ' + item.name)
+    render(h(X, { size: 11, 'aria-hidden': true }), remove)
+    chip.append(name, remove)
+    return chip
+  }
+
+  function readSegments(parent?: Node): WorkspaceAgentSegment[] {
+    const segments: WorkspaceAgentSegment[] = []
+    function appendText(text: string): void {
+      const value = text.replaceAll(caretMarker, '')
+      if (!value) {
+        return
+      }
+      const last = segments.at(-1)
+      if (last?.type === 'text') {
+        last.text += value
+      } else {
+        segments.push({ type: 'text', text: value })
+      }
+    }
+
+    function visit(node: Node): void {
+      const item = chipReferences.get(node)
+      if (item) {
+        segments.push(item)
+      } else if (node.nodeType === Node.TEXT_NODE) {
+        appendText(node.textContent ?? '')
+      } else if (node instanceof HTMLBRElement) {
+        if (node.nextSibling) {
+          appendText('\n')
+        }
+      } else {
+        if (node instanceof HTMLDivElement && node.previousSibling) {
+          appendText('\n')
+        }
+        node.childNodes.forEach(visit)
+      }
+    }
+    parent?.childNodes.forEach(visit)
+    return segments
+  }
+
+  function syncDraft(): void {
+    emittedDraft = readSegments(editor.value)
+    onDraft(emittedDraft)
+  }
+
+  function restoreDraft(): void {
+    const field = editor.value
+    if (!field) {
+      return
+    }
+    field.replaceChildren()
+    for (const segment of getDraft()) {
+      if (segment.type === 'ref') {
+        field.append(makeChip(segment), document.createTextNode(caretMarker))
+      } else {
+        field.append(document.createTextNode(segment.text))
+      }
+    }
+    bookmark = undefined
+  }
+
+  function currentRange(): Range | undefined {
+    const selection = window.getSelection()
+    if (
+      selection?.rangeCount &&
+      editor.value?.contains(selection.getRangeAt(0).commonAncestorContainer)
+    ) {
+      return selection.getRangeAt(0).cloneRange()
+    }
+  }
+
+  function rememberSelection(): void {
+    const range = currentRange()
+    if (range) {
+      bookmark = range
+    }
+  }
+
+  function endRange(field: HTMLElement): Range {
+    const range = document.createRange()
+    range.selectNodeContents(field)
+    range.collapse(false)
+    return range
+  }
+
+  function focus(range?: Range): void {
+    const field = editor.value
+    if (!field || isBusy()) {
+      return
+    }
+    const selection = window.getSelection()
+    const position = range ?? bookmark
+    field.focus({ preventScroll: true })
+    selection?.removeAllRanges()
+    selection?.addRange(
+      position && field.contains(position.commonAncestorContainer) ? position : endRange(field),
+    )
+    rememberSelection()
+  }
+
+  function insert(nodes: Node[], replacement?: Range): void {
+    const field = editor.value
+    if (!field) {
+      return
+    }
+    const position = replacement ?? currentRange() ?? bookmark
+    const range =
+      position && field.contains(position.commonAncestorContainer)
+        ? position.cloneRange()
+        : endRange(field)
+    range.deleteContents()
+    const fragment = document.createDocumentFragment()
+    fragment.append(...nodes)
+    const last = fragment.lastChild
+    if (last) {
+      range.insertNode(fragment)
+      if (last instanceof Text) {
+        range.setStart(last, last.length)
+      } else {
+        range.setStartAfter(last)
+      }
+    }
+    range.collapse(true)
+    syncDraft()
+    focus(range)
+  }
+
+  function removeChip(chip: Node): void {
+    const range = document.createRange()
+    range.setStartBefore(chip)
+    range.collapse(true)
+    const marker = chip.nextSibling
+    if (marker instanceof Text && marker.data.startsWith(caretMarker)) {
+      marker.deleteData(0, 1)
+    }
+    chip.parentNode?.removeChild(chip)
+    syncDraft()
+    focus(range)
+  }
+
+  function deletePreviousChip(): boolean {
+    const range = currentRange()
+    if (!range?.collapsed) {
+      return false
+    }
+    const node = range.startContainer
+    const before =
+      node instanceof Text ? node.data.slice(0, range.startOffset).replaceAll(caretMarker, '') : ''
+    if (before) {
+      return false
+    }
+    let sibling: Node | null =
+      node instanceof Text ? node.previousSibling : (node.childNodes[range.startOffset - 1] ?? null)
+    while (sibling instanceof Text && !sibling.data.replaceAll(caretMarker, '')) {
+      sibling = sibling.previousSibling
+    }
+    if (sibling && chipReferences.has(sibling)) {
+      removeChip(sibling)
+      return true
+    }
+    return false
+  }
+
+  onMounted(restoreDraft)
+  watch(getDraft, (draft) => {
+    if (toRaw(draft) !== emittedDraft) {
+      restoreDraft()
+    }
+  })
+  return {
+    editor,
+    syncDraft,
+    makeChip,
+    insert,
+    focus,
+    currentRange,
+    rememberSelection,
+    removeChip,
+    deletePreviousChip,
+  }
+}

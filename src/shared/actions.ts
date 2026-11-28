@@ -1,3 +1,4 @@
+import { allBoards, boardItemPatchSchema, findBoard } from './board'
 import { panelLayers, editContext, isReference } from './draft-studio'
 import { storyLinkIssue } from './story-links'
 import { featureIssue, featureTargets, featureKey, visiblePrintLayers } from './design-features'
@@ -6,6 +7,8 @@ import { anchoredLayer, remapTailAnchors } from './tail-anchor'
 import { letteringParts, speakerDesign, speakerName } from './lettering'
 import { applyImageAction } from './region-actions'
 import { applyPanelSplit } from './panel-actions'
+import { adoptVariant, duplicateVariant, removeVariant } from './page-variants'
+import { annotationRevisionSlot } from './canvas-panel'
 import {
   activePage,
   isBlankPage,
@@ -23,9 +26,66 @@ import {
   subtreeIds,
 } from './layers'
 
-export function applyAction(input: Project, action: Action): Project {
+function editBoard(
+  input: Project,
+  action: Extract<Action, { type: 'board.edit' }>,
+  updatedAt: string,
+): Project {
+  let result = input
+  for (const edit of action.actions) {
+    const board = findBoard(result, action.boardId)
+    if (action.boardId && !board) {
+      throw new Error('画布不存在')
+    }
+    const items = board?.items ?? []
+    if (edit.type === 'board.item.add') {
+      const item = edit.item
+      if (
+        item.kind === 'nai-v5' ||
+        (item.kind === 'page' &&
+          !items.some((entry) => entry.kind === 'page' && entry.pageId === item.pageId))
+      ) {
+        throw new Error('无法在当前画布添加此元素')
+      }
+      result = applyAction(result, { ...edit, boardId: action.boardId }, updatedAt)
+    } else if (edit.type === 'board.item.update' || edit.type === 'board.item.remove') {
+      if (!items.some((item) => item.id === edit.id && item.kind !== 'nai-v5')) {
+        throw new Error('只能修改当前画布的元素')
+      }
+      result = applyAction(result, { ...edit, boardId: action.boardId }, updatedAt)
+    } else {
+      if (
+        !edit.pageId ||
+        !items.some((item) => item.kind === 'page' && item.pageId === edit.pageId)
+      ) {
+        throw new Error('只能修改当前画布内构图的图层')
+      }
+      result = applyAction(result, edit, updatedAt)
+    }
+  }
+  result.revision = input.revision + 1
+  return result
+}
+
+export function applyAction(input: Project, action: Action, updatedAt = input.updatedAt): Project {
+  if (action.type === 'board.edit') {
+    return editBoard(input, action, updatedAt)
+  }
   const project: Project = structuredClone(input)
-  const page = activePage(project)
+  // Draft confirmation creates a page. Proof actions use pageId as an active-page precondition.
+  let targetId: string | undefined
+  if (action.type === 'page.duplicate-variant') targetId = action.sourcePageId
+  else if (
+    'pageId' in action &&
+    action.type !== 'draft.confirm' &&
+    action.type !== 'proof.set' &&
+    action.type !== 'proof.remove'
+  )
+    targetId = action.pageId
+  const page = targetId ? project.pages.find((p) => p.id === targetId) : activePage(project)
+  if (!page) throw new Error('目标画页不存在')
+  const editingActivePage = page.id === project.activePageId
+  let editedPage = page
   if (
     action.type === 'region.to-panel' ||
     action.type === 'region.set' ||
@@ -34,7 +94,111 @@ export function applyAction(input: Project, action: Action): Project {
     action.type === 'image.patch' ||
     action.type === 'image.replace'
   ) {
-    applyImageAction(project, action)
+    const selection = applyImageAction(project, page, action)
+    if (editingActivePage && selection) project.selectedId = selection
+  } else if (action.type === 'board.add') {
+    project.boards ??= []
+    project.boards.push({ id: action.id, name: action.name, items: [] })
+  } else if (action.type === 'board.rename' || action.type === 'board.item.add') {
+    if (!action.boardId) {
+      project.board ??= { items: [] }
+    }
+    const board = findBoard(project, action.boardId)
+    if (!board) throw new Error('画布不存在')
+    if (action.type === 'board.rename') {
+      board.name = action.name
+    } else {
+      const item = structuredClone(action.item)
+      if (item.kind === 'nai-v5') {
+        item.status = 'idle'
+        delete item.errorMessage
+      }
+      board.items.push(item)
+    }
+  } else if (action.type === 'board.item.update' || action.type === 'board.item.remove') {
+    const owner = action.boardId
+      ? findBoard(project, action.boardId)
+      : allBoards(project).find((board) => board.items.some((item) => item.id === action.id))
+    const items = owner?.items
+    const index = items?.findIndex((item) => item.id === action.id) ?? -1
+    if (!items || index < 0) throw new Error('工作板卡片不存在')
+    if (action.type === 'board.item.remove') items.splice(index, 1)
+    else {
+      const item = items[index]
+      const patch = boardItemPatchSchema.parse(action.patch)
+      if (
+        (('recipe' in patch || 'displayedAssetId' in patch) && item.kind !== 'nai-v5') ||
+        ('viewId' in patch && item.kind !== 'image') ||
+        ('text' in patch && item.kind !== 'text')
+      )
+        throw new Error('此工作板卡片不支持该属性')
+      Object.assign(item, structuredClone(patch))
+    }
+  } else if (action.type === 'annotation.add') {
+    page.annotations ??= []
+    const added = structuredClone(action.annotation)
+    if (added.status === 'queued' || added.status === 'running') {
+      added.status = 'draft'
+      delete added.latestJobId
+    }
+    page.annotations.push(added)
+  } else if (
+    action.type === 'annotation.update' ||
+    action.type === 'annotation.remove' ||
+    action.type === 'annotation.adopt'
+  ) {
+    const id = action.type === 'annotation.adopt' ? action.annotationId : action.id
+    const annotation = page.annotations?.find((a) => a.id === id)
+    if (!annotation) throw new Error('批注不存在')
+    if (action.type === 'annotation.update') {
+      const patch = structuredClone(action.patch)
+      if (patch.status === 'queued' || patch.status === 'running') {
+        throw new Error('请通过任务队列推送批注，不能直接修改运行状态')
+      }
+      const panelChanged = patch.panelId !== undefined && patch.panelId !== annotation.panelId
+      Object.assign(annotation, patch)
+      if (patch.preserve === '') {
+        delete annotation.preserve
+      }
+      if (panelChanged) {
+        annotation.candidateAssetIds = []
+        delete annotation.adoptedAssetId
+        delete annotation.latestJobId
+        delete annotation.errorMessage
+        annotation.status = 'draft'
+      }
+    } else if (action.type === 'annotation.remove') {
+      page.annotations = page.annotations?.filter((a) => a.id !== id)
+    } else {
+      const panel = page.layers.find((l) => l.kind === 'panel' && l.id === annotation.panelId)
+      if (!panel || isLayerLocked(page.layers, panel)) throw new Error('目标格框不存在或已锁定')
+      if (
+        !annotation.candidateAssetIds.includes(action.assetId) ||
+        !project.assets.some((a) => a.id === action.assetId)
+      )
+        throw new Error('请选择此批注的候选素材')
+      const { x, y, width, height, rotation, folderId } = panel
+      const image = makeLayer('image', {
+        x,
+        y,
+        width,
+        height,
+        rotation,
+        folderId,
+        ...(action.newLayerId ? { id: action.newLayerId } : {}),
+        parentId: panel.id,
+        name: 'GPT 批注修订 #' + annotation.index,
+        assetId: action.assetId,
+        strokeWidth: 0,
+        referenceIds: [...new Set(annotation.references.map((r) => r.assetId))],
+      })
+      const afterId = annotationRevisionSlot(page, panel)
+      page.layers = orderedLayers(page.layers)
+      page.layers.splice(page.layers.findIndex((l) => l.id === afterId) + 1, 0, image)
+      annotation.status = 'adopted'
+      annotation.adoptedAssetId = action.assetId
+      annotation.updatedAt = updatedAt
+    }
   } else if (action.type === 'panel.bind-design') {
     const targetPage = project.pages.find((p) => p.id === action.pageId)
     const panel =
@@ -95,23 +259,27 @@ export function applyAction(input: Project, action: Action): Project {
           strokeWidth: 0,
         }),
       ],
+      annotations: undefined,
       proofs: [],
       storyLinks: [],
       story: '',
     }
     if (!blank && project.pages.length >= 100) throw new Error('工程最多容纳 100 页')
+    if (!blank) {
+      delete next.adopted
+      delete next.variantGroupId
+    }
     project.pages.splice(project.pages.indexOf(page) + (blank ? 0 : 1), blank ? 1 : 0, next)
     project.activePageId = next.id
     project.selectedId = null
   } else if (action.type === 'draft.cut') {
     const a = project.assets.find((a) => a.id === page.approvedDraft?.assetId)
-    if (page.id !== action.pageId || !a || a.sha256 !== page.approvedDraft?.sha256)
-      throw new Error('请先确认本页整页底稿')
+    if (!a || a.sha256 !== page.approvedDraft?.sha256) throw new Error('请先确认本页整页底稿')
     const order =
       1 +
       Math.max(0, ...page.layers.filter((l) => l.kind === 'panel').map((l) => l.readingOrder ?? 0))
     page.layers.push(...panelLayers(a, action.frame, action.panelId, order, page))
-    project.selectedId = action.panelId
+    if (editingActivePage) project.selectedId = action.panelId
   } else if (action.type === 'draft.adopt') {
     const a = project.assets.find((a) => a.id === action.assetId)
     if (!a?.panelEdit) throw new Error('请选择本格的替换候选')
@@ -135,7 +303,7 @@ export function applyAction(input: Project, action: Action): Project {
         referenceIds: [...a.panelEdit.referenceIds],
       })
       page.layers.splice(page.layers.findIndex((l) => l.id === ctx.afterId) + 1, 0, image)
-      project.selectedId = ctx.panel.id
+      if (editingActivePage) project.selectedId = ctx.panel.id
     } else {
       const im = ctx.page.layers.find(
         (l) => l.id === ctx.frame.imageId && l.kind === 'image' && l.parentId === ctx.panel.id,
@@ -145,11 +313,11 @@ export function applyAction(input: Project, action: Action): Project {
       delete im.sourceCrop
       im.name = '已采用 · GPT 单格修订'
       im.referenceIds = [...a.panelEdit.referenceIds]
-      project.selectedId = im.id
+      if (editingActivePage) project.selectedId = im.id
     }
   } else if (action.type === 'panel.split') {
     applyPanelSplit(page, action)
-    project.selectedId = action.newPanelId
+    if (editingActivePage) project.selectedId = action.newPanelId
   } else if (action.type === 'layer.paste') {
     if (action.sourceProjectId !== project.id) {
       throw new Error('图层剪贴板属于其他工程，请在当前工程重新复制')
@@ -164,7 +332,7 @@ export function applyAction(input: Project, action: Action): Project {
       }
     }
     page.layers.push(...action.layers)
-    project.selectedId = action.selectedId
+    if (editingActivePage) project.selectedId = action.selectedId
   } else if (action.type === 'layer.add') {
     const folder = page.layers.find((entry) => entry.id === action.layer.folderId)
     if (folder && isLayerLocked(page.layers, folder)) {
@@ -181,7 +349,7 @@ export function applyAction(input: Project, action: Action): Project {
         throw new Error('目标格框不可编辑')
       insertPanelArtwork(page.layers, panel, action.layer)
     } else page.layers.push(action.layer)
-    project.selectedId = action.layer.id
+    if (editingActivePage) project.selectedId = action.layer.id
   } else if (action.type === 'layer.update') {
     const layer = page.layers.find((entry) => entry.id === action.id)
     if (!layer) {
@@ -207,6 +375,9 @@ export function applyAction(input: Project, action: Action): Project {
     if (page.layers.some((entry) => removedIds.has(entry.id) && entry.locked)) {
       throw new Error('文件夹包含锁定对象，请先解锁')
     }
+    for (const annotation of page.annotations ?? []) {
+      if (annotation.panelId && removedIds.has(annotation.panelId)) annotation.panelId = null
+    }
     page.layers = page.layers.filter((entry) => !removedIds.has(entry.id))
     for (const child of page.layers) {
       remapTailAnchors(child, (id) => (removedIds.has(id) ? undefined : id))
@@ -214,7 +385,7 @@ export function applyAction(input: Project, action: Action): Project {
         delete child.parentId
       }
     }
-    project.selectedId = null
+    if (editingActivePage) project.selectedId = null
   } else if (action.type === 'layer.order') {
     const layer = page.layers.find((entry) => entry.id === action.id)
     if (!layer || isLayerLocked(page.layers, layer)) {
@@ -246,9 +417,18 @@ export function applyAction(input: Project, action: Action): Project {
       child.opacity *= group.opacity
     }
     page.layers = page.layers.filter((entry) => entry.id !== group.id)
-    project.selectedId = null
+    if (editingActivePage) project.selectedId = null
   } else if (action.type === 'selection.set') {
     project.selectedId = action.id
+  } else if (action.type === 'page.duplicate-variant') {
+    editedPage = duplicateVariant(project, page, action.newPageId, action.name)
+  } else if (action.type === 'page.adopt-variant') {
+    adoptVariant(project, page)
+  } else if (action.type === 'page.remove-variant') {
+    removeVariant(project, page)
+    for (const board of allBoards(project)) {
+      board.items = board.items.filter((item) => item.kind !== 'page' || item.pageId !== page.id)
+    }
   } else if (
     action.type === 'page.add' ||
     action.type === 'page.move' ||
@@ -274,12 +454,27 @@ export function applyAction(input: Project, action: Action): Project {
       if (action.anchor.side === 'use-blank') {
         if (!isBlankPage(project.pages[index]) || entries[0].id !== anchorId)
           throw new Error('只能从原来的空白页开始，请重新选择插入位置')
+        const blank = project.pages[index]
+        if (blank.variantGroupId || blank.adopted !== undefined)
+          entries = [
+            { ...entries[0], variantGroupId: blank.variantGroupId, adopted: blank.adopted },
+            ...entries.slice(1),
+          ]
         project.pages.splice(index, 1)
       }
       if (action.anchor.side === 'after') index += 1
     }
     if (entries.length + project.pages.length > 100) throw new Error('工程最多容纳 100 页')
     project.pages.splice(index, 0, ...entries)
+    if (action.type === 'page.add' && action.boardPlacement) {
+      const { boardId, ...placement } = action.boardPlacement
+      if (!boardId) {
+        project.board ??= { items: [] }
+      }
+      const board = findBoard(project, boardId)
+      if (!board) throw new Error('画布不存在')
+      board.items.push({ ...placement, kind: 'page', pageId: action.page.id })
+    }
   } else if (action.type === 'page.select') {
     project.activePageId = action.id
     project.selectedId = action.layerId ?? null
@@ -434,15 +629,17 @@ export function applyAction(input: Project, action: Action): Project {
     throw new Error('历史操作由宿主管理')
   }
   validateProject(project)
-  const affected =
-    action.type === 'asset.update' || action.type === 'pages.insert' || action.type === 'page.add'
-      ? project.pages
-      : [page]
-  for (const p of affected) {
-    p.layers = p.layers.map((l) => anchoredLayer(p, project.assets, l))
+  if (!action.type.startsWith('board.')) {
+    const affected =
+      action.type === 'asset.update' || action.type === 'pages.insert' || action.type === 'page.add'
+        ? project.pages
+        : [editedPage]
+    for (const p of affected) {
+      p.layers = p.layers.map((l) => anchoredLayer(p, project.assets, l))
+    }
+    editedPage.layers = orderedLayers(editedPage.layers)
   }
-  page.layers = orderedLayers(page.layers)
   project.revision += 1
-  project.updatedAt = new Date().toISOString()
+  project.updatedAt = updatedAt
   return project
 }

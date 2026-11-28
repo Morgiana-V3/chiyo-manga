@@ -4,7 +4,7 @@ import { open, rename, rm } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import PDFDocument from 'pdfkit'
 import sharp from 'sharp'
-import type { Project } from '../shared/model'
+import { adoptedPages, type Project } from '../shared/model'
 import {
   cropLines,
   pressGeometry,
@@ -17,9 +17,10 @@ import { differentFromSource, publishedPages } from './published-book'
 
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 export async function inspectPressBook(source: string, project: Project): Promise<PressBook> {
-  const read = await publishedPages(source, project.pages)
+  const adopted = adoptedPages(project)
+  const read = await publishedPages(source, adopted)
   const pages: PressPage[] = []
-  for (const [i, p] of project.pages.entries()) {
+  for (const [i, p] of adopted.entries()) {
     const bytes = await read(p.id)
     const raster = sharp(bytes)
     const m = await raster.metadata()
@@ -71,9 +72,10 @@ export async function exportPressPdf(
   options: PrintSettings,
 ) {
   const settings = printSettings.parse(options)
-  if (book.pages.length !== project.pages.length) throw new Error('定稿页数已变，请重选 CBZ')
+  const adopted = adoptedPages(project)
+  if (book.pages.length !== adopted.length) throw new Error('定稿页数已变，请重选 CBZ')
   await differentFromSource(source, target)
-  const read = await publishedPages(source, project.pages)
+  const read = await publishedPages(source, adopted)
   const layouts = book.pages.map((p) => pressGeometry(p, settings))
   const binding = project.binding ?? { direction: 'rtl', firstSingle: true }
   const leftFirst = (binding.direction === 'rtl') === binding.firstSingle
@@ -99,7 +101,7 @@ export async function exportPressPdf(
   const finished = pipeline(doc, handle.createWriteStream())
   void finished.catch(() => {})
   try {
-    for (const [i, p] of project.pages.entries()) {
+    for (const [i, p] of adopted.entries()) {
       if (doc.destroyed) throw new Error('输出已中断')
       const bytes = await read(p.id)
       const proof = book.pages[i]

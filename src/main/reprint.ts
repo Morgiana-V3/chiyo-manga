@@ -1,5 +1,5 @@
 import sharp from 'sharp'
-import type { Page, Project, ReprintPage } from '../shared/model'
+import { adoptedPages, type Page, type Project, type ReprintPage } from '../shared/model'
 import { encodeBookPage, writeBook } from './book-export'
 import { differentFromSource, publishedPages } from './published-book'
 
@@ -64,8 +64,9 @@ export async function exportReprint(
 ) {
   if (previous.id !== current.id) throw new Error('旧版与当前工程的作品标识不同')
   await differentFromSource(source, destination)
-  const published = await publishedPages(source, previous.pages)
-  const byId = new Map(previous.pages.map((page, index) => [page.id, { page, index }]))
+  const oldPages = adoptedPages(previous)
+  const published = await publishedPages(source, oldPages)
+  const byId = new Map(oldPages.map((page, index) => [page.id, { page, index }]))
   const records: ReprintPage[] = []
   await writeBook(destination, current.pages, async (page, index) => {
     const old = byId.get(page.id)

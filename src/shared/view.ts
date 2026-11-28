@@ -10,6 +10,7 @@ export const viewSchema = z.object({
       'panel',
       'knife',
       'nodes',
+      'annotate',
       'pen',
       'white',
       'region',

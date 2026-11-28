@@ -74,6 +74,53 @@ export function localPoint(layer: Layer, point: Point): Point {
     x * Math.sin(angle) + y * Math.cos(angle) + layer.height / 2,
   ]
 }
+export function layerPaperPoint(layer: Layer, local: Point): Point {
+  const angle = (layer.rotation * Math.PI) / 180
+  const x = local[0] - layer.width / 2
+  const y = local[1] - layer.height / 2
+  return [
+    layer.x + layer.width / 2 + x * Math.cos(angle) - y * Math.sin(angle),
+    layer.y + layer.height / 2 + x * Math.sin(angle) + y * Math.cos(angle),
+  ]
+}
+
+export function visibleLocalBounds(layer: Layer) {
+  const { width, height } = layer
+  if (layer.kind !== 'panel') return { minX: 0, minY: 0, maxX: width, maxY: height, width, height }
+  const vertices = panelVertices(layer)
+  const xs = vertices.map(([x]) => x * width)
+  const ys = vertices.map(([, y]) => y * height)
+  const minX = Math.min(...xs)
+  const maxX = Math.max(...xs)
+  const minY = Math.min(...ys)
+  const maxY = Math.max(...ys)
+  return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY }
+}
+
+export function resizeLayerFromVisibleHandle(
+  layer: Layer,
+  handle: 'nw' | 'ne' | 'se' | 'sw',
+  targetPagePoint: Point,
+): Pick<Layer, 'x' | 'y' | 'width' | 'height'> {
+  const bounds = visibleLocalBounds(layer)
+  const east = handle.endsWith('e')
+  const south = handle.startsWith('s')
+  const anchor: Point = [east ? bounds.minX : bounds.maxX, south ? bounds.minY : bounds.maxY]
+  const anchorPage = layerPaperPoint(layer, anchor)
+  const target = localPoint(layer, targetPagePoint)
+  function extent(full: number, visible: number, distance: number) {
+    return Math.min(10000, Math.max(8, (Math.max(8, distance) * full) / visible))
+  }
+  const width = extent(layer.width, bounds.width, (target[0] - anchor[0]) * (east ? 1 : -1))
+  const height = extent(layer.height, bounds.height, (target[1] - anchor[1]) * (south ? 1 : -1))
+  // With the new box at the origin this is the anchor's rotated offset from its top left.
+  const offset = layerPaperPoint({ ...layer, x: 0, y: 0, width, height }, [
+    (anchor[0] / layer.width) * width,
+    (anchor[1] / layer.height) * height,
+  ])
+  return { x: anchorPage[0] - offset[0], y: anchorPage[1] - offset[1], width, height }
+}
+
 export function splitPanel(layer: Layer, from: Point, to: Point, gap: number): [Point[], Point[]] {
   const a = localPoint(layer, from)
   const b = localPoint(layer, to)
@@ -107,7 +154,7 @@ export function splitPanel(layer: Layer, from: Point, to: Point, gap: number): [
   return [clip(1), clip(-1)]
 }
 
-export function outsidePanel(panel: Layer, point: Point): boolean {
+export function outsidePanel(panel: Layer, point: Point, tolerancePx = 0.5): boolean {
   const [x, y] = localPoint(panel, point)
   const vertices = panelVertices(panel)
   let positive = false
@@ -118,7 +165,7 @@ export function outsidePanel(panel: Layer, point: Point): boolean {
     const dx = (bx - ax) * panel.width
     const dy = (by - ay) * panel.height
     const cross = dx * (y - ay * panel.height) - dy * (x - ax * panel.width)
-    const tolerance = Math.hypot(dx, dy) * 0.5
+    const tolerance = Math.hypot(dx, dy) * tolerancePx
     if (cross > tolerance) positive = true
     if (cross < -tolerance) negative = true
   }

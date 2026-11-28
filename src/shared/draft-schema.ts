@@ -10,7 +10,7 @@ export const draftFrameSchema = z.object({
   vertices: z
     .array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]))
     .min(3)
-    .max(12)
+    .max(32)
     .refine(validPanel, '分格轮廓不能交叉或凹陷'),
   imageId: id,
 })

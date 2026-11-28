@@ -1,0 +1,140 @@
+import { ref } from 'vue'
+import { assetUrl, notice, run, state } from '../editor'
+import { inlineAsset, renderPrintPage } from '../print-page'
+import type { BoardItems, CanvasItem } from './board-items'
+import { intersects, type BoardBox as Bounds } from './geometry'
+export function useBoardExport(
+  model: BoardItems,
+  displayBounds: (item: CanvasItem) => Bounds,
+  workspaceName: () => string | undefined,
+) {
+  const { items, pageById, itemTitle, itemCrop } = model
+  const exporting = ref(false)
+  async function itemImageUrl(item: CanvasItem): Promise<string> {
+    if (item.kind === 'page') {
+      const page = pageById(item.pageId)
+      if (!page) {
+        throw new Error('找不到这张构图')
+      }
+      return renderPrintPage(page)
+    }
+    if (item.kind === 'text') {
+      const canvas = makeCanvas(Math.ceil(item.width), Math.ceil(item.height))
+      const context = canvas.getContext('2d')!
+      context.font = '16px "Segoe UI", "Microsoft YaHei", sans-serif'
+      context.fillStyle = '#e3e3e7'
+      context.textBaseline = 'top'
+      let y = 7
+      for (const paragraph of item.text.split('\n')) {
+        let line = ''
+        for (const character of paragraph) {
+          if (line && context.measureText(line + character).width > item.width - 16) {
+            context.fillText(line, 8, y)
+            y += 23.2
+            line = ''
+          }
+          line += character
+        }
+        context.fillText(line, 8, y)
+        y += 23.2
+      }
+      return canvas.toDataURL('image/png')
+    }
+    return inlineAsset(assetUrl(item.assetId))
+  }
+
+  function makeCanvas(width: number, height: number): HTMLCanvasElement {
+    if (width > 8192 || height > 8192 || width * height > 32000000) {
+      throw new Error('导出区域过大，请缩小选区')
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    return canvas
+  }
+
+  async function loadImage(url: string): Promise<HTMLImageElement> {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    return image
+  }
+
+  async function savePng(url: string, name: string): Promise<void> {
+    const path = await window.chiyo.exportPanelPng(url, name.slice(0, 240))
+    if (path) {
+      notice.value = `已导出：${path}`
+    }
+  }
+
+  async function runExport(task: () => Promise<void>): Promise<void> {
+    if (exporting.value || state.value?.busy) {
+      return
+    }
+    exporting.value = true
+    try {
+      await run(task)
+    } finally {
+      exporting.value = false
+    }
+  }
+
+  async function exportItem(item: CanvasItem): Promise<void> {
+    await runExport(async () => {
+      const url = await itemImageUrl(item)
+      const crop = itemCrop(item)
+      if (!crop) {
+        await savePng(url, itemTitle(item))
+        return
+      }
+      const image = await loadImage(url)
+      const canvas = makeCanvas(crop.width, crop.height)
+      canvas
+        .getContext('2d')!
+        .drawImage(
+          image,
+          crop.left,
+          crop.top,
+          crop.width,
+          crop.height,
+          0,
+          0,
+          crop.width,
+          crop.height,
+        )
+      await savePng(canvas.toDataURL('image/png'), itemTitle(item))
+    })
+  }
+
+  async function exportArea(bounds: Bounds): Promise<void> {
+    await runExport(async () => {
+      const matches = items.value
+        .map((item) => ({ item, box: displayBounds(item) }))
+        .filter(({ box }) => intersects(box, bounds))
+      if (!matches.length) {
+        throw new Error('选区内没有可导出的内容')
+      }
+      const canvas = makeCanvas(Math.ceil(bounds.width), Math.ceil(bounds.height))
+      const ctx = canvas.getContext('2d')!
+      ctx.translate(-bounds.x, -bounds.y)
+      for (const { item, box } of matches) {
+        const image = await loadImage(await itemImageUrl(item))
+        const crop = itemCrop(item)
+        ctx.drawImage(
+          image,
+          crop?.left ?? 0,
+          crop?.top ?? 0,
+          crop?.width ?? image.naturalWidth,
+          crop?.height ?? image.naturalHeight,
+          box.x,
+          box.y,
+          box.width,
+          box.height,
+        )
+      }
+      await savePng(canvas.toDataURL('image/png'), `${workspaceName() ?? '画布'} · 选区`)
+    })
+  }
+
+  return { exporting, exportItem, exportArea }
+}

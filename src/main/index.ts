@@ -1,11 +1,20 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, net } from 'electron'
 import { registerReprint } from './reprint-dialog'
+import { AnnotationQueue } from './annotation-queue'
+import { NaiV5Queue } from './nai-v5'
+import { WorkspaceAgent } from './workspace-agent'
+import { deleteWorkspaceSkill, listWorkspaceSkills, saveWorkspaceSkill } from './workspace-skills'
+import { parseImportedSkillDocument, workspaceSkillFileLimit } from '../shared/workspace-skills'
+import { boardCoordinate } from '../shared/board'
+import { loadAiSettings, saveAiSettings, publicAiSettings } from './ai-settings'
+
 import { isReference } from '../shared/draft-studio'
 import { registerDraftStudio } from './draft-studio'
 import { registerPressDialog } from './press-dialog'
-import { basename, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { z } from 'zod'
 import sharp from 'sharp'
 import { createHash } from 'node:crypto'
@@ -18,7 +27,7 @@ import { exportBook, encodeBookPage } from './book-export'
 import { renderRegionMask } from './region-mask'
 import { frontendInput } from './frontend-input'
 import { startMcp } from './mcp'
-import { createProject, assetKinds } from '../shared/model'
+import { createProject, assetKinds, adoptedPages } from '../shared/model'
 import { GenerationService } from './generation'
 
 app.setName('Chiyo Manga')
@@ -104,6 +113,158 @@ async function boot(): Promise<void> {
     dataDirectory: directory,
     mode: app.isPackaged ? 'production' : 'development',
     mcpConfig: config,
+  })
+  const uuid = z.string().uuid()
+  const chooseImage = async (title: string) => {
+    const picked = await dialog.showOpenDialog(window, {
+      title,
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['png', 'webp', 'jpg', 'jpeg'] }],
+    })
+    return picked.canceled ? null : picked.filePaths[0]
+  }
+  const queue = new AnnotationQueue(store, {
+    renderPanelInk: async (pageId, panelId) => {
+      const url = await window.webContents.executeJavaScript(
+        'window.chiyoRenderPage(' +
+          JSON.stringify(uuid.parse(pageId)) +
+          ',' +
+          JSON.stringify(uuid.parse(panelId)) +
+          ',"edit-ink")',
+      )
+      const prefix = 'data:image/png;base64,'
+      if (typeof url !== 'string' || !url.startsWith(prefix)) throw new Error('格内墨稿渲染失败')
+      return Buffer.from(url.slice(prefix.length), 'base64')
+    },
+    chooseExportPath: async (defaultPath) => {
+      const result = await dialog.showSaveDialog(window, {
+        title: '导出批注编辑包',
+        defaultPath,
+        filters: [{ name: '编辑包', extensions: ['zip'] }],
+      })
+      return result.filePath ?? null
+    },
+    chooseResultPath: () => chooseImage('导入批注返图'),
+  })
+  const naiQueue = new NaiV5Queue(store)
+  naiQueue.recover()
+  ipcMain.handle('board:run-nai-v5', (_event, id) => naiQueue.runCard(uuid.parse(id)))
+  ipcMain.handle('board:cancel-nai-v5', (_event, id) => naiQueue.cancel(uuid.optional().parse(id)))
+  ipcMain.handle('assets:prune-unused', () => store.pruneUnusedWorkAssets())
+  ipcMain.handle('board:import-image', async (_event, rawX, rawY, rawBoardId) => {
+    const x = boardCoordinate.parse(rawX)
+    const y = boardCoordinate.parse(rawY)
+    const boardId = uuid.optional().parse(rawBoardId)
+    const session = store.projectSession
+    const result = await dialog.showOpenDialog(window, {
+      title: '导入画布图片',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+    })
+    if (result.canceled) return store.state()
+    return store.importBoardImages(result.filePaths, x, y, session, boardId)
+  })
+  ipcMain.handle('board:import-files', (_event, paths, x, y, boardId) =>
+    store.importBoardImages(
+      z.array(z.string().max(32767).refine(isAbsolute)).max(300).parse(paths),
+      boardCoordinate.parse(x),
+      boardCoordinate.parse(y),
+      store.projectSession,
+      uuid.optional().parse(boardId),
+    ),
+  )
+  ipcMain.handle('ai-settings:get', () => publicAiSettings(loadAiSettings(directory)))
+  ipcMain.handle('ai-settings:save', (_event, patch) =>
+    publicAiSettings(saveAiSettings(directory, patch)),
+  )
+  const workspaceAgent = new WorkspaceAgent(store, {
+    renderPage: (id) =>
+      window.webContents.executeJavaScript('window.chiyoRenderPage(' + JSON.stringify(id) + ')'),
+  })
+  ipcMain.handle('workspace-agent:send', (_event, request) => workspaceAgent.send(request))
+  ipcMain.handle('workspace-agent:cancel', (_event, id) => workspaceAgent.cancel(uuid.parse(id)))
+  ipcMain.handle('workspace-skills:list', () => listWorkspaceSkills(directory))
+  ipcMain.handle('workspace-skills:save', (_event, input) => saveWorkspaceSkill(directory, input))
+  ipcMain.handle('workspace-skills:delete', (_event, id) => deleteWorkspaceSkill(directory, id))
+  ipcMain.handle('workspace-skills:import', async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: '导入技能',
+      properties: ['openFile'],
+      filters: [{ name: '技能文档', extensions: ['md', 'txt'] }],
+    })
+    const filename = result.filePaths[0]
+    if (result.canceled || !filename) {
+      return { skills: listWorkspaceSkills(directory) }
+    }
+    if (!/\.(md|txt)$/i.test(filename)) {
+      throw new Error('请选择 Markdown 或 TXT 格式的技能文件')
+    }
+    const file = await open(filename, 'r')
+    try {
+      const stats = await file.stat()
+      if (!stats.isFile() || stats.size > workspaceSkillFileLimit) {
+        throw new Error('技能文件大小不能超过 256 KB')
+      }
+      const bytes = Buffer.alloc(workspaceSkillFileLimit + 1)
+      let offset = 0
+      while (offset < bytes.length) {
+        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset)
+        if (!bytesRead) {
+          break
+        }
+        offset += bytesRead
+      }
+      if (offset > workspaceSkillFileLimit) {
+        throw new Error('技能文件大小不能超过 256 KB')
+      }
+      const input = parseImportedSkillDocument(
+        basename(filename),
+        bytes.toString('utf8', 0, offset),
+      )
+      const skill = saveWorkspaceSkill(directory, input)
+      return { skills: listWorkspaceSkills(directory), importedId: skill.id }
+    } finally {
+      await file.close()
+    }
+  })
+  ipcMain.handle('annotation:enqueue', (_event, pageId, ids) =>
+    queue.enqueue(uuid.parse(pageId), z.array(uuid).min(1).max(200).parse(ids)),
+  )
+  ipcMain.handle('annotation:cancel', (_event, id) => queue.cancel(uuid.optional().parse(id)))
+  ipcMain.handle('annotation:export-pack', (_event, pageId, id) =>
+    queue.exportPack(uuid.parse(pageId), uuid.parse(id)),
+  )
+  ipcMain.handle('annotation:import-result', (_event, pageId, id) =>
+    queue.importResult(uuid.parse(pageId), uuid.parse(id)),
+  )
+  ipcMain.handle('page:import-draft', async () => {
+    const session = store.projectSession
+    const pageId = store.project.activePageId
+    const path = await chooseImage('导入并锚定整页底稿')
+    if (!path) return store.state()
+    return store.importDraftPage(path, pageId, session)
+  })
+  ipcMain.handle('panel:export-png', async (_event, dataUrl, defaultName) => {
+    const data = z
+      .string()
+      .max(100 * 1024 * 1024)
+      .regex(/^data:image\/png;base64,/)
+      .parse(dataUrl)
+    const name = basename(z.string().max(240).optional().parse(defaultName) || '画布').replace(
+      /[<>:"/\\|?*]/g,
+      '_',
+    )
+    const result = await dialog.showSaveDialog(window, {
+      title: '导出 PNG',
+      defaultPath: name.replace(/\.png$/i, '') + '.png',
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    if (!result.filePath) return null
+    const png = await sharp(Buffer.from(data.slice(data.indexOf(',') + 1), 'base64'))
+      .png()
+      .toBuffer()
+    writeFileSync(result.filePath, png)
+    return result.filePath
   })
   registerDraftStudio(() => window, store)
   registerPressDialog(() => window, store)
@@ -357,6 +518,7 @@ async function boot(): Promise<void> {
       throw new Error('作品有改动，请重新查看灰度校样')
     const page = edition?.pageId ? project.pages.find((p) => p.id === edition.pageId) : undefined
     if (edition?.pageId && !page) throw new Error('校样页不存在')
+    const pages = adoptedPages(project)
     store.busy = true
     store.notify()
     try {
@@ -391,12 +553,9 @@ async function boot(): Promise<void> {
           result.filePath,
           await encodeBookPage(await render(page.id), page, project.pages.indexOf(page), true),
         )
-      else if (source) await convertPublishedBook(source, result.filePath, project.pages)
-      else await exportBook(result.filePath, project.pages, render, !!edition)
-      store.log(
-        '导出',
-        page ? `已导出灰度页：${page.name}` : `整册已导出，共 ${project.pages.length} 页`,
-      )
+      else if (source) await convertPublishedBook(source, result.filePath, pages)
+      else await exportBook(result.filePath, pages, render, !!edition)
+      store.log('导出', page ? `已导出灰度页：${page.name}` : `整册已导出，共 ${pages.length} 页`)
       store.persist()
       return result.filePath
     } finally {
@@ -483,6 +642,7 @@ async function boot(): Promise<void> {
   } else {
     await window.loadFile(join(__dirname, '../renderer/index.html'))
   }
+  queue.recover()
 }
 if (hasLock) {
   void boot().catch((error) => {

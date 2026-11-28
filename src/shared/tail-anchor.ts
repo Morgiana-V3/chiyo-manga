@@ -1,20 +1,17 @@
 import type { Asset, Layer, Page } from './model'
-import { localPoint, outsidePanel, type Point } from './panel-geometry'
+import {
+  layerPaperPoint as paperPoint,
+  localPoint,
+  outsidePanel,
+  type Point,
+} from './panel-geometry'
 import { imageViewport } from './regions'
 import { draftLayerIds, isLayerVisible } from './layers'
 
 export type Tail = NonNullable<Layer['tails']>[number]
 type Anchor = NonNullable<Tail['anchor']>
 
-export function paperPoint(layer: Layer, local: Point): Point {
-  const angle = (layer.rotation * Math.PI) / 180
-  const x = local[0] - layer.width / 2
-  const y = local[1] - layer.height / 2
-  return [
-    layer.x + layer.width / 2 + x * Math.cos(angle) - y * Math.sin(angle),
-    layer.y + layer.height / 2 + x * Math.sin(angle) + y * Math.cos(angle),
-  ]
-}
+export { paperPoint }
 
 // Original asset pixels include the donor shift of a repaired (sampled) patch.
 export function anchorAtTip(balloon: Layer, tail: Tail, image: Layer, asset: Asset): Anchor {

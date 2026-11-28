@@ -24,6 +24,8 @@ import type { Layer } from '../../../shared/model'
 import { childrenOf, isLayerLocked, isLayerVisible } from '../../../shared/layers'
 import { page, state, selected, execute, addFolder } from '../editor'
 
+const props = defineProps<{ embedded?: boolean; query?: string }>()
+const tree = ref<HTMLElement>()
 const collapsed = ref(new Set<string>())
 const drag = useLayerDrag((id) => collapsed.value.delete(id))
 const dragging = drag.dragging
@@ -48,7 +50,7 @@ watch(
     renameValue.value = layer.name
     window.chiyo.setEditing(true)
     await nextTick()
-    const input = document.querySelector<HTMLInputElement>('.layer-rename')
+    const input = tree.value?.querySelector<HTMLInputElement>('.layer-rename')
     input?.focus()
     input?.select()
   },
@@ -62,7 +64,7 @@ async function finishRename(commit: boolean): Promise<void> {
   renameRequest.value = undefined
   const layer = page.value?.layers.find((entry) => entry.id === id)
   if (commit && name && name !== layer?.name)
-    await execute({ type: 'layer.update', id, patch: { name } })
+    await execute({ type: 'layer.update', pageId: page.value?.id, id, patch: { name } })
   window.chiyo.setEditing(false)
 }
 function menu(event: MouseEvent, layer: Layer): void {
@@ -75,18 +77,35 @@ onUnmounted(() => {
     window.chiyo.setEditing(false)
   }
 })
+const search = computed(() => props.query?.trim().toLocaleLowerCase() ?? '')
 const rows = computed(() => {
   const result: { layer: Layer; depth: number; locked: boolean; visible: boolean }[] = []
   const layers = page.value?.layers ?? []
+  const matches = new Set<string>()
+  if (search.value) {
+    const byId = new Map(layers.map((layer) => [layer.id, layer]))
+    for (const layer of layers) {
+      if (layer.id === renaming.value || layer.name.toLocaleLowerCase().includes(search.value)) {
+        let ancestor: Layer | undefined = layer
+        while (ancestor && !matches.has(ancestor.id)) {
+          matches.add(ancestor.id)
+          ancestor = ancestor.folderId ? byId.get(ancestor.folderId) : undefined
+        }
+      }
+    }
+  }
   function visit(folderId: string | null, depth: number): void {
     for (const layer of [...childrenOf(layers, folderId)].reverse()) {
+      if (search.value && !matches.has(layer.id)) {
+        continue
+      }
       result.push({
         layer,
         depth,
         locked: isLayerLocked(layers, layer),
         visible: isLayerVisible(layers, layer),
       })
-      if (layer.kind === 'group' && !collapsed.value.has(layer.id)) {
+      if (layer.kind === 'group' && (search.value || !collapsed.value.has(layer.id))) {
         visit(layer.id, depth + 1)
       }
     }
@@ -116,22 +135,29 @@ function toggle(id: string): void {
 
 <template>
   <section
+    ref="tree"
     class="layers-section"
+    :class="{ 'is-embedded': embedded }"
     aria-label="图层管理"
     @contextmenu="openMenu($event, folderMenu())"
     @click.capture="drag.click"
   >
-    <div class="section-heading">
+    <div
+      v-if="!embedded"
+      class="section-heading"
+    >
       <h2>图层</h2>
-      <button
-        class="icon-button"
-        aria-label="新建文件夹"
-        title="新建文件夹"
-        :disabled="state?.busy"
-        @click="addFolder"
-      >
-        <FolderPlus :size="16" />
-      </button>
+      <div class="tool-group">
+        <button
+          class="icon-button"
+          aria-label="新建文件夹"
+          title="新建文件夹"
+          :disabled="state?.busy"
+          @click="addFolder"
+        >
+          <FolderPlus :size="16" />
+        </button>
+      </div>
     </div>
     <div
       class="layer-root-drop"
@@ -143,7 +169,7 @@ function toggle(id: string): void {
       v-if="!rows.length"
       class="empty-state"
     >
-      暂无图层
+      {{ search ? '没有匹配的图层' : '暂无图层' }}
     </p>
     <div
       v-for="row in rows"
@@ -161,7 +187,7 @@ function toggle(id: string): void {
       }"
       :style="{ paddingLeft: `${row.depth * 15 + 3}px` }"
       @pointerdown="drag.start($event, row.layer)"
-      @contextmenu="menu($event, row.layer)"
+      @contextmenu.stop="menu($event, row.layer)"
     >
       <GripVertical
         class="layer-grip"
@@ -170,11 +196,13 @@ function toggle(id: string): void {
       <button
         v-if="row.layer.kind === 'group'"
         class="icon-button folder-toggle"
+        :disabled="!!search"
+        :aria-expanded="!!search || !collapsed.has(row.layer.id)"
         :aria-label="`${collapsed.has(row.layer.id) ? '展开' : '折叠'} ${row.layer.name}`"
         @click="toggle(row.layer.id)"
       >
         <component
-          :is="collapsed.has(row.layer.id) ? ChevronRight : ChevronDown"
+          :is="!search && collapsed.has(row.layer.id) ? ChevronRight : ChevronDown"
           :size="12"
         />
       </button>
@@ -204,7 +232,7 @@ function toggle(id: string): void {
       >
         <component
           :is="
-            row.layer.kind === 'group' && !collapsed.has(row.layer.id)
+            row.layer.kind === 'group' && (search || !collapsed.has(row.layer.id))
               ? FolderOpen
               : icons[row.layer.kind]
           "
@@ -261,3 +289,9 @@ function toggle(id: string): void {
     >
   </section>
 </template>
+
+<style scoped lang="less">
+.layers-section.is-embedded {
+  padding: 0 10px 10px;
+}
+</style>

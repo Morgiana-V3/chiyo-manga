@@ -1,5 +1,6 @@
 import {
   mkdirSync,
+  unlinkSync,
   readFileSync,
   writeFileSync,
   renameSync,
@@ -26,6 +27,30 @@ import {
 } from '../shared/model'
 import { readProjectArchive } from './project-archive'
 import { applyAction } from '../shared/actions'
+import { retainedAssets } from './work-assets'
+import {
+  allBoardItems,
+  boardCoordinate,
+  findBoard,
+  findNaiV5Card,
+  type BoardItem,
+  type NaiV5Card,
+} from '../shared/board'
+
+interface ImageImportOptions {
+  name?: string
+  familyId?: string
+  provenance?: string
+  libraryRole?: Asset['libraryRole']
+  panelEdit?: Asset['panelEdit']
+  matte?: Asset['matte']
+  panelSample?: Asset['panelSample']
+  annotationResult?: Asset['annotationResult']
+}
+interface ImageCommitOptions extends ImageImportOptions {
+  recordHistory?: boolean
+  commit: (project: Project, asset: Asset) => boolean
+}
 
 function requiresAuthor(action: Action) {
   return (
@@ -46,6 +71,12 @@ export class ProjectStore {
   dirty = false
   operations = new Map<string, { fingerprint: string; revision: number }>()
   notify: () => void = () => {}
+  onReplace: () => void = () => {}
+  isAnnotationJobActive: (jobId?: string) => boolean = () => false
+  pendingAnnotationOrder: string[] = []
+  projectSession = 0
+  private reservedBoardResults = new Set<symbol>()
+  private proposalBaseline?: Project
   constructor(
     readonly directory: string,
     readonly runtime: HostState['runtime'],
@@ -56,6 +87,7 @@ export class ProjectStore {
       const saved = JSON.parse(readFileSync(recovery, 'utf8'))
       this.project = projectSchema.parse(saved.project)
       validateProject(this.project)
+      this.pendingAnnotationOrder = saved.pendingAnnotationOrder ?? []
       this.filePath = saved.filePath ?? null
       this.dirty = saved.dirty ?? true
       this.activities = saved.activities ?? []
@@ -95,6 +127,7 @@ export class ProjectStore {
         activities: this.activities,
         proposals: this.proposals,
         operations: [...this.operations],
+        pendingAnnotationOrder: this.pendingAnnotationOrder,
       }),
     )
     if (existsSync(path)) {
@@ -125,6 +158,7 @@ export class ProjectStore {
       throw new Error('Agent 正在执行方案，请等待完成')
     }
     const action = actionSchema.parse(input)
+    const viewOnly = action.type === 'selection.set' || action.type === 'page.select'
     if (source !== '手动编辑' && requiresAuthor(action))
       throw new Error('整页底稿须由作者在工作台确认')
     const fingerprint = JSON.stringify(action)
@@ -150,12 +184,26 @@ export class ProjectStore {
       const undo = action.type === 'history.undo'
       const from = undo ? this.past : this.future
       const to = undo ? this.future : this.past
-      const restored = from.pop()
+      const restored = from.at(-1)
       if (!restored) {
         throw new Error('没有可以恢复的记录')
       }
-      to.push(before)
-      this.project = {
+      for (const page of restored.pages) {
+        for (const a of page.annotations ?? []) {
+          if (
+            (a.status === 'running' || a.status === 'queued') &&
+            !this.isAnnotationJobActive(a.latestJobId)
+          ) {
+            a.status = a.candidateAssetIds.length ? 'ready' : 'draft'
+          }
+        }
+      }
+      const candidates = new Set(
+        before.pages.flatMap((p) => p.annotations?.flatMap((a) => a.candidateAssetIds) ?? []),
+      )
+      for (const item of allBoardItems(before))
+        if (item.kind === 'nai-v5') for (const id of item.runAssetIds) candidates.add(id)
+      const next = {
         ...restored,
         generations: before.generations,
         assets: [
@@ -163,27 +211,33 @@ export class ProjectStore {
           ...before.assets.filter(
             (asset) =>
               !restored.assets.some((entry) => entry.id === asset.id) &&
-              before.generations.some(
-                (record) =>
-                  record.resultAssetId === asset.id ||
-                  record.input.sourceAssetId === asset.id ||
-                  record.input.compositionAssetId === asset.id ||
-                  record.input.subjects?.some((subject) => subject.designId === asset.id) ||
-                  record.input.referenceIds.includes(asset.id),
-              ),
+              (candidates.has(asset.id) ||
+                asset.annotationResult ||
+                before.generations.some(
+                  (record) =>
+                    record.resultAssetId === asset.id ||
+                    record.input.sourceAssetId === asset.id ||
+                    record.input.compositionAssetId === asset.id ||
+                    record.input.subjects?.some((subject) => subject.designId === asset.id) ||
+                    record.input.referenceIds.includes(asset.id),
+                )),
           ),
         ],
         revision: before.revision + 1,
         updatedAt: new Date().toISOString(),
       }
+      this.checkAssetCapacity(next.assets.length)
+      from.pop()
+      to.push(before)
+      this.project = next
     } else {
-      this.project = applyAction(before, action)
-      if (action.type !== 'selection.set' && action.type !== 'page.select') {
+      this.project = applyAction(before, action, new Date().toISOString())
+      if (!viewOnly) {
         this.past = [...this.past.slice(-39), before]
         this.future = []
       }
     }
-    this.dirty = true
+    if (!viewOnly) this.dirty = true
     this.operations.set(operationId, { fingerprint, revision: this.project.revision })
     if (this.operations.size > 512) {
       this.operations.delete(this.operations.keys().next().value!)
@@ -204,19 +258,172 @@ export class ProjectStore {
     }
     return join(this.directory, 'assets', `${id}.png`)
   }
+  private historySnapshots() {
+    const snapshots = [...this.past, ...this.future]
+    if (this.proposalBaseline) snapshots.push(this.proposalBaseline)
+    return snapshots
+  }
+  private checkAssetCapacity(count: number) {
+    if (count + this.reservedBoardResults.size > 1000)
+      throw new Error('素材槽位不足，请先清理未引用工作图')
+  }
+  reserveBoardResult() {
+    // The result will also be retained when restoring any earlier layout.
+    for (const snapshot of [this.project, ...this.historySnapshots()])
+      this.checkAssetCapacity(snapshot.assets.length + 1)
+    const slot = Symbol()
+    this.reservedBoardResults.add(slot)
+    return () => this.reservedBoardResults.delete(slot)
+  }
+  syncBoardHistory(cardId: string, status: NaiV5Card['status'], message?: string, result?: Asset) {
+    for (const snapshot of this.historySnapshots()) {
+      // A paid result remains available even when undoing creation of its card.
+      if (result && !snapshot.assets.some((a) => a.id === result.id)) snapshot.assets.push(result)
+      const card = findNaiV5Card(snapshot, cardId)
+      if (!card) continue
+      card.status = status
+      if (message) card.errorMessage = message
+      else delete card.errorMessage
+      if (result) {
+        card.runAssetIds = [...card.runAssetIds, result.id].slice(-50)
+        card.displayedAssetId = result.id
+      }
+    }
+  }
+  pruneUnusedWorkAssets(): { removed: number; state: HostState } {
+    if (this.busy) throw new Error('当前操作尚未结束')
+    const snapshots = this.historySnapshots()
+    const keep = retainedAssets(this.project, snapshots)
+    const removed = this.project.assets.filter((a) => !keep.has(a.id)).length
+    if (removed) {
+      this.updateCurrent((project) => {
+        project.assets = project.assets.filter((a) => keep.has(a.id))
+        return true
+      })
+      for (const snapshot of snapshots)
+        snapshot.assets = snapshot.assets.filter((a) => keep.has(a.id))
+    }
+    return { removed, state: this.state() }
+  }
+  // An undo snapshot predating a paid job still needs subsequent job transitions.
+  // Mirror only job fields, preserving the snapshot's layout, prompts and adoption.
+  syncAnnotationHistory(pageId: string, id: string, candidateId?: string) {
+    const live = this.project.pages
+      .find((p) => p.id === pageId)
+      ?.annotations?.find((a) => a.id === id)
+    if (!live) return
+    const snapshots = [...this.past, ...this.future]
+    if (this.proposalBaseline) {
+      snapshots.push(this.proposalBaseline)
+      const candidate = candidateId && this.project.assets.find((asset) => asset.id === candidateId)
+      if (candidate && !this.proposalBaseline.assets.some((a) => a.id === candidate.id))
+        this.proposalBaseline.assets.push(candidate)
+    }
+    for (const snapshot of snapshots) {
+      const a = snapshot.pages.find((p) => p.id === pageId)?.annotations?.find((a) => a.id === id)
+      if (!a) continue
+      if (candidateId && !a.candidateAssetIds.includes(candidateId)) {
+        a.candidateAssetIds = [...a.candidateAssetIds, candidateId].slice(-30)
+      }
+      a.latestJobId = live.latestJobId
+      if (a.status !== 'adopted') {
+        a.status = live.status
+        a.updatedAt = live.updatedAt
+        a.errorMessage = live.errorMessage
+      }
+    }
+  }
+  // Queue transitions use the latest project synchronously and never take the UI lock.
+  // They are durable but do not create undo steps or invalidate the redo stack.
+  updateCurrent(
+    mutate: (project: Project) => boolean,
+    recordHistory = false,
+    enqueuedIds: string[] = [],
+  ): boolean {
+    const before = this.project
+    const dirty = this.dirty
+    const project = structuredClone(before)
+    if (!mutate(project)) return false
+    if (project.assets.length > before.assets.length) this.checkAssetCapacity(project.assets.length)
+    validateProject(project)
+    project.revision = before.revision + 1
+    project.updatedAt = new Date().toISOString()
+    const previousOrder = this.pendingAnnotationOrder
+    const queued = new Set(
+      project.pages.flatMap(
+        (p) => p.annotations?.filter((a) => a.status === 'queued').map((a) => a.latestJobId) ?? [],
+      ),
+    )
+    this.pendingAnnotationOrder = [...previousOrder, ...enqueuedIds].filter((id) => queued.has(id))
+    const past = this.past
+    const future = this.future
+    if (recordHistory) {
+      this.past = [...past.slice(-39), before]
+      this.future = []
+    }
+    this.project = project
+    this.dirty = true
+    try {
+      this.persist()
+    } catch (error) {
+      this.project = before
+      this.dirty = dirty
+      this.past = past
+      this.future = future
+      this.pendingAnnotationOrder = previousOrder
+      throw error
+    }
+    return true
+  }
+  importImage(
+    path: string | Buffer,
+    kind: Asset['kind'],
+    options: ImageCommitOptions,
+  ): Promise<Asset | null>
+  importImage(
+    path: string | Buffer,
+    kind: Asset['kind'],
+    options?: ImageImportOptions,
+  ): Promise<Asset>
   async importImage(
     path: string | Buffer,
     kind: Asset['kind'],
-    options: {
-      name?: string
-      familyId?: string
-      provenance?: string
-      libraryRole?: Asset['libraryRole']
-      panelEdit?: Asset['panelEdit']
-      matte?: Asset['matte']
-      panelSample?: Asset['panelSample']
-    } = {},
-  ): Promise<Asset> {
+    options: ImageImportOptions | ImageCommitOptions = {},
+  ): Promise<Asset | null> {
+    const decoded = await this.decodeImage(path)
+    const { png } = decoded
+    const asset = this.imageAsset(decoded, kind, options)
+    const file = join(this.directory, 'assets', asset.id + '.png')
+    if ('commit' in options) {
+      let wrote = false
+      try {
+        this.updateCurrent((project) => {
+          project.assets.push(asset)
+          if (!options.commit(project, asset)) return false
+          writeFileSync(file, png, { flag: 'wx' })
+          wrote = true
+          return true
+        }, options.recordHistory)
+      } catch (error) {
+        if (wrote) unlinkSync(file)
+        throw error
+      }
+      return wrote ? asset : null
+    }
+    const before = structuredClone(this.project)
+    this.checkAssetCapacity(before.assets.length + 1)
+    const next = projectSchema.parse({ ...this.project, assets: [...this.project.assets, asset] })
+    writeFileSync(file, png, { flag: 'wx' })
+    this.project = next
+    this.project.revision += 1
+    this.past = [...this.past.slice(-39), before]
+    this.future = []
+    this.dirty = true
+    this.log('素材库', `导入 ${asset.name} · v${asset.version}`)
+    this.persist()
+    return asset
+  }
+  private async decodeImage(path: string | Buffer) {
     if ((typeof path === 'string' ? statSync(path).size : path.length) > 30 * 1024 * 1024) {
       throw new Error('单张图片不能超过 30 MB')
     }
@@ -228,6 +435,18 @@ export class ProjectStore {
     }
     const png = metadata.format === 'png' ? input : await sharp(input).rotate().png().toBuffer()
     const info = await sharp(png).metadata()
+    return { png, sourceName, width: info.width, height: info.height }
+  }
+  private imageAsset(
+    {
+      png,
+      sourceName,
+      width,
+      height,
+    }: { png: Buffer; sourceName: string; width: number; height: number },
+    kind: Asset['kind'],
+    options: ImageImportOptions,
+  ) {
     const id = randomUUID()
     const family = options.familyId
       ? this.project.assets.find(
@@ -240,15 +459,15 @@ export class ProjectStore {
     const siblings = this.project.assets.filter(
       (asset) => family && asset.familyId === family.familyId,
     )
-    const asset = assetSchema.parse({
+    return assetSchema.parse({
       id,
       name: options.name || basename(sourceName, extname(sourceName)),
       kind,
       familyId: family?.familyId ?? id,
       adopted: false,
       version: Math.max(0, ...siblings.map((entry) => entry.version)) + 1,
-      width: info.width,
-      height: info.height,
+      width,
+      height,
       sha256: createHash('sha256').update(png).digest('hex'),
       sourceName,
       createdAt: new Date().toISOString(),
@@ -256,18 +475,113 @@ export class ProjectStore {
       panelEdit: options.panelEdit,
       matte: options.matte,
       panelSample: options.panelSample,
+      annotationResult: options.annotationResult,
       provenance: options.provenance ?? '本地导入',
     })
-    writeFileSync(join(this.directory, 'assets', `${id}.png`), png, { flag: 'wx' })
-    const before = structuredClone(this.project)
-    this.project = projectSchema.parse({ ...this.project, assets: [...this.project.assets, asset] })
-    this.project.revision += 1
-    this.past = [...this.past.slice(-39), before]
-    this.future = []
-    this.dirty = true
-    this.log('素材库', `导入 ${asset.name} · v${asset.version}`)
-    this.persist()
-    return asset
+  }
+  async importBoardImages(
+    paths: string[],
+    x: number,
+    y: number,
+    session = this.projectSession,
+    boardId?: string,
+  ) {
+    boardCoordinate.parse(x)
+    boardCoordinate.parse(y)
+    const check = () => {
+      if (session !== this.projectSession || this.busy)
+        throw new Error('工程或编辑状态已变化，请重新导入')
+      const board = findBoard(this.project, boardId)
+      if (boardId && !board) throw new Error('画布不存在')
+      if (
+        (board?.items.length ?? 0) + paths.length > 300 ||
+        this.project.assets.length + paths.length > 1000
+      )
+        throw new Error('工作板卡片或工程素材槽位不足')
+    }
+    check()
+    if (!paths.length) return this.state()
+    const assets: Asset[] = []
+    const items: BoardItem[] = []
+    const files: string[] = []
+    const columnsRight = Math.floor((50000 - x) / 264)
+    try {
+      for (const path of paths) {
+        const decoded = await this.decodeImage(path)
+        const asset = this.imageAsset(decoded, 'artwork', {
+          libraryRole: 'work',
+          name: basename(path, extname(path)).slice(0, 200),
+        })
+        check()
+        const file = join(this.directory, 'assets', asset.id + '.png')
+        writeFileSync(file, decoded.png, { flag: 'wx' })
+        files.push(file)
+        assets.push(asset)
+        const column = items.length <= columnsRight ? items.length : columnsRight - items.length
+        items.push({
+          id: randomUUID(),
+          kind: 'image',
+          assetId: asset.id,
+          title: asset.name,
+          x: x + column * 264,
+          y,
+          z: 0,
+          width: 240,
+          height: Math.max(80, Math.min(8000, (240 * asset.height) / asset.width)),
+        })
+      }
+      this.updateCurrent((project) => {
+        if (!boardId) {
+          project.board ??= { items: [] }
+        }
+        const board = findBoard(project, boardId)
+        if (!board) throw new Error('画布不存在')
+        const top = Math.max(0, ...board.items.map((item) => item.z))
+        for (const [index, item] of items.entries()) {
+          item.z = Math.min(100000, top + index + 1)
+          board.items.push(item)
+        }
+        project.assets.push(...assets)
+        return true
+      }, true)
+    } catch (error) {
+      for (const file of files) unlinkSync(file)
+      throw error
+    }
+    return this.state()
+  }
+  async importDraftPage(
+    path: string,
+    pageId = this.project.activePageId,
+    session = this.projectSession,
+  ) {
+    await this.importImage(path, 'artwork', {
+      libraryRole: 'work',
+      name: basename(path, extname(path)).slice(0, 200),
+      provenance: '作者导入整页底稿',
+      recordHistory: true,
+      commit: (project, asset) => {
+        if (this.busy || this.projectSession !== session || project.activePageId !== pageId)
+          throw new Error('工程或目标页已变化，请重新选择底稿')
+        const ratio = asset.width / asset.height
+        const width = Math.round(
+          Math.min(6000, 6000 * ratio, Math.max(256, 256 * ratio, asset.width)),
+        )
+        Object.assign(
+          project,
+          applyAction(project, {
+            type: 'draft.confirm',
+            pageId: randomUUID(),
+            assetId: asset.id,
+            width,
+            name: asset.name,
+            confirmedAt: new Date().toISOString(),
+          }),
+        )
+        return true
+      },
+    })
+    return this.state()
   }
   save(path: string): void {
     const files: Record<string, Uint8Array> = {
@@ -297,6 +611,9 @@ export class ProjectStore {
     this.persist()
   }
   replace(project: Project): void {
+    this.projectSession++
+    this.reservedBoardResults.clear()
+    this.pendingAnnotationOrder = []
     this.project = project
     this.past = []
     this.future = []
@@ -305,6 +622,7 @@ export class ProjectStore {
     this.filePath = null
     this.dirty = false
     this.log('工程', `打开 ${project.name}`)
+    this.onReplace()
     this.persist()
   }
   propose(title: string, reason: string, actions: Action[], revision: number): Proposal {
@@ -354,11 +672,12 @@ export class ProjectStore {
       candidate = applyAction(candidate, action)
     }
     this.busy = true
+    this.proposalBaseline = before
     const activity = this.log('外部 Agent', `正在执行：${proposal.title}`, 'running')
     this.notify()
     try {
       for (const action of proposal.actions) {
-        this.project = applyAction(this.project, action)
+        this.project = applyAction(this.project, action, new Date().toISOString())
         activity.message = describeAction(action)
         this.notify()
         await new Promise((resolve) => setTimeout(resolve, delayMs))
@@ -376,6 +695,7 @@ export class ProjectStore {
       activity.status = 'failed'
       throw error
     } finally {
+      this.proposalBaseline = undefined
       this.busy = false
       this.notify()
     }
@@ -385,6 +705,16 @@ export class ProjectStore {
 
 function describeAction(action: Action): string {
   const names: Record<Action['type'], string> = {
+    'board.add': '新建画布',
+    'board.rename': '重命名画布',
+    'board.edit': '编辑画布元素',
+    'board.item.add': '添加工作板卡片',
+    'board.item.update': '修改工作板卡片',
+    'board.item.remove': '移除工作板卡片',
+    'annotation.add': '添加批注',
+    'annotation.update': '修改批注',
+    'annotation.remove': '移除批注',
+    'annotation.adopt': '采用批注候选',
     'layer.add': '添加对象',
     'region.to-panel': '将选区取景放入漫画格',
     'region.set': '保存画稿选区与参考设定',
@@ -401,6 +731,9 @@ function describeAction(action: Action): string {
     'layer.ungroup': '解除文件夹分组',
     'selection.set': '选择对象',
     'page.add': '添加页面',
+    'page.duplicate-variant': '复制页面方案',
+    'page.adopt-variant': '采用页面方案',
+    'page.remove-variant': '删除备选方案',
     'pages.insert': '插入漫画页',
     'page.move': '调整页序',
     'page.select': '切换页面',

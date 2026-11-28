@@ -1,0 +1,524 @@
+import { computed, onMounted, onBeforeUnmount, ref, type Ref } from 'vue'
+import { state } from '../editor'
+import { contextMenu } from '../context-menu'
+import type { BoardLayout } from './use-board-layout'
+import type { BoardCamera } from './use-board-camera'
+import type { BoardSelection } from './use-board-selection'
+import type { BoardItems, CanvasItem, Point, Placement, PlacementKind } from './board-items'
+import {
+  constrainMove,
+  snapMove,
+  snapResize,
+  edgePanVelocity,
+  intersects,
+  marqueeBounds,
+  type BoardBox as Bounds,
+  type SnapGuide,
+} from './geometry'
+type PointerPosition = { clientX: number; clientY: number; altKey: boolean }
+type DragGesture = {
+  pointerId: number
+  item: CanvasItem
+  mode: 'move' | 'resize'
+  screen: Point
+  origin: Point
+  starts: Map<string, Bounds>
+  boxes: Bounds[]
+  targets: Bounds[]
+  moved: boolean
+  extend: boolean
+  activate: boolean
+}
+
+export function inputTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    !!target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+  )
+}
+
+export function useBoardGestures(
+  stage: Ref<HTMLElement | undefined>,
+  model: BoardItems,
+  layout: BoardLayout,
+  camera: BoardCamera,
+  selection: BoardSelection,
+  placement: Ref<Placement | undefined>,
+  actions: {
+    placeElement: (kind: PlacementKind, point: Point, assetId?: string) => Promise<void>
+    openItem: (item: CanvasItem, focus: boolean) => Promise<void>
+    exportArea: (bounds: Bounds) => Promise<void>
+    importImages: (point: Point, files: File[]) => Promise<void>
+  },
+) {
+  const { items, mediaRatio } = model
+  const { preview, displayBounds, itemBounds } = layout
+  const { zoom, pan, screenPoint, visibleSize, stopCameraMotion, persistCamera } = camera
+  const { selectedIds, selectedSet, setSelection, selectElement } = selection
+  const { placeElement, openItem, exportArea, importImages } = actions
+  const panReady = ref(false)
+  const dropDepth = ref(0)
+  const areaMode = ref(false)
+  let dragFrame = 0
+  let dragPointer: PointerPosition | undefined
+  let edgePanned = false
+  type PanGesture = { kind: 'pan'; pointerId: number; screen: Point; pan: Point }
+  type AreaGesture = {
+    kind: 'area'
+    pointerId: number
+    screen: Point
+    start: Point
+    end: Point
+    extend?: string[]
+  }
+  const active = ref<PanGesture | AreaGesture | (DragGesture & { kind: 'item' })>()
+  const panning = computed(() => (active.value?.kind === 'pan' ? active.value : undefined))
+  const drag = computed(() => (active.value?.kind === 'item' ? active.value : undefined))
+  const area = computed(() => (active.value?.kind === 'area' ? active.value : undefined))
+  const guides = ref<SnapGuide[]>([])
+  const areaBounds = computed(() => area.value && marqueeBounds(area.value.start, area.value.end))
+
+  function onStageDown(event: PointerEvent): void {
+    const target = event.target as Element
+    if (!event.isPrimary || active.value) {
+      return
+    }
+    if (
+      target.closest(
+        '.board-element-tools, .board-view-bar, .board-text-editor, .board-title-input, .composition-controls',
+      )
+    ) {
+      return
+    }
+    const blank = event.target === stage.value
+    if (event.button === 1 || (event.button === 0 && panReady.value)) {
+      beginPan(event)
+      return
+    }
+    if (event.button !== 0) {
+      return
+    }
+    if (placement.value && !state.value?.busy) {
+      event.preventDefault()
+      event.stopPropagation()
+      stopCameraMotion()
+      const { kind, assetId } = placement.value
+      const point = screenPoint(event.clientX, event.clientY)
+      placement.value = undefined
+      void placeElement(kind, point, assetId)
+      return
+    }
+    if (target.closest('.board-composition-editor')) {
+      return
+    }
+    if ((areaMode.value && !target.closest('button, input')) || (blank && event.shiftKey)) {
+      event.preventDefault()
+      event.stopPropagation()
+      stopCameraMotion()
+      stage.value?.focus({ preventScroll: true })
+      const point = screenPoint(event.clientX, event.clientY)
+      const extend = areaMode.value ? undefined : [...selectedIds.value]
+      active.value = {
+        kind: 'area',
+        pointerId: event.pointerId,
+        screen: [event.clientX, event.clientY],
+        start: point,
+        end: point,
+        extend,
+      }
+      stage.value?.setPointerCapture(event.pointerId)
+      return
+    }
+    if (blank) {
+      setSelection([])
+      beginPan(event)
+    }
+  }
+
+  function beginPan(event: PointerEvent): void {
+    event.preventDefault()
+    event.stopPropagation()
+    stopCameraMotion()
+    stage.value?.focus({ preventScroll: true })
+    active.value = {
+      kind: 'pan',
+      pointerId: event.pointerId,
+      screen: [event.clientX, event.clientY],
+      pan: [pan.value.x, pan.value.y],
+    }
+    stage.value?.setPointerCapture(event.pointerId)
+  }
+
+  function captureItem(event: PointerEvent, item: CanvasItem, mode: 'move' | 'resize'): void {
+    if (
+      !event.isPrimary ||
+      event.button !== 0 ||
+      active.value ||
+      state.value?.busy ||
+      areaMode.value ||
+      placement.value ||
+      (event.target as Element).closest(
+        '.board-composition-editor, .board-text-editor, .board-title-input',
+      )
+    ) {
+      return
+    }
+    event.preventDefault()
+    stopCameraMotion()
+    stage.value?.focus({ preventScroll: true })
+    if (event.detail > 1) {
+      return
+    }
+    const starts = new Map<string, Bounds>()
+    const boxes: Bounds[] = []
+    const targets: Bounds[] = []
+    for (const entry of items.value) {
+      const bounds = itemBounds(entry)
+      const displayed = displayBounds(entry, bounds)
+      if (
+        entry.id === item.id ||
+        (mode === 'move' && selectedSet.value.has(item.id) && selectedSet.value.has(entry.id))
+      ) {
+        starts.set(entry.id, {
+          x: bounds.x,
+          y: bounds.y,
+          width: bounds.width,
+          height: bounds.height,
+        })
+        boxes.push(displayed)
+      } else {
+        targets.push(displayed)
+      }
+    }
+    active.value = {
+      kind: 'item',
+      pointerId: event.pointerId,
+      item,
+      mode,
+      screen: [event.clientX, event.clientY],
+      origin: screenPoint(event.clientX, event.clientY),
+      starts,
+      boxes,
+      targets,
+      moved: false,
+      extend: event.shiftKey,
+      activate: mode === 'move' && !!(event.target as Element).closest('.board-artwork'),
+    }
+  }
+
+  function onStageMove(event: PointerEvent): void {
+    if (panning.value?.pointerId === event.pointerId) {
+      pan.value = {
+        x: panning.value.pan[0] + event.clientX - panning.value.screen[0],
+        y: panning.value.pan[1] + event.clientY - panning.value.screen[1],
+      }
+      return
+    }
+    if (area.value?.pointerId === event.pointerId) {
+      const [x, y] = area.value.screen
+      if (!dragPointer && Math.hypot(event.clientX - x, event.clientY - y) < 3) {
+        return
+      }
+      trackGesturePointer(event)
+      return
+    }
+    const gesture = drag.value
+    if (!gesture || gesture.pointerId !== event.pointerId) {
+      return
+    }
+    if (!gesture.moved) {
+      if (Math.hypot(event.clientX - gesture.screen[0], event.clientY - gesture.screen[1]) < 4) {
+        return
+      }
+      stage.value?.setPointerCapture(event.pointerId)
+      gesture.moved = true
+      if (!selectedSet.value.has(gesture.item.id)) {
+        setSelection([gesture.item.id])
+      }
+    }
+    trackGesturePointer(event)
+  }
+
+  function trackGesturePointer(event: PointerEvent): void {
+    dragPointer = { clientX: event.clientX, clientY: event.clientY, altKey: event.altKey }
+    scheduleDragFrame()
+  }
+
+  function scheduleDragFrame(): void {
+    if (!dragFrame) {
+      dragFrame = requestAnimationFrame(updateDragFrame)
+    }
+  }
+
+  function updateDragFrame(): void {
+    dragFrame = 0
+    const pointer = dragPointer
+    if (!pointer) {
+      return
+    }
+    const rect = stage.value?.getBoundingClientRect()
+    const view = visibleSize()
+    if (rect && view) {
+      const velocity = edgePanVelocity(
+        { x: pointer.clientX - rect.left, y: pointer.clientY - rect.top },
+        view,
+      )
+      if (velocity.x || velocity.y) {
+        edgePanned = true
+        pan.value = { x: pan.value.x + velocity.x, y: pan.value.y + velocity.y }
+        scheduleDragFrame()
+      }
+    }
+    updatePointerBounds(pointer)
+  }
+
+  function updatePointerBounds(pointer: PointerPosition): void {
+    const point = screenPoint(pointer.clientX, pointer.clientY)
+    if (area.value) {
+      area.value.end = point
+      return
+    }
+    const gesture = drag.value
+    if (!gesture?.moved) {
+      return
+    }
+    const dx = point[0] - gesture.origin[0]
+    const dy = point[1] - gesture.origin[1]
+    const targets = pointer.altKey ? [] : gesture.targets
+    if (gesture.mode === 'resize') {
+      const start = gesture.boxes[0]
+      const {
+        width,
+        height,
+        guides: aligned,
+      } = snapResize(
+        start,
+        targets,
+        start.width + dx,
+        start.height + dy,
+        zoom.value,
+        mediaRatio(gesture.item),
+      )
+      preview.set(gesture.item.id, { ...start, width, height })
+      guides.value = aligned
+      return
+    }
+    const move = snapMove(gesture.boxes, targets, dx, dy, zoom.value)
+    const { offsetX, offsetY } = constrainMove([...gesture.starts.values()], move.dx, move.dy)
+    for (const [id, start] of gesture.starts) {
+      preview.set(id, { ...start, x: start.x + offsetX, y: start.y + offsetY })
+    }
+    guides.value = move.guides.filter((guide) =>
+      guide.axis === 'x' ? offsetX === move.dx : offsetY === move.dy,
+    )
+  }
+
+  function finishEdgePan(): void {
+    cancelAnimationFrame(dragFrame)
+    dragFrame = 0
+    dragPointer = undefined
+    guides.value = []
+    if (edgePanned) {
+      edgePanned = false
+      persistCamera()
+    }
+  }
+
+  async function onStageUp(event: PointerEvent): Promise<void> {
+    if (area.value?.pointerId === event.pointerId) {
+      updatePointerBounds(event)
+      const { extend } = area.value
+      const bounds = areaBounds.value
+      active.value = undefined
+      areaMode.value = false
+      finishEdgePan()
+      if (bounds && bounds.width >= 2 && bounds.height >= 2) {
+        if (extend) {
+          const overlaps = items.value.filter((item) => intersects(bounds, displayBounds(item)))
+          setSelection([...new Set([...extend, ...overlaps.map((item) => item.id)])])
+        } else {
+          await exportArea(bounds)
+        }
+      }
+      return
+    }
+    if (panning.value?.pointerId === event.pointerId) {
+      active.value = undefined
+      persistCamera()
+      return
+    }
+    const gesture = drag.value
+    if (gesture?.pointerId !== event.pointerId) {
+      return
+    }
+    if (gesture.moved) {
+      updatePointerBounds(event)
+      finishEdgePan()
+      active.value = undefined
+      await layout.commit(gesture.starts)
+      return
+    }
+    active.value = undefined
+    if (gesture.extend) {
+      const id = gesture.item.id
+      setSelection(
+        selectedSet.value.has(id)
+          ? selectedIds.value.filter((entry) => entry !== id)
+          : [...selectedIds.value, id],
+      )
+    } else if (gesture.mode === 'move') {
+      if (gesture.activate && gesture.item.kind !== 'image' && selectedIds.value.length < 2) {
+        await openItem(gesture.item, false)
+      } else {
+        selectElement(gesture.item.id)
+      }
+    }
+  }
+
+  function onStageCancel(event: PointerEvent): void {
+    if (event.type !== 'lostpointercapture' || event.target === stage.value) {
+      cancelStageInteraction(event.pointerId)
+    }
+  }
+
+  function onWindowPointerUp(event: PointerEvent): void {
+    if (active.value?.pointerId === event.pointerId) {
+      cancelStageInteraction(event.pointerId)
+    }
+  }
+
+  function cancelStageInteraction(pointerId?: number): void {
+    const current = active.value
+    if (!current || (pointerId !== undefined && pointerId !== current.pointerId)) {
+      return
+    }
+    active.value = undefined
+    if (stage.value?.hasPointerCapture(current.pointerId)) {
+      stage.value.releasePointerCapture(current.pointerId)
+    }
+    if (current.kind === 'pan') {
+      persistCamera()
+    } else {
+      preview.clear()
+      finishEdgePan()
+    }
+  }
+
+  function onWindowBlur(): void {
+    panReady.value = false
+    dropDepth.value = 0
+    cancelStageInteraction()
+  }
+
+  function isFileDrag(event: DragEvent): boolean {
+    return event.dataTransfer?.types.includes('Files') ?? false
+  }
+
+  function onDragEnter(event: DragEvent): void {
+    if (isFileDrag(event)) {
+      dropDepth.value++
+    }
+  }
+
+  function onDragLeave(): void {
+    dropDepth.value = Math.max(0, dropDepth.value - 1)
+  }
+
+  function onDragOver(event: DragEvent): void {
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect =
+        event.dataTransfer.types.includes('Files') && !state.value?.busy ? 'copy' : 'none'
+    }
+  }
+
+  async function onDrop(event: DragEvent): Promise<void> {
+    dropDepth.value = 0
+    if (!event.dataTransfer?.files.length || state.value?.busy) {
+      return
+    }
+    stopCameraMotion()
+    placement.value = undefined
+    const point = screenPoint(event.clientX, event.clientY)
+    await importImages(point, Array.from(event.dataTransfer.files))
+  }
+
+  function onWindowKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Alt' && dragPointer) {
+      dragPointer.altKey = true
+      scheduleDragFrame()
+    }
+    if (
+      event.code === 'Space' &&
+      !event.defaultPrevented &&
+      !event.isComposing &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !inputTarget(event.target) &&
+      !(
+        event.target instanceof Element &&
+        event.target.closest('button, [role="button"], .board-view-bar')
+      ) &&
+      !contextMenu.value
+    ) {
+      event.preventDefault()
+      panReady.value = true
+    }
+  }
+
+  function onWindowKeyUp(event: KeyboardEvent): void {
+    if (event.code === 'Space') {
+      panReady.value = false
+    }
+    if (event.key === 'Alt' && dragPointer) {
+      dragPointer.altKey = false
+      scheduleDragFrame()
+    }
+  }
+
+  function cancelArea() {
+    if (area.value) {
+      cancelStageInteraction(area.value.pointerId)
+    }
+    areaMode.value = false
+  }
+
+  onMounted(() => {
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('keydown', onWindowKeyDown)
+    window.addEventListener('keyup', onWindowKeyUp)
+    window.addEventListener('pointerup', onWindowPointerUp)
+    window.addEventListener('pointercancel', onWindowPointerUp)
+  })
+  onBeforeUnmount(() => {
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('keydown', onWindowKeyDown)
+    window.removeEventListener('keyup', onWindowKeyUp)
+    window.removeEventListener('pointerup', onWindowPointerUp)
+    window.removeEventListener('pointercancel', onWindowPointerUp)
+
+    onWindowBlur()
+    finishEdgePan()
+  })
+  return {
+    areaMode,
+    area,
+    areaBounds,
+    drag,
+    panning,
+    panReady,
+    guides,
+    dropDepth,
+    onStageDown,
+    captureItem,
+    onStageMove,
+    onStageUp,
+    onStageCancel,
+    cancelStageInteraction,
+    cancelArea,
+    onDragEnter,
+    onDragLeave,
+    onDragOver,
+    onDrop,
+  }
+}

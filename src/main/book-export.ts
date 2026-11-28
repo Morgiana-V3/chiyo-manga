@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { openSync, closeSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { Zip, ZipPassThrough } from 'fflate'
 import sharp from 'sharp'
-import type { Page } from '../shared/model'
+import { isAdoptedPage, type Page } from '../shared/model'
 
 import { grayPixels } from '../shared/gray-edition'
 
@@ -57,7 +57,7 @@ export async function writeBook(
         if (size >= 0xffffffff) throw new Error('整册超过 CBZ 的 4 GiB 限制')
         writeFileSync(fd, chunk)
       })
-      for (const [index, page] of pages.entries()) {
+      for (const [index, page] of pages.filter(isAdoptedPage).entries()) {
         const bytes = await encoded(page, index)
         const entry = new ZipPassThrough(String(index + 1).padStart(4, '0') + '.png')
         archive.add(entry)

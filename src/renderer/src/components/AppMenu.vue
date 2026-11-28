@@ -1,74 +1,84 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { Save, Download } from 'lucide-vue-next'
-import { state, selected, execute, file, addFolder, run, notice } from '../editor'
-import { canPasteLayers, copyLayer, pasteLayers, duplicateLayer } from '../layer-clipboard'
-function clipboardAction(action: 'copy' | 'paste' | 'duplicate'): void {
-  menu.value = ''
-  if (action === 'copy') copyLayer()
-  if (action === 'paste') void pasteLayers()
-  if (action === 'duplicate') void duplicateLayer()
-}
-const emit = defineEmits<{ fit: []; zoom: [value: number]; export: []; layers: [] }>()
-import ReprintDialog from './ReprintDialog.vue'
-const reprinting = ref(false)
-function openReprint() {
-  menu.value = ''
-  reprinting.value = true
-}
-import FeatureBoard from './FeatureBoard.vue'
-const boardOpen = ref(false)
-function openFeatureBoard() {
-  menu.value = ''
-  boardOpen.value = true
-}
-import BookPreflight from './BookPreflight.vue'
-import BookReader from './BookReader.vue'
-import PressDialog from './PressDialog.vue'
-const pressOpen = ref(false)
-import GrayEdition from './GrayEdition.vue'
-const grayProof = ref(false)
-function openPress() {
-  menu.value = ''
-  pressOpen.value = true
-}
-function openGrayProof() {
-  menu.value = ''
-  grayProof.value = true
-}
-const reading = ref(false)
-function openReader() {
-  menu.value = ''
-  reading.value = true
-}
-const checking = ref(false)
-function openPreflight() {
-  menu.value = ''
-  checking.value = true
-}
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { Save, Download, Plug } from 'lucide-vue-next'
+import {
+  aiSettingsOpen,
+  execute,
+  file,
+  addFolder,
+  importDraftPage,
+  mcpDialogOpen,
+  notice,
+  run,
+  selected,
+  state,
+} from '../editor'
+import { canPasteLayers, copyLayer, duplicateLayer, pasteLayers } from '../layer-clipboard'
+
+const props = defineProps<{
+  pageEditor?: boolean
+  legacy?: boolean
+}>()
+const emit = defineEmits<{
+  fit: []
+  zoom: [value: number]
+  export: []
+  layers: []
+  legacy: []
+}>()
+
 const menu = ref('')
 const container = ref<HTMLElement>()
+
+const pendingProposals = computed(
+  () => state.value?.proposals.filter((proposal) => proposal.status === 'pending').length ?? 0,
+)
+const menus = computed(() => {
+  if (props.pageEditor) {
+    return ['文件', '编辑', '图层', '视图']
+  }
+  return ['文件', '编辑']
+})
+
+function clipboardAction(action: 'copy' | 'paste' | 'duplicate'): void {
+  menu.value = ''
+  if (action === 'copy') {
+    copyLayer()
+  }
+  if (action === 'paste') {
+    void pasteLayers()
+  }
+  if (action === 'duplicate') {
+    void duplicateLayer()
+  }
+}
+
 function close(event: PointerEvent): void {
   if (!container.value?.contains(event.target as Node)) {
     menu.value = ''
   }
 }
+
 async function fileAction(command: 'new' | 'open' | 'save' | 'saveAs'): Promise<void> {
   menu.value = ''
   await file(command)
 }
+
 function rename(event: Event): void {
   void execute({ type: 'project.rename', name: (event.target as HTMLInputElement).value })
 }
+
 function folder(): void {
   menu.value = ''
   emit('layers')
   addFolder()
 }
+
 function showLayers(): void {
   menu.value = ''
   emit('layers')
 }
+
 function view(value: number | 'fit'): void {
   menu.value = ''
   if (value === 'fit') {
@@ -77,17 +87,46 @@ function view(value: number | 'fit'): void {
     emit('zoom', value)
   }
 }
+
 function exportPage(): void {
   menu.value = ''
   emit('export')
 }
+
+function openLegacy(): void {
+  menu.value = ''
+  emit('legacy')
+}
+
+function openAiSettings(): void {
+  menu.value = ''
+  aiSettingsOpen.value = true
+}
+
+function openMcp(): void {
+  menu.value = ''
+  mcpDialogOpen.value = true
+}
+
 async function exportBook(): Promise<void> {
   menu.value = ''
   await run(async () => {
     const result = await window.chiyo.exportBook()
-    if (result) notice.value = `整册漫画已导出：${result}`
+    if (result) {
+      notice.value = `整册漫画已导出：${result}`
+    }
   })
 }
+
+async function triggerImportDraft(): Promise<void> {
+  menu.value = ''
+  const revision = state.value?.project.revision
+  await importDraftPage()
+  if (!props.pageEditor && state.value?.project.revision !== revision) {
+    emit('legacy')
+  }
+}
+
 onMounted(() => window.addEventListener('pointerdown', close))
 onUnmounted(() => window.removeEventListener('pointerdown', close))
 </script>
@@ -108,7 +147,7 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
       aria-label="应用菜单"
     >
       <div
-        v-for="name in ['文件', '编辑', '图层', '视图']"
+        v-for="name in menus"
         :key="name"
         class="file-menu"
       >
@@ -155,57 +194,52 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
               另存为…
             </button>
             <button
+              v-if="legacy"
+              role="menuitem"
+              :disabled="state?.busy"
+              @click="triggerImportDraft"
+            >
+              导入 NAI 整页底稿…
+            </button>
+            <button
+              v-if="pageEditor"
               role="menuitem"
               :disabled="state?.busy"
               @click="exportPage"
             >
-              导出 PNG…
+              导出当前页 PNG…
             </button>
             <button
-              role="menuitem"
-              :disabled="state?.busy"
-              @click="openPreflight"
-            >
-              整册出稿检查…
-            </button>
-            <button
-              role="menuitem"
-              :disabled="state?.busy"
-              @click="openFeatureBoard"
-            >
-              设计特征巡检…
-            </button>
-            <button
-              role="menuitem"
-              :disabled="state?.busy"
-              @click="openGrayProof"
-            >
-              灰度校样与出稿…
-            </button>
-            <button
-              role="menuitem"
-              :disabled="state?.busy"
-              @click="openPress"
-            >
-              印刷 PDF 出稿…
-            </button>
-            <button
-              role="menuitem"
-              :disabled="state?.busy"
-              @click="openReprint"
-            >
-              续版出稿…
-            </button>
-            <button
+              v-if="legacy"
               role="menuitem"
               :disabled="state?.busy"
               @click="exportBook"
             >
               导出整册 CBZ…
             </button>
+            <button
+              role="menuitem"
+              :disabled="state?.busy"
+              @click="openLegacy"
+            >
+              旧版漫画页
+            </button>
+            <button
+              role="menuitem"
+              @click="openAiSettings"
+            >
+              AI 设置
+            </button>
+            <button
+              role="menuitem"
+              @click="openMcp"
+            >
+              MCP
+            </button>
           </template>
           <template v-else-if="name === '编辑'">
             <button
+              v-if="pageEditor"
               role="menuitem"
               :disabled="!selected || state?.busy"
               @click="clipboardAction('copy')"
@@ -213,6 +247,7 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
               复制图层<kbd>Ctrl+C</kbd>
             </button>
             <button
+              v-if="pageEditor"
               role="menuitem"
               :disabled="!canPasteLayers || state?.busy"
               @click="clipboardAction('paste')"
@@ -220,6 +255,7 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
               粘贴图层<kbd>Ctrl+V</kbd>
             </button>
             <button
+              v-if="pageEditor"
               role="menuitem"
               :disabled="!selected || state?.busy"
               @click="clipboardAction('duplicate')"
@@ -259,13 +295,6 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
           <template v-else>
             <button
               role="menuitem"
-              :disabled="!state || state.busy"
-              @click="openReader"
-            >
-              对页试读…
-            </button>
-            <button
-              role="menuitem"
               @click="view('fit')"
             >
               适合窗口<kbd>Ctrl+0</kbd>
@@ -298,11 +327,21 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
       />
       <span
         class="save-indicator"
-        :title="state.dirty ? '修改已自动恢复保存，尚未写入工程文件' : '工程已保存'"
-        >{{ state.dirty ? '未保存' : '已保存' }}</span
+        :title="state.dirty ? '修改尚未写入工程文件' : undefined"
       >
+        {{ state.dirty || !state.filePath ? '未保存' : '已保存' }}
+      </span>
     </div>
     <div class="header-actions">
+      <button
+        v-if="pendingProposals"
+        class="active"
+        title="查看待审阅的 MCP 方案"
+        @click="openMcp"
+      >
+        <Plug :size="14" />MCP
+        <span class="pending-dot" />
+      </button>
       <button
         aria-label="保存"
         title="保存 Ctrl+S"
@@ -312,6 +351,8 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
         <Save :size="14" />
       </button>
       <button
+        v-if="pageEditor"
+        class="primary"
         :disabled="state?.busy"
         @click="exportPage"
       >
@@ -319,29 +360,4 @@ onUnmounted(() => window.removeEventListener('pointerdown', close))
       </button>
     </div>
   </header>
-  <PressDialog
-    v-if="pressOpen"
-    @close="pressOpen = false"
-  />
-  <GrayEdition
-    v-if="grayProof"
-    @close="grayProof = false"
-  />
-  <BookReader
-    v-if="reading"
-    @close="reading = false"
-  />
-  <ReprintDialog
-    v-if="reprinting"
-    @close="reprinting = false"
-  />
-  <FeatureBoard
-    v-if="boardOpen"
-    @close="boardOpen = false"
-  />
-  <BookPreflight
-    v-if="checking"
-    @close="checking = false"
-    @export="exportBook"
-  />
 </template>

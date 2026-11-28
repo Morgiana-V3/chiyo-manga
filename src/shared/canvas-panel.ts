@@ -25,13 +25,7 @@ function touchesPanel(layer: Layer, panel: Layer) {
   )
 }
 
-export function canvasPanelSource(page: Page, panel: Layer) {
-  if (
-    panel.kind !== 'panel' ||
-    !isLayerVisible(page.layers, panel) ||
-    isLayerLocked(page.layers, panel)
-  )
-    throw new Error('请选择可见且未锁定的格框')
+function panelInk(page: Page, panel: Layer) {
   const ordered = orderedLayers(page.layers)
   const byId = new Map(ordered.map((l) => [l.id, l]))
   function inScope(layer: Layer): boolean {
@@ -49,6 +43,22 @@ export function canvasPanelSource(page: Page, panel: Layer) {
       inScope(l) &&
       touchesPanel(l, panel),
   )
+  return { ordered, ink, byId }
+}
+
+export function annotationRevisionSlot(page: Page, panel: Layer) {
+  const { ordered, ink } = panelInk(page, panel)
+  return revisionSlot(ordered, ink, panel)
+}
+
+export function canvasPanelSource(page: Page, panel: Layer) {
+  if (
+    panel.kind !== 'panel' ||
+    !isLayerVisible(page.layers, panel) ||
+    isLayerLocked(page.layers, panel)
+  )
+    throw new Error('请选择可见且未锁定的格框')
+  const { ordered, ink, byId } = panelInk(page, panel)
   const ids = new Set([panel.id, ...ink.map((l) => l.id)])
   for (const id of ids) {
     const folder = byId.get(id)?.folderId

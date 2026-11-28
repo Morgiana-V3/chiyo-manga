@@ -1,3 +1,21 @@
+import {
+  boardSchema,
+  namedBoardSchema,
+  boardNameSchema,
+  boardPlacementSchema,
+  boardItemSchema,
+  boardItemPatchSchema,
+  validateBoard,
+} from './board'
+export * from './board'
+import { pageAnnotationSchema, type AiSettingsPublic, type AiSettings } from './annotations'
+export type {
+  PageAnnotation,
+  AnnotationReference,
+  AnnotationRegion,
+  AiSettingsPublic,
+  AiSettings,
+} from './annotations'
 import { samplers, schedules } from './nai-controls'
 import { z } from 'zod'
 import {
@@ -186,6 +204,7 @@ export function fitsImage(rect: PixelRect, image: { width: number; height: numbe
   return rect.left + rect.width <= image.width && rect.top + rect.height <= image.height
 }
 export const assetSchema = z.object({
+  annotationResult: z.object({ pageId: identifier, annotationId: identifier }).optional(),
   draftRejected: z.boolean().optional(),
   libraryRole: z.enum(['reference', 'work']).optional(),
   panelEdit: panelEditSchema.optional(),
@@ -249,6 +268,9 @@ const storyLinkSchema = z.object({
 })
 export type StoryLink = z.infer<typeof storyLinkSchema>
 export const pageSchema = z.object({
+  variantGroupId: identifier.optional(),
+  adopted: z.boolean().optional(),
+  annotations: z.array(pageAnnotationSchema).max(200).optional(),
   approvedDraft: approvedDraftSchema.optional(),
   id: identifier,
   name: z.string().min(1).max(200),
@@ -263,8 +285,23 @@ export const pageSchema = z.object({
   layers: z.array(layerSchema).max(500),
 })
 export type Page = z.infer<typeof pageSchema>
+export function isAdoptedPage(page: Page): boolean {
+  return page.adopted !== false
+}
+
+export function adoptedPages(project: Project): Page[] {
+  return project.pages.filter(isAdoptedPage)
+}
+
+export function pageVariants(project: Project, page: Page): Page[] {
+  return page.variantGroupId
+    ? project.pages.filter((p) => p.variantGroupId === page.variantGroupId)
+    : [page]
+}
+
 export function isBlankPage(page: Page): boolean {
   return (
+    !page.annotations?.length &&
     !page.layers.length &&
     !page.story &&
     !page.storyLinks?.length &&
@@ -361,6 +398,8 @@ export const generationSchema = z.object({
 export type Generation = z.infer<typeof generationSchema>
 const bindingSchema = z.object({ direction: z.enum(['rtl', 'ltr']), firstSingle: z.boolean() })
 export const projectSchema = z.object({
+  board: boardSchema.optional(),
+  boards: z.array(namedBoardSchema).max(99).optional(),
   schema: z.literal(1),
   id: identifier,
   name: z.string().min(1).max(200),
@@ -395,11 +434,89 @@ const letteringFields = z.object({
   design: identifier.nullish(),
   order: z.number().int().min(1).max(500).nullable(),
 })
+const boardItemActions = [
+  z.object({
+    type: z.literal('board.item.add'),
+    boardId: identifier.optional(),
+    item: boardItemSchema,
+  }),
+  z.object({
+    type: z.literal('board.item.update'),
+    boardId: identifier.optional(),
+    id: identifier,
+    patch: boardItemPatchSchema,
+  }),
+  z.object({
+    type: z.literal('board.item.remove'),
+    boardId: identifier.optional(),
+    id: identifier,
+  }),
+] as const
+const compositionLayerActions = [
+  z.object({
+    type: z.literal('layer.add'),
+    pageId: identifier.optional(),
+    layer: layerSchema,
+    placeInPanel: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal('layer.update'),
+    pageId: identifier.optional(),
+    id: identifier,
+    patch: patchObject(layerSchema.omit({ id: true, kind: true, folderId: true }).shape),
+  }),
+  z.object({ type: z.literal('layer.remove'), pageId: identifier.optional(), id: identifier }),
+] as const
 export const actionSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('region.set'), id: identifier, region: regionSchema }),
-  z.object({ type: z.literal('region.remove'), id: identifier, regionId: identifier }),
+  z.object({ type: z.literal('board.add'), id: identifier, name: boardNameSchema }),
+  z.object({
+    type: z.literal('board.rename'),
+    boardId: identifier.optional(),
+    name: boardNameSchema,
+  }),
+  ...boardItemActions,
+  z.object({
+    type: z.literal('board.edit'),
+    boardId: identifier.optional(),
+    actions: z
+      .array(z.discriminatedUnion('type', [...boardItemActions, ...compositionLayerActions]))
+      .min(1)
+      .max(30),
+  }),
+  z.object({
+    type: z.literal('annotation.add'),
+    pageId: identifier.optional(),
+    annotation: pageAnnotationSchema,
+  }),
+  z.object({
+    type: z.literal('annotation.update'),
+    pageId: identifier.optional(),
+    id: identifier,
+    patch: patchObject(pageAnnotationSchema.omit({ id: true, index: true, createdAt: true }).shape),
+  }),
+  z.object({ type: z.literal('annotation.remove'), pageId: identifier.optional(), id: identifier }),
+  z.object({
+    type: z.literal('annotation.adopt'),
+    pageId: identifier.optional(),
+    annotationId: identifier,
+    assetId: identifier,
+    newLayerId: identifier.optional(),
+  }),
+  z.object({
+    type: z.literal('region.set'),
+    pageId: identifier.optional(),
+    id: identifier,
+    region: regionSchema,
+  }),
+  z.object({
+    type: z.literal('region.remove'),
+    pageId: identifier.optional(),
+    id: identifier,
+    regionId: identifier,
+  }),
   z.object({
     type: z.literal('layer.extract'),
+    pageId: identifier.optional(),
     inkDensity: z.number().min(0).max(1).optional(),
     sample: sampleSchema.optional(),
     sourceAssetId: identifier.optional(),
@@ -409,6 +526,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('region.to-panel'),
+    pageId: identifier.optional(),
     id: identifier,
     sourceAssetId: identifier,
     regionId: identifier,
@@ -417,6 +535,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('image.patch'),
+    pageId: identifier.optional(),
     id: identifier,
     sourceAssetId: identifier,
     assetId: identifier,
@@ -425,6 +544,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('image.replace'),
+    pageId: identifier.optional(),
     useMatteOutline: z.literal(true).optional(),
     id: identifier,
     sourceAssetId: identifier,
@@ -432,6 +552,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('panel.split'),
+    pageId: identifier.optional(),
     id: identifier,
     newPanelId: identifier,
     from: z.tuple([z.number().min(-20000).max(20000), z.number().min(-20000).max(20000)]),
@@ -439,38 +560,44 @@ export const actionSchema = z.discriminatedUnion('type', [
     gap: z.number().min(0).max(100),
     childIds: z.record(identifier, identifier),
   }),
-  z.object({
-    type: z.literal('layer.add'),
-    layer: layerSchema,
-    placeInPanel: z.boolean().optional(),
-  }),
+  ...compositionLayerActions,
   z.object({
     type: z.literal('layer.paste'),
+    pageId: identifier.optional(),
     sourceProjectId: identifier,
     layers: z.array(layerSchema).min(1).max(500),
     selectedId: identifier,
   }),
   z.object({
-    type: z.literal('layer.update'),
+    type: z.literal('layer.order'),
+    pageId: identifier.optional(),
     id: identifier,
-    patch: patchObject(layerSchema.omit({ id: true, kind: true, folderId: true }).shape),
+    direction: z.enum(['up', 'down']),
   }),
-  z.object({ type: z.literal('layer.remove'), id: identifier }),
-  z.object({ type: z.literal('layer.order'), id: identifier, direction: z.enum(['up', 'down']) }),
   z.object({
     type: z.literal('layer.move'),
+    pageId: identifier.optional(),
     id: identifier,
     targetId: identifier.nullable(),
     placement: z.enum(['above', 'below', 'inside']),
   }),
-  z.object({ type: z.literal('layer.ungroup'), id: identifier }),
+  z.object({ type: z.literal('layer.ungroup'), pageId: identifier.optional(), id: identifier }),
   z.object({ type: z.literal('selection.set'), id: identifier.nullable() }),
   z.object({
     type: z.literal('page.add'),
     page: pageSchema,
     anchor: pageAnchor.optional(),
+    boardPlacement: boardPlacementSchema.optional(),
   }),
   z.object({ type: z.literal('page.move'), id: identifier, anchor: pageAnchor }),
+  z.object({
+    type: z.literal('page.duplicate-variant'),
+    sourcePageId: identifier,
+    newPageId: identifier,
+    name: pageSchema.shape.name.optional(),
+  }),
+  z.object({ type: z.literal('page.adopt-variant'), pageId: identifier }),
+  z.object({ type: z.literal('page.remove-variant'), pageId: identifier }),
   z.object({
     type: z.literal('pages.insert'),
     pages: z.array(pageSchema).min(1).max(100),
@@ -501,19 +628,29 @@ export const actionSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('draft.cut'),
-    pageId: identifier,
+    pageId: identifier.optional(),
     panelId: identifier,
     frame: draftFrameSchema,
   }),
-  z.object({ type: z.literal('draft.adopt'), assetId: identifier }),
+  z.object({ type: z.literal('draft.adopt'), pageId: identifier.optional(), assetId: identifier }),
   z.object({ type: z.literal('story.link.set'), pageId: identifier, link: storyLinkSchema }),
   z.object({ type: z.literal('story.link.remove'), pageId: identifier, id: identifier }),
   z.object({ type: z.literal('proof.set'), pageId: identifier, proof: proofSchema }),
   z.object({ type: z.literal('proof.remove'), pageId: identifier, id: identifier }),
   z.object({
     type: z.literal('page.update'),
+    pageId: identifier.optional(),
     patch: pageSchema
-      .omit({ id: true, layers: true, proofs: true, storyLinks: true, approvedDraft: true })
+      .omit({
+        variantGroupId: true,
+        adopted: true,
+        id: true,
+        layers: true,
+        proofs: true,
+        storyLinks: true,
+        approvedDraft: true,
+        annotations: true,
+      })
       .partial(),
   }),
   z.object({
@@ -579,6 +716,32 @@ export interface CommandRequest {
   operationId: string
 }
 export interface ChiyoApi {
+  boardRunNaiV5(cardId: string): Promise<HostState>
+  boardCancelNaiV5(cardId?: string): Promise<HostState>
+  importBoardImage(x: number, y: number, boardId?: string): Promise<HostState>
+  importBoardFiles(files: File[], x: number, y: number, boardId?: string): Promise<HostState>
+  pruneUnusedAssets(): Promise<{ removed: number; state: HostState }>
+  aiSettingsGet(): Promise<AiSettingsPublic>
+  aiSettingsSave(patch: Partial<AiSettings>): Promise<AiSettingsPublic>
+  workspaceAgentSend(
+    request: import('./workspace-agent').WorkspaceAgentRequest,
+  ): Promise<import('./workspace-agent').WorkspaceAgentReply>
+  workspaceAgentCancel(id: string): Promise<void>
+  workspaceSkillsList(): Promise<import('./workspace-skills').WorkspaceSkill[]>
+  workspaceSkillsSave(
+    input: import('./workspace-skills').WorkspaceSkillInput,
+  ): Promise<import('./workspace-skills').WorkspaceSkill>
+  workspaceSkillsDelete(id: string): Promise<import('./workspace-skills').WorkspaceSkill[]>
+  workspaceSkillsImport(): Promise<{
+    skills: import('./workspace-skills').WorkspaceSkill[]
+    importedId?: string
+  }>
+  importDraftPage(): Promise<HostState>
+  annotationEnqueue(pageId: string, annotationIds: string[]): Promise<HostState>
+  annotationCancel(annotationId?: string): Promise<HostState>
+  annotationExportPack(pageId: string, annotationId: string): Promise<string | null>
+  annotationImportResult(pageId: string, annotationId: string): Promise<HostState>
+  exportPanelPng(dataUrl: string, defaultName?: string): Promise<string | null>
   importStudioDraft(): Promise<Asset | null>
   studioKey(value?: string): Promise<boolean>
   studioEdit(
@@ -697,7 +860,19 @@ export function activePage(project: Project): Page {
 
 export function validateProject(project: Project): void {
   projectSchema.parse(project)
+  validateBoard(project)
   activePage(project)
+  if (!adoptedPages(project).length) throw new Error('工程至少需要一个正式采用页')
+  const groups = new Map<string, number>()
+  for (const page of project.pages) {
+    if (page.variantGroupId)
+      groups.set(
+        page.variantGroupId,
+        (groups.get(page.variantGroupId) ?? 0) + Number(isAdoptedPage(page)),
+      )
+  }
+  if ([...groups.values()].some((count) => count !== 1))
+    throw new Error('同一方案组必须恰好有一个正式采用页')
   for (const asset of project.assets) {
     if (
       asset.matte &&
@@ -746,6 +921,22 @@ export function validateProject(project: Project): void {
         !project.assets.some((a) => a.id === page.approvedDraft!.styleId)
       )
         throw new Error('底稿画风母版缺失')
+    }
+    const annotations = page.annotations ?? []
+    if (new Set(annotations.map((a) => a.id)).size !== annotations.length)
+      throw new Error('批注编号重复')
+    for (const a of annotations) {
+      if (a.panelId && !page.layers.some((l) => l.kind === 'panel' && l.id === a.panelId))
+        throw new Error('批注画格不存在')
+      for (const ref of a.references) {
+        const asset = project.assets.find((asset) => asset.id === ref.assetId)
+        if (!asset || (ref.viewId && !asset.referenceViews?.some((v) => v.id === ref.viewId)))
+          throw new Error('批注参考素材或局部取景不存在')
+      }
+      for (const id of [...a.candidateAssetIds, a.adoptedAssetId]) {
+        if (id && !project.assets.some((asset) => asset.id === id))
+          throw new Error('批注候选素材不存在')
+      }
     }
     const proofs = page.proofs ?? []
     if (new Set(proofs.map((proof) => proof.id)).size !== proofs.length)

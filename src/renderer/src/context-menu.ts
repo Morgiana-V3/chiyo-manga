@@ -1,4 +1,4 @@
-import { shallowRef, ref } from 'vue'
+import { shallowRef, ref, type Component } from 'vue'
 import { type Layer } from '../../shared/model'
 import { isLayerLocked } from '../../shared/layers'
 import { canPasteLayers, copyLayer, pasteLayers, duplicateLayer } from './layer-clipboard'
@@ -6,9 +6,11 @@ import { state, page, execute, addFolder } from './editor'
 
 export interface MenuItem {
   label: string
+  icon?: Component
   shortcut?: string
   disabled?: boolean
   danger?: boolean
+  dividerBefore?: boolean
   run: () => unknown
 }
 export const contextMenu = shallowRef<{ x: number; y: number; items: MenuItem[] }>()

@@ -1,14 +1,8 @@
 <script setup lang="ts">
-import DraftStudio from './components/DraftStudio.vue'
-import StoryImport from './components/StoryImport.vue'
-import ArtworkPages from './components/ArtworkPages.vue'
-import LetteringDesk from './components/LetteringDesk.vue'
-import BookReader from './components/BookReader.vue'
-import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   MousePointer2,
   Scissors,
-  Lasso,
   Spline,
   Hand,
   PanelsTopLeft,
@@ -16,122 +10,148 @@ import {
   MessageCircle,
   PenLine,
   Eraser,
-  ScanLine,
+  MapPin,
+  Eye,
+  EyeOff,
   Undo2,
   Redo2,
   ZoomIn,
   ZoomOut,
   Frame,
+  ChevronLeft,
+  ChevronRight,
+  LayoutGrid,
+  Copy,
+  Star,
   X,
 } from 'lucide-vue-next'
-import { makeLayer, type Layer } from '../../shared/model'
-import PageStrip from './components/PageStrip.vue'
 import {
-  state,
+  adoptedPages,
+  isAdoptedPage,
+  makeLayer,
+  pageVariants,
+  type Layer,
+} from '../../shared/model'
+import AppMenu from './components/AppMenu.vue'
+import TabBar from './components/TabBar.vue'
+import PageOverview from './components/PageOverview.vue'
+import WorkspaceShell from './components/WorkspaceShell.vue'
+import AssetViewerTab from './components/AssetViewerTab.vue'
+import PinnedReference from './components/PinnedReference.vue'
+import LayerTree from './components/LayerTree.vue'
+import AssetLibrary from './components/AssetLibrary.vue'
+import PageCanvas from './components/PageCanvas.vue'
+import ObjectInspector from './components/ObjectInspector.vue'
+import ContextMenu from './components/ContextMenu.vue'
+import ArtworkPages from './components/ArtworkPages.vue'
+import CandidateReview from './components/CandidateReview.vue'
+import AnnotationQueueBar from './components/AnnotationQueueBar.vue'
+import AnnotationReviewModal from './components/AnnotationReviewModal.vue'
+import AiSettingsDialog from './components/AiSettingsDialog.vue'
+import McpDialog from './components/McpDialog.vue'
+import {
   activeRegionId,
-  canvasEditPanelId,
+  addLayer,
+  adoptPageVariant,
+  aiSettingsOpen,
   candidateReview,
-  page,
-  selected,
+  duplicatePageVariant,
   error,
-  notice,
   execute,
   file,
-  addLayer,
+  importDraftPage,
+  mcpDialogOpen,
+  notice,
+  page,
+  reviewingAnnotationId,
   run,
+  selected,
+  showAnnotations,
+  state,
 } from './editor'
-import StoryboardPanel from './components/StoryboardPanel.vue'
-import CandidateReview from './components/CandidateReview.vue'
-import PageCanvas from './components/PageCanvas.vue'
-import LayerTree from './components/LayerTree.vue'
-import AppMenu from './components/AppMenu.vue'
-import AssetLibrary from './components/AssetLibrary.vue'
-import ObjectInspector from './components/ObjectInspector.vue'
-import AgentPanel from './components/AgentPanel.vue'
-import GenerationPanel from './components/GenerationPanel.vue'
-
-import ContextMenu from './components/ContextMenu.vue'
-import { contextMenu, openMenu, renameRequest, pasteMenuItem } from './context-menu'
-import { copyLayer, pasteLayers, duplicateLayer } from './layer-clipboard'
+import { activeTab, openOverviewTab, openPageTab } from './session'
+import { contextMenu, openMenu, pasteMenuItem, renameRequest } from './context-menu'
+import { copyLayer, duplicateLayer, pasteLayers } from './layer-clipboard'
 import { useSidebarLayout } from './sidebar-layout'
+import { renderWorkspacePage } from './print-page'
 
 const layout = useSidebarLayout()
 const handActive = ref(false)
-watch(renameRequest, (id) => {
-  if (id) leftTab.value = 'layers'
-})
+const leftTab = ref<'layers' | 'assets'>('layers')
 const tool = ref('select')
-const zoom = ref(0.4)
+const zoom = ref(0.42)
 const splitGap = ref(20)
 const showGuides = ref(true)
-const rightTab = ref('properties')
-type Desk = 'script' | 'draft' | 'artwork' | 'lettering' | 'reader'
-const desk = ref<Desk>()
-function chooseTask(event: Event) {
-  const select = event.target as HTMLSelectElement
-  const task = select.value
-  select.value = ''
-  if (task === 'draw') {
-    leftTab.value = 'story'
-    rightTab.value = 'properties'
-    tool.value = 'panel'
-  } else if (task === 'revise') {
-    rightTab.value = 'properties'
-    const panel =
-      selected.value?.kind === 'panel'
-        ? selected.value
-        : page.value?.layers.find((l) => l.kind === 'panel' && l.id === selected.value?.parentId)
-    if (panel) {
-      if (selected.value?.id !== panel.id) void execute({ type: 'selection.set', id: panel.id })
-      canvasEditPanelId.value = panel.id
-      tool.value = 'select'
-    } else {
-      tool.value = 'edit-frame'
-    }
-  } else if (task === 'generate') {
-    leftTab.value = 'assets'
-    rightTab.value = 'generation'
-    tool.value = 'select'
-  } else if (
-    task === 'script' ||
-    task === 'draft' ||
-    task === 'artwork' ||
-    task === 'lettering' ||
-    task === 'reader'
-  ) {
-    desk.value = task
+const artworkModalOpen = ref(false)
+const canvas = ref<InstanceType<typeof PageCanvas>>()
+const workspace = ref<InstanceType<typeof WorkspaceShell>>()
+let unsubscribe: (() => void) | undefined
+
+watch(renameRequest, (id) => {
+  if (id) {
+    leftTab.value = 'layers'
+  }
+})
+
+const reviewingAnnotation = computed(() =>
+  page.value?.annotations?.find((item) => item.id === reviewingAnnotationId.value),
+)
+
+const formalPages = computed(() => (state.value ? adoptedPages(state.value.project) : []))
+
+const currentFormalIndex = computed(() => {
+  if (!page.value || !state.value) {
+    return -1
+  }
+  const group = page.value.variantGroupId
+  return formalPages.value.findIndex(
+    (entry) => entry.id === page.value?.id || (group && entry.variantGroupId === group),
+  )
+})
+
+const currentVariants = computed(() =>
+  state.value && page.value ? pageVariants(state.value.project, page.value) : [],
+)
+
+function stepPage(delta: number): void {
+  const target = formalPages.value[currentFormalIndex.value + delta]
+  if (target) {
+    openPageTab(target.id)
   }
 }
-watch(
-  () => state.value?.project.id,
-  () => {
-    desk.value = undefined
-  },
-)
-const leftTab = ref('assets')
-const canvas = ref<InstanceType<typeof PageCanvas>>()
-let unsubscribe: (() => void) | undefined
+
+async function createCurrentVariant(): Promise<void> {
+  if (!page.value) {
+    return
+  }
+  const createdId = await duplicatePageVariant(page.value.id)
+  if (createdId) {
+    openPageTab(createdId)
+  }
+}
+
 const tools = [
   { id: 'select', label: '选择与移动 (V)', icon: MousePointer2 },
   { id: 'hand', label: '抓手平移 (H / 空格 / 中键)', icon: Hand },
   { id: 'panel', label: '绘制漫画格 (F)', icon: PanelsTopLeft },
   { id: 'knife', label: '切分漫画格 (K)', icon: Scissors },
-  { id: 'region', label: '圈选画稿区域 (R)', icon: Lasso },
-  { id: 'nodes', label: '编辑轮廓与尾巴 (N)', icon: Spline },
+  { id: 'nodes', label: '编辑格框与气泡节点 (N)', icon: Spline },
   { id: 'balloon', label: '添加气泡 (B)', icon: MessageCircle },
   { id: 'text', label: '添加文字 (T)', icon: Type },
-  { id: 'pen', label: '黑色画笔 (P)', icon: PenLine },
-  { id: 'white', label: '白色修正 (E)', icon: Eraser },
-  { id: 'effect', label: '添加网点', icon: ScanLine },
+  { id: 'annotate', label: '修图批注 Pin (A · 点击落针或拖框)', icon: MapPin },
+  { id: 'pen', label: '黑色修补笔 (P)', icon: PenLine },
+  { id: 'white', label: '白色遮盖笔 (E)', icon: Eraser },
 ]
+
 function useTool(id: string): void {
-  if (['balloon', 'text', 'effect'].includes(id)) {
+  if (id === 'balloon' || id === 'text') {
     addLayer(id as Layer['kind'])
     tool.value = 'select'
   } else {
     tool.value = id
   }
 }
+
 async function template(): Promise<void> {
   if (!page.value || page.value.layers.length) {
     return
@@ -164,15 +184,25 @@ async function template(): Promise<void> {
   for (const [index, rectangle] of rectangles.entries()) {
     await execute({
       type: 'layer.add',
-      layer: makeLayer('panel', { name: `第 ${index + 1} 格`, ...rectangle }),
+      pageId: page.value.id,
+      layer: makeLayer('panel', {
+        name: `第 ${index + 1} 格`,
+        readingOrder: index + 1,
+        ...rectangle,
+      }),
     })
   }
 }
+
 function shortcut(event: KeyboardEvent): void {
-  if (contextMenu.value) return
+  if (contextMenu.value) {
+    return
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
     void file('save')
     return
   }
@@ -185,41 +215,59 @@ function shortcut(event: KeyboardEvent): void {
     return
   }
   if (event.ctrlKey || event.metaKey) {
-    if (['c', 'v', 'd'].includes(event.key.toLowerCase())) {
+    const key = event.key.toLowerCase()
+    if (activeTab.value?.kind === 'page' && ['c', 'v', 'd'].includes(key)) {
       event.preventDefault()
-      if (event.key.toLowerCase() === 'c') copyLayer()
-      if (event.key.toLowerCase() === 'v') void pasteLayers()
-      if (event.key.toLowerCase() === 'd') void duplicateLayer()
+      if (key === 'c') {
+        copyLayer()
+      }
+      if (key === 'v') {
+        void pasteLayers()
+      }
+      if (key === 'd') {
+        void duplicateLayer()
+      }
       return
     }
     if (event.key === '0') {
       event.preventDefault()
-      canvas.value?.fit()
+      const view = workspace.value ?? canvas.value
+      view?.fit()
     }
     if (event.key === '1') {
       event.preventDefault()
-      canvas.value?.setZoom(1)
+      const view = workspace.value ?? canvas.value
+      view?.setZoom(1)
     }
-    if (event.key.toLowerCase() === 'o') {
+    if (key === 'o') {
       event.preventDefault()
       void file('open')
     }
-    if (event.key.toLowerCase() === 'z') {
+    if (key === 'z') {
       event.preventDefault()
       void execute({ type: event.shiftKey ? 'history.redo' : 'history.undo' })
     }
-    if (event.key.toLowerCase() === 'y') {
+    if (key === 'y') {
       event.preventDefault()
       void execute({ type: 'history.redo' })
     }
+    return
+  }
+  if (activeTab.value?.kind !== 'page') {
     return
   }
   if (event.key === 'F2' && selected.value) {
     event.preventDefault()
     renameRequest.value = selected.value.id
   }
-  if (event.key === 'Delete' && selected.value && !selected.value.locked) {
-    void execute({ type: 'layer.remove', id: selected.value.id })
+  if (
+    ['Delete', 'Backspace'].includes(event.key) &&
+    selected.value &&
+    !selected.value.locked &&
+    page.value
+  ) {
+    event.preventDefault()
+    void execute({ type: 'layer.remove', pageId: page.value.id, id: selected.value.id })
   }
   const keys: Record<string, string> = {
     v: 'select',
@@ -227,9 +275,9 @@ function shortcut(event: KeyboardEvent): void {
     f: 'panel',
     k: 'knife',
     n: 'nodes',
-    r: 'region',
     b: 'balloon',
     t: 'text',
+    a: 'annotate',
     p: 'pen',
     e: 'white',
   }
@@ -240,14 +288,18 @@ function shortcut(event: KeyboardEvent): void {
     tool.value = 'select'
   }
 }
+
 onMounted(async () => {
+  window.chiyoRenderPage = (pageId, panelId, view) =>
+    renderWorkspacePage(state.value?.project.pages, pageId ?? page.value?.id, panelId, view)
   window.chiyoSetView = (options) => {
     if (options.reviewAssetId !== undefined) {
       if (
         options.reviewAssetId &&
         !state.value?.project.assets.some((asset) => asset.id === options.reviewAssetId)
-      )
+      ) {
         throw new Error('候选素材不存在')
+      }
       candidateReview.value = options.reviewAssetId
         ? {
             assetId: options.reviewAssetId,
@@ -260,35 +312,57 @@ onMounted(async () => {
       if (
         options.regionId &&
         !selected.value?.regions?.some((region) => region.id === options.regionId)
-      )
+      ) {
         throw new Error('当前画稿中没有这个选区')
+      }
       activeRegionId.value = options.regionId ?? undefined
     }
-    if (options.tool) tool.value = options.tool
-    if (options.leftTab) leftTab.value = options.leftTab
-    if (options.rightTab) rightTab.value = options.rightTab
-    if (options.zoom !== undefined) canvas.value?.setZoom(options.zoom)
-    if (options.fit) canvas.value?.fit()
-    if (options.showGuides !== undefined) showGuides.value = options.showGuides
+    if (options.tool) {
+      if (['region', 'region-erase', 'edit-frame'].includes(options.tool)) {
+        throw new Error(`工具 ${options.tool} 已下线，请改用 annotate 批注工具`)
+      }
+      tool.value = options.tool
+    }
+    if (options.leftTab) {
+      if (options.leftTab !== 'assets' && options.leftTab !== 'layers') {
+        throw new Error(`左侧面板 ${options.leftTab} 已下线`)
+      }
+      leftTab.value = options.leftTab
+    }
+    if (options.rightTab && options.rightTab !== 'properties') {
+      throw new Error(`右侧面板 ${options.rightTab} 已下线，当前统一使用属性上下文检查器`)
+    }
+    if (options.zoom !== undefined) {
+      canvas.value?.setZoom(options.zoom)
+    }
+    if (options.fit) {
+      canvas.value?.fit()
+    }
+    if (options.showGuides !== undefined) {
+      showGuides.value = options.showGuides
+    }
     return {
       tool: tool.value as typeof options.tool,
       leftTab: leftTab.value as typeof options.leftTab,
-      rightTab: rightTab.value as typeof options.rightTab,
+      rightTab: 'properties',
       zoom: zoom.value,
       showGuides: showGuides.value,
     }
   }
+
   unsubscribe = window.chiyo.onState((next) => {
     state.value = next
     if (next.proposals.some((proposal) => proposal.status === 'pending')) {
-      rightTab.value = 'agent'
+      mcpDialogOpen.value = true
     }
   })
+
   await run(async () => {
     state.value = await window.chiyo.state()
   })
   window.addEventListener('keydown', shortcut)
 })
+
 onUnmounted(() => {
   unsubscribe?.()
   window.removeEventListener('keydown', shortcut)
@@ -301,7 +375,7 @@ onUnmounted(() => {
     :class="{ 'resizing-sidebars': layout.resizing.value }"
     @contextmenu="
       openMenu($event, [
-        pasteMenuItem(),
+        ...(activeTab?.kind === 'page' ? [pasteMenuItem()] : []),
         {
           label: '撤销',
           shortcut: 'Ctrl+Z',
@@ -319,45 +393,53 @@ onUnmounted(() => {
     "
   >
     <ContextMenu />
+    <PinnedReference />
     <CandidateReview
       v-if="candidateReview"
       v-bind="candidateReview"
       @close="candidateReview = undefined"
     />
-    <DraftStudio
-      v-if="desk === 'draft'"
-      @close="desk = undefined"
-    />
-    <StoryImport
-      v-if="desk === 'script'"
-      @close="desk = undefined"
-    />
     <ArtworkPages
-      v-if="desk === 'artwork'"
-      @close="desk = undefined"
+      v-if="artworkModalOpen"
+      @close="artworkModalOpen = false"
     />
-    <LetteringDesk
-      v-if="desk === 'lettering'"
-      @close="desk = undefined"
+    <AnnotationReviewModal
+      v-if="reviewingAnnotation"
+      :annotation="reviewingAnnotation"
+      @close="reviewingAnnotationId = undefined"
     />
-    <BookReader
-      v-if="desk === 'reader'"
-      @close="desk = undefined"
+    <AiSettingsDialog
+      v-if="aiSettingsOpen"
+      @close="aiSettingsOpen = false"
     />
+    <McpDialog
+      v-if="mcpDialogOpen"
+      @close="mcpDialogOpen = false"
+    />
+
     <AppMenu
+      :page-editor="activeTab?.kind === 'page'"
+      :legacy="activeTab?.kind === 'page' || activeTab?.kind === 'overview'"
       @fit="canvas?.fit()"
       @zoom="canvas?.setZoom($event)"
       @export="canvas?.exportPage()"
       @layers="leftTab = 'layers'"
+      @legacy="openOverviewTab"
     />
-    <div class="notification-stack">
+
+    <TabBar v-if="state && page" />
+
+    <div
+      class="notification-stack"
+      :class="{ 'workspace-notifications': activeTab?.kind === 'board' }"
+    >
       <div
         v-if="error"
         class="message-bar error"
         role="alert"
       >
-        <span>{{ error }}</span
-        ><button
+        <span>{{ error }}</span>
+        <button
           class="icon-button"
           aria-label="关闭错误"
           @click="error = ''"
@@ -370,8 +452,8 @@ onUnmounted(() => {
         class="message-bar"
         role="status"
       >
-        <span>{{ notice }}</span
-        ><button
+        <span>{{ notice }}</span>
+        <button
           class="icon-button"
           aria-label="关闭提示"
           @click="notice = ''"
@@ -380,73 +462,60 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
+
     <main
-      v-if="state && page"
+      v-if="state && page && activeTab?.kind === 'overview'"
+      class="full-stage"
+    >
+      <PageOverview />
+    </main>
+
+    <main
+      v-else-if="state && page && activeTab?.kind === 'board'"
+      class="full-stage"
+    >
+      <WorkspaceShell
+        :key="state.project.id"
+        ref="workspace"
+        :board-id="activeTab.boardId"
+        :name="activeTab.name"
+      />
+    </main>
+
+    <main
+      v-else-if="state && activeTab?.kind === 'asset'"
+      class="full-stage"
+    >
+      <AssetViewerTab :asset-id="activeTab.assetId" />
+    </main>
+
+    <main
+      v-else-if="state && page"
       class="workbench"
       :class="{ busy: state.busy }"
       :style="layout.style.value"
     >
       <aside class="left-sidebar">
-        <select
-          class="full-width"
-          aria-label="漫画制作入口"
-          :disabled="state.busy"
-          @change="chooseTask"
-        >
-          <option
-            value=""
-            disabled
-            selected
-          >
-            选择制作任务…
-          </option>
-          <optgroup label="起稿与分镜">
-            <option value="script">从剧本建立分镜页</option>
-            <option value="draw">在当前页手绘分格</option>
-            <option value="draft">整页底稿工作台</option>
-          </optgroup>
-          <optgroup label="作画与完稿">
-            <option value="generate">打开生图与参考面板</option>
-            <option value="revise">GPT 单格修订 · 选格或框选画稿</option>
-            <option value="artwork">已有画稿组页</option>
-            <option value="lettering">整册台词校对</option>
-            <option value="reader">跨页阅读校样</option>
-          </optgroup>
-        </select>
-        <PageStrip />
         <div class="panel-tabs">
+          <button
+            :class="{ active: leftTab === 'layers' }"
+            @click="leftTab = 'layers'"
+          >
+            图层 <span class="tab-count">{{ page.layers.length }}</span>
+          </button>
           <button
             :class="{ active: leftTab === 'assets' }"
             @click="leftTab = 'assets'"
           >
-            素材库</button
-          ><button
-            :class="{ active: leftTab === 'work' }"
-            @click="leftTab = 'work'"
-          >
-            制作记录</button
-          ><button
-            :class="{ active: leftTab === 'layers' }"
-            @click="leftTab = 'layers'"
-          >
-            图层 <span class="tab-count">{{ page.layers.length }}</span></button
-          ><button
-            :class="{ active: leftTab === 'story' }"
-            @click="leftTab = 'story'"
-          >
-            分镜
+            设定素材库
           </button>
         </div>
         <div class="sidebar-scroll">
-          <AssetLibrary
-            v-if="leftTab === 'assets' || leftTab === 'work'"
-            :key="leftTab"
-            :work="leftTab === 'work'"
-          />
-          <LayerTree v-else-if="leftTab === 'layers'" />
-          <StoryboardPanel v-else />
+          <LayerTree v-if="leftTab === 'layers'" />
+          <AssetLibrary v-else />
         </div>
       </aside>
+
       <div
         class="sidebar-resizer"
         role="separator"
@@ -464,6 +533,7 @@ onUnmounted(() => {
         @dblclick="layout.reset('left')"
         @keydown="layout.key($event, 'left')"
       />
+
       <section class="editor-area">
         <div class="canvas-toolbar">
           <div class="tool-group">
@@ -492,8 +562,9 @@ onUnmounted(() => {
             :disabled="!state.canUndo || state.busy"
             @click="execute({ type: 'history.undo' })"
           >
-            <Undo2 :size="17" /></button
-          ><button
+            <Undo2 :size="17" />
+          </button>
+          <button
             class="icon-button"
             title="重做 Ctrl+Y"
             aria-label="重做"
@@ -505,6 +576,18 @@ onUnmounted(() => {
           <div class="toolbar-spacer" />
           <button
             class="icon-button"
+            :class="{ active: showAnnotations }"
+            :title="showAnnotations ? '隐藏批注标记' : '显示批注标记'"
+            aria-label="切换批注标记显示"
+            @click="showAnnotations = !showAnnotations"
+          >
+            <component
+              :is="showAnnotations ? Eye : EyeOff"
+              :size="16"
+            />
+          </button>
+          <button
+            class="icon-button"
             title="显示安全边距"
             aria-label="显示安全边距"
             :class="{ active: showGuides }"
@@ -513,28 +596,104 @@ onUnmounted(() => {
             <Frame :size="16" />
           </button>
         </div>
+
         <div class="canvas-caption">
-          <span>{{ page.name }}</span
-          ><span>{{ page.width }} × {{ page.height }} px</span
-          ><button
-            v-if="!page.layers.length"
-            @click="template"
-          >
-            添加四格版式</button
-          ><button
-            :disabled="state.busy"
-            @click="desk = 'artwork'"
-          >
-            导入画稿…
-          </button>
+          <div class="page-nav-inline">
+            <button
+              class="icon-button"
+              title="上一页"
+              aria-label="上一页"
+              :disabled="currentFormalIndex <= 0"
+              @click="stepPage(-1)"
+            >
+              <ChevronLeft :size="14" />
+            </button>
+            <button
+              class="compact-nav-btn"
+              title="打开纵向网格页面总览"
+              @click="openOverviewTab"
+            >
+              <LayoutGrid :size="13" />
+              第 {{ currentFormalIndex + 1 }} / {{ formalPages.length }} 页 · {{ page.name }}
+            </button>
+            <button
+              class="icon-button"
+              title="下一页"
+              aria-label="下一页"
+              :disabled="currentFormalIndex >= formalPages.length - 1"
+              @click="stepPage(1)"
+            >
+              <ChevronRight :size="14" />
+            </button>
+          </div>
+
+          <div class="variant-inline">
+            <select
+              v-if="currentVariants.length > 1"
+              class="variant-select"
+              aria-label="切换同页方案"
+              :value="page.id"
+              @change="openPageTab(($event.target as HTMLSelectElement).value)"
+            >
+              <option
+                v-for="variant in currentVariants"
+                :key="variant.id"
+                :value="variant.id"
+              >
+                {{ isAdoptedPage(variant) ? '★ 采用版 · ' : '备选 · ' }}{{ variant.name }}
+              </option>
+            </select>
+            <button
+              v-if="!isAdoptedPage(page)"
+              class="primary compact-nav-btn"
+              :disabled="state.busy"
+              @click="adoptPageVariant(page.id)"
+            >
+              <Star :size="12" />设为采用版
+            </button>
+            <button
+              class="compact-nav-btn"
+              title="复制当前页为同页备选方案，对比不同分镜与构图"
+              :disabled="state.busy || state.project.pages.length >= 100"
+              @click="createCurrentVariant"
+            >
+              <Copy :size="12" />复制新方案
+            </button>
+          </div>
+
+          <div class="caption-right">
+            <span>{{ page.width }} × {{ page.height }} px</span>
+            <button
+              v-if="!page.layers.length"
+              class="compact-nav-btn"
+              @click="template"
+            >
+              四格版式
+            </button>
+            <button
+              class="compact-nav-btn"
+              :disabled="state.busy"
+              @click="importDraftPage"
+            >
+              导入底稿…
+            </button>
+            <button
+              class="compact-nav-btn"
+              :disabled="state.busy"
+              @click="artworkModalOpen = true"
+            >
+              批量组页…
+            </button>
+          </div>
         </div>
+
         <div
-          v-if="['knife', 'nodes', 'region', 'region-erase', 'edit-frame'].includes(tool)"
+          v-if="['knife', 'nodes', 'annotate'].includes(tool)"
           class="geometry-options"
         >
-          <template v-if="tool === 'knife'"
-            ><label
-              >格间距
+          <template v-if="tool === 'knife'">
+            <label>
+              格间距
               <input
                 v-model.number="splitGap"
                 type="number"
@@ -542,15 +701,14 @@ onUnmounted(() => {
                 max="100"
                 aria-label="切分格间距"
               />
-              px</label
-            ><span>拖过格框切分 · Shift 限制水平 / 垂直</span></template
-          >
-          <span v-else-if="tool === 'nodes'">选择格框或气泡后拖动节点 · Esc 退出</span
-          ><span v-else-if="tool === 'edit-frame'"
-            >在画稿上拖出要修订的一格，松手预览墨稿 · Esc 取消</span
-          >
-          <span v-else>拖动圈选画稿，松手保存 · Esc 取消 · 在属性面板绑定参考与准备修改</span>
+              px
+            </label>
+            <span>拖过格框切分 · Shift 限制水平 / 垂直</span>
+          </template>
+          <span v-else-if="tool === 'nodes'">选择格框或气泡后拖动节点 · Esc 退出</span>
+          <span v-else>点击画面任意位置放置圆形批注，或拖拽拉出矩形批注 · 右键也可随时批注</span>
         </div>
+
         <PageCanvas
           ref="canvas"
           v-model:zoom="zoom"
@@ -559,18 +717,22 @@ onUnmounted(() => {
           :split-gap="splitGap"
           @hand-active="handActive = $event"
         />
+
+        <AnnotationQueueBar />
+
         <footer class="canvas-footer">
-          <span>{{ state.busy ? 'Agent 正在执行…' : '就绪' }}</span
-          ><span class="footer-version">版本 {{ state.project.revision }}</span>
-          <span class="canvas-navigation-hint">滚轮缩放 · 空格 / 中键平移</span>
+          <span>{{ state.busy ? '正在处理…' : '就绪' }}</span>
+          <span class="footer-version">版本 {{ state.project.revision }}</span>
+          <span class="canvas-navigation-hint">滚轮缩放 · 空格/中键平移 · 右键任意处添加批注</span>
           <div class="zoom-controls">
             <button
               class="icon-button"
               aria-label="缩小"
               @click="canvas?.setZoom(zoom / 1.2)"
             >
-              <ZoomOut :size="15" /></button
-            ><input
+              <ZoomOut :size="15" />
+            </button>
+            <input
               class="zoom-input"
               type="number"
               aria-label="画布缩放百分比"
@@ -578,17 +740,20 @@ onUnmounted(() => {
               max="400"
               :value="Math.round(zoom * 100)"
               @change="canvas?.setZoom(Number(($event.target as HTMLInputElement).value) / 100)"
-            /><span>%</span
-            ><button
+            />
+            <span>%</span>
+            <button
               class="icon-button"
               aria-label="放大"
               @click="canvas?.setZoom(zoom * 1.2)"
             >
-              <ZoomIn :size="15" /></button
-            ><button @click="canvas?.fit()">适合窗口</button>
+              <ZoomIn :size="15" />
+            </button>
+            <button @click="canvas?.fit()">适合窗口</button>
           </div>
         </footer>
       </section>
+
       <div
         class="sidebar-resizer"
         role="separator"
@@ -606,40 +771,14 @@ onUnmounted(() => {
         @dblclick="layout.reset('right')"
         @keydown="layout.key($event, 'right')"
       />
+
       <aside class="right-sidebar">
-        <div class="panel-tabs">
-          <button
-            :class="{ active: rightTab === 'properties' }"
-            @click="rightTab = 'properties'"
-          >
-            属性</button
-          ><button
-            :class="{ active: rightTab === 'generation' }"
-            @click="rightTab = 'generation'"
-          >
-            生图
-          </button>
-          <button
-            :class="{ active: rightTab === 'agent' }"
-            @click="rightTab = 'agent'"
-          >
-            AI 协作
-            <span
-              v-if="state.proposals.some((proposal) => proposal.status === 'pending')"
-              class="pending-dot"
-            />
-          </button>
-        </div>
         <div class="sidebar-scroll">
-          <ObjectInspector v-if="rightTab === 'properties'" />
-          <KeepAlive :key="state.project.id"
-            ><GenerationPanel v-if="rightTab === 'generation'"
-          /></KeepAlive>
-          <AgentPanel v-if="rightTab === 'agent'" />
+          <ObjectInspector />
         </div>
-        <div class="connection-status"><span class="status-dot" />前台 MCP 已就绪</div>
       </aside>
     </main>
+
     <div
       v-else
       class="loading-state"
@@ -650,6 +789,41 @@ onUnmounted(() => {
 </template>
 
 <style scoped lang="less">
+.full-stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.workspace-notifications {
+  top: 92px;
+}
+
+.page-nav-inline,
+.variant-inline,
+.caption-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.caption-right {
+  margin-left: auto;
+}
+
+.compact-nav-btn {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.variant-select {
+  width: auto;
+  max-width: 190px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
 .geometry-options {
   display: flex;
   flex-wrap: wrap;
@@ -658,12 +832,16 @@ onUnmounted(() => {
   padding: 6px 16px;
   font-size: 12px;
   color: #acabb6;
+  background: #232429;
+  border-bottom: 1px solid var(--line);
 }
 
 .geometry-options label {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 6px;
+  margin: 0;
 }
 
 .geometry-options input {

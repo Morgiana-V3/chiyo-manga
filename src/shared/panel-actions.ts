@@ -1,7 +1,107 @@
-import { remapTailAnchors } from './tail-anchor'
-import type { Action, Page } from './model'
+import { remapTailAnchors, paperPoint } from './tail-anchor'
+import { draftFrameSchema } from './draft-schema'
+import type { DraftFrame } from './draft-schema'
+import type { AnnotationRegion } from './annotations'
+import type { Action, Layer, Page } from './model'
 import { isLayerLocked } from './layers'
-import { splitPanel } from './panel-geometry'
+import { splitPanel, localPoint, type Point } from './panel-geometry'
+
+function fitDraftPanel(
+  original: Layer,
+  panel: Layer,
+  frame: DraftFrame,
+  vertices: Point[],
+  imageId: string,
+) {
+  // Pixel crops need integer bounds. Keep fractional cut edges in the polygon.
+  const pixels: Point[] = vertices.map(([x, y]) => [
+    frame.left + x * frame.width,
+    frame.top + y * frame.height,
+  ])
+  function bounds(axis: 0 | 1, start: number, size: number, panelSize: number) {
+    const coords = pixels.map((p) => p[axis])
+    const min = Math.floor(Math.min(...coords))
+    const max = Math.ceil(Math.max(...coords))
+    const extent = Math.min(size, Math.max(8, Math.ceil((8 * size) / panelSize), max - min))
+    return [Math.min(min, start + size - extent), extent]
+  }
+  const [left, w] = bounds(0, frame.left, frame.width, original.width)
+  const [top, h] = bounds(1, frame.top, frame.height, original.height)
+  const crop = draftFrameSchema.parse({
+    left,
+    top,
+    width: w,
+    height: h,
+    imageId,
+    vertices: pixels.map(([x, y]) => [(x - left) / w, (y - top) / h]),
+  })
+  const width = (original.width * crop.width) / frame.width
+  const height = (original.height * crop.height) / frame.height
+  const [cx, cy] = paperPoint(original, [
+    (original.width * (crop.left - frame.left + crop.width / 2)) / frame.width,
+    (original.height * (crop.top - frame.top + crop.height / 2)) / frame.height,
+  ])
+  Object.assign(panel, {
+    x: cx - width / 2,
+    y: cy - height / 2,
+    width,
+    height,
+    vertices: crop.vertices,
+    draftFrame: crop,
+  })
+}
+
+function rebaseRegion(region: AnnotationRegion, original: Layer, panel: Layer) {
+  const clamp = (v: number) => Math.min(1, Math.max(0, v))
+  const project = ([x, y]: Point): Point => {
+    const [px, py] = localPoint(
+      panel,
+      paperPoint(original, [x * original.width, y * original.height]),
+    )
+    return [px / panel.width, py / panel.height]
+  }
+  const bounded = ([x, y]: Point): Point => [clamp(x), clamp(y)]
+  const map = (p: Point) => bounded(project(p))
+  // Clamping crossing vertices individually would move diagonal edges into
+  // approved ink. Insert the real intersections with all four crop edges.
+  function clip(points: Point[]) {
+    let ring = points.map(project)
+    for (const axis of [0, 1] as const)
+      for (const edge of [0, 1]) {
+        const input = ring
+        ring = []
+        for (let i = 0; i < input.length; i++) {
+          const a = input[(i + input.length - 1) % input.length]
+          const b = input[i]
+          const inside = (p: Point) => (edge === 0 ? p[axis] >= 0 : p[axis] <= 1)
+          if (inside(a) !== inside(b)) {
+            const t = (edge - a[axis]) / (b[axis] - a[axis])
+            ring.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
+          }
+          if (inside(b)) ring.push(b)
+        }
+      }
+    return ring.map(bounded)
+  }
+  region.center = map(region.center)
+  if (region.points) {
+    const points = clip(region.points)
+    region.points = points.length >= 3 ? points : [region.center, region.center, region.center]
+  }
+  if (region.holes) region.holes = region.holes.map(clip).filter((h) => h.length >= 3)
+  if (region.rect) {
+    const [x, y, w, h] = region.rect
+    const [left, top] = map([x, y])
+    const [right, bottom] = map([x + w, y + h])
+    region.rect = [left, top, Math.max(0.01, right - left), Math.max(0.01, bottom - top)]
+  }
+  if (region.radius)
+    region.radius = Math.min(
+      1,
+      (region.radius * Math.min(original.width, original.height)) /
+        Math.min(panel.width, panel.height),
+    )
+}
 
 export function applyPanelSplit(
   page: Page,
@@ -25,12 +125,60 @@ export function applyPanelSplit(
     shape: 'polygon' as const,
     vertices: second,
   }
+  const original = structuredClone(layer)
   layer.shape = 'polygon'
   layer.vertices = first
   page.layers.splice(page.layers.indexOf(layer) + 1, 0, next)
+  const frame = original.draftFrame
+  if (frame) {
+    if (!action.childIds[frame.imageId]) throw new Error('底稿取景图层已移除')
+    fitDraftPanel(original, layer, frame, first, frame.imageId)
+    fitDraftPanel(original, next, frame, second, action.childIds[frame.imageId])
+  }
+  for (const annotation of page.annotations ?? []) {
+    if (annotation.panelId !== original.id) continue
+    const [nx, ny] = annotation.region.center
+    const position = paperPoint(original, [nx * original.width, ny * original.height])
+    // The signed side also assigns a centre in the new gutter to its nearest piece.
+    const [ax, ay] = action.from
+    const [bx, by] = action.to
+    const side = (bx - ax) * (position[1] - ay) - (by - ay) * (position[0] - ax)
+    const target = side < 0 ? next : layer
+    annotation.panelId = target.id
+    if (frame) rebaseRegion(annotation.region, original, target)
+  }
   // Insert next to each original so relative artwork stacking remains unchanged.
   for (const child of children) {
     const copy = structuredClone(child)
+    if (
+      frame &&
+      child.id === frame.imageId &&
+      child.assetId === page.approvedDraft?.assetId &&
+      child.sourceCrop
+    ) {
+      const [left, top, right, bottom] = child.sourceCrop
+      for (const [image, panel] of [
+        [child, layer],
+        [copy, next],
+      ] as const) {
+        const crop = panel.draftFrame!
+        const x = left + ((right - left) * (crop.left - frame.left)) / frame.width
+        const y = top + ((bottom - top) * (crop.top - frame.top)) / frame.height
+        image.sourceCrop = [
+          x,
+          y,
+          Math.min(1, x + ((right - left) * crop.width) / frame.width),
+          Math.min(1, y + ((bottom - top) * crop.height) / frame.height),
+        ]
+        Object.assign(image, {
+          x: panel.x,
+          y: panel.y,
+          width: panel.width,
+          height: panel.height,
+          rotation: panel.rotation,
+        })
+      }
+    }
     remapTailAnchors(copy, (id) => action.childIds[id] ?? id)
     page.layers.splice(page.layers.indexOf(child) + 1, 0, {
       ...copy,
