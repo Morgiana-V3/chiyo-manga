@@ -1,4 +1,6 @@
 import { computed, onMounted, onBeforeUnmount, ref, type Ref } from 'vue'
+import { outputAsset } from '../../../shared/board'
+import type { useCardTreeDrop } from './card-tree-drop'
 import { state } from '../editor'
 import { contextMenu } from '../context-menu'
 import type { BoardLayout } from './use-board-layout'
@@ -25,6 +27,7 @@ type DragGesture = {
   starts: Map<string, Bounds>
   boxes: Bounds[]
   targets: Bounds[]
+  assetId?: string
   moved: boolean
   extend: boolean
   activate: boolean
@@ -54,6 +57,7 @@ export function useBoardGestures(
     placeElement: (kind: PlacementKind, point: Point, assetId?: string) => Promise<void>
     openItem: (item: CanvasItem, focus: boolean) => Promise<void>
     exportArea: (bounds: Bounds) => Promise<void>
+    tree: ReturnType<typeof useCardTreeDrop>
     editingImage: (item: CanvasItem) => boolean
     hoverImage: (x?: number, y?: number) => void
     placeImage: (item: CanvasItem, x: number, y: number) => Promise<boolean>
@@ -180,6 +184,16 @@ export function useBoardGestures(
     if (event.detail > 1) {
       return
     }
+    if (item.locked) {
+      if (event.shiftKey)
+        setSelection(
+          selectedSet.value.has(item.id)
+            ? selectedIds.value.filter((id) => id !== item.id)
+            : [...selectedIds.value, item.id],
+        )
+      else selectElement(item.id)
+      return
+    }
     const starts = new Map<string, Bounds>()
     const boxes: Bounds[] = []
     const targets: Bounds[] = []
@@ -188,7 +202,10 @@ export function useBoardGestures(
       const displayed = displayBounds(entry, bounds)
       if (
         entry.id === item.id ||
-        (mode === 'move' && selectedSet.value.has(item.id) && selectedSet.value.has(entry.id))
+        (!entry.locked &&
+          mode === 'move' &&
+          selectedSet.value.has(item.id) &&
+          selectedSet.value.has(entry.id))
       ) {
         starts.set(entry.id, {
           x: bounds.x,
@@ -201,6 +218,7 @@ export function useBoardGestures(
         targets.push(displayed)
       }
     }
+    ;(event.target as Element).setPointerCapture(event.pointerId)
     active.value = {
       kind: 'item',
       pointerId: event.pointerId,
@@ -211,6 +229,7 @@ export function useBoardGestures(
       starts,
       boxes,
       targets,
+      assetId: mode === 'move' ? outputAsset(item) : undefined,
       moved: false,
       extend: event.shiftKey,
       activate: mode === 'move' && !!(event.target as Element).closest('.board-artwork'),
@@ -267,6 +286,7 @@ export function useBoardGestures(
     if (!pointer) {
       return
     }
+    if (overTree(pointer)) return
     const rect = stage.value?.getBoundingClientRect()
     const view = visibleSize()
     if (rect && view) {
@@ -281,6 +301,15 @@ export function useBoardGestures(
       }
     }
     updatePointerBounds(pointer)
+  }
+
+  function overTree(pointer: PointerPosition) {
+    const id = drag.value?.assetId
+    if (!id || !actions.tree.hover(pointer.clientX, pointer.clientY, id)) return false
+    preview.clear()
+    guides.value = []
+    actions.hoverImage()
+    return true
   }
 
   function updatePointerBounds(pointer: PointerPosition): void {
@@ -312,7 +341,7 @@ export function useBoardGestures(
         zoom.value,
         mediaRatio(gesture.item),
       )
-      preview.set(gesture.item.id, { ...start, width, height })
+      preview.set(gesture.item.id, { x: start.x, y: start.y, width, height })
       guides.value = aligned
       return
     }
@@ -332,6 +361,7 @@ export function useBoardGestures(
     dragPointer = undefined
     guides.value = []
     actions.hoverImage()
+    actions.tree.clear()
     if (edgePanned) {
       edgePanned = false
       persistCamera()
@@ -366,6 +396,20 @@ export function useBoardGestures(
       return
     }
     if (gesture.moved) {
+      if (overTree(event)) {
+        const inserted = actions.tree.drop(gesture.item)
+        active.value = undefined
+        finishEdgePan()
+        await inserted
+        return
+      }
+      if (
+        gesture.assetId &&
+        !stage.value?.contains(document.elementFromPoint(event.clientX, event.clientY))
+      ) {
+        cancelStageInteraction(event.pointerId)
+        return
+      }
       updatePointerBounds(event)
       finishEdgePan()
       active.value = undefined
@@ -390,7 +434,10 @@ export function useBoardGestures(
           : [...selectedIds.value, id],
       )
     } else if (gesture.mode === 'move') {
-      if (gesture.activate && gesture.item.kind === 'text' && selectedIds.value.length < 2) {
+      if (
+        gesture.item.kind === 'page' ||
+        (gesture.activate && gesture.item.kind === 'text' && selectedIds.value.length < 2)
+      ) {
         await openItem(gesture.item, false)
       } else {
         selectElement(gesture.item.id)

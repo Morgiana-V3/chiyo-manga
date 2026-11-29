@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import type { Asset, Page } from '../../../shared/model'
 import { resolvedArtwork } from '../../../shared/layers'
-import LayerArtwork from './LayerArtwork.vue'
-import PanelClips from './PanelClips.vue'
+import ArtworkSurface from './ArtworkSurface.vue'
 
 defineProps<{ page: Page; assets: Asset[]; align?: string }>()
 </script>
@@ -18,13 +17,6 @@ defineProps<{ page: Page; assets: Asset[]; align?: string }>()
       :height="page.height"
       fill="white"
     />
-    <PanelClips
-      :panels="page.layers.filter((l) => l.kind === 'panel')"
-      :prefix="'book-' + page.id + '-'"
-    />
-    <LayerArtwork
-      :layers="resolvedArtwork(page, assets, 'final')"
-      :clip-prefix="'book-' + page.id + '-'"
-    />
+    <ArtworkSurface :layers="resolvedArtwork(page, assets, 'final')" />
   </svg>
 </template>

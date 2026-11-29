@@ -18,6 +18,8 @@ import {
   PenLine,
   ScanLine,
 } from 'lucide-vue-next'
+import { treeHover } from '../board/card-tree-drop'
+import { composition } from '../board/composition-context'
 import { useLayerDrag } from '../layer-drag'
 import { openMenu, layerMenu, folderMenu, renameRequest } from '../context-menu'
 import type { Layer } from '../../../shared/model'
@@ -29,9 +31,23 @@ const tree = ref<HTMLElement>()
 const collapsed = ref(new Set<string>())
 const drag = useLayerDrag((id) => collapsed.value.delete(id))
 const dragging = drag.dragging
-const dropTarget = drag.target
+const dropTarget = computed(() => {
+  const hover = treeHover.value
+  return hover && !hover.blocked && hover.pageId === page.value?.id ? hover : drag.target.value
+})
 const renaming = ref<string>()
 const renameValue = ref('')
+function revealLayer(layer?: Layer) {
+  let folder = layer?.folderId
+  while (folder) {
+    collapsed.value.delete(folder)
+    folder = page.value?.layers.find((entry) => entry.id === folder)?.folderId
+  }
+}
+watch(
+  () => selected.value?.id,
+  () => revealLayer(selected.value),
+)
 watch(
   renameRequest,
   async (id) => {
@@ -41,11 +57,7 @@ watch(
       renameRequest.value = undefined
       return
     }
-    let folder = layer.folderId
-    while (folder) {
-      collapsed.value.delete(folder)
-      folder = page.value?.layers.find((entry) => entry.id === folder)?.folderId
-    }
+    revealLayer(layer)
     renaming.value = id
     renameValue.value = layer.name
     window.chiyo.setEditing(true)
@@ -122,6 +134,12 @@ const icons = {
   effect: ScanLine,
   group: Folder,
 }
+function inspectLayer(id: string) {
+  composition.settingsPage = undefined
+  composition.inspectPage = page.value?.id
+  composition.inspectorHidden = false
+  if (selected.value?.id !== id) void execute({ type: 'selection.set', id })
+}
 function toggle(id: string): void {
   const next = new Set(collapsed.value)
   if (next.has(id)) {
@@ -161,7 +179,7 @@ function toggle(id: string): void {
     </div>
     <div
       class="layer-root-drop"
-      :class="{ 'drop-inside': dragging && dropTarget?.id === null }"
+      :class="{ 'drop-inside': dropTarget?.id === null }"
     >
       页面根目录
     </div>
@@ -225,9 +243,7 @@ function toggle(id: string): void {
         v-else
         class="layer-select"
         :title="row.layer.name"
-        @click="
-          selected?.id !== row.layer.id && execute({ type: 'selection.set', id: row.layer.id })
-        "
+        @click="inspectLayer(row.layer.id)"
         @dblclick="renameRequest = row.layer.id"
       >
         <component

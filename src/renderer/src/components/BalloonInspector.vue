@@ -11,9 +11,38 @@ import {
 } from '../../../shared/balloon-geometry'
 import AppSelect from './AppSelect.vue'
 import { isLayerLocked } from '../../../shared/layers'
-import { execute, page, patchSelected } from '../editor'
+import { execute, page, patchSelected, state, error, notice } from '../editor'
+import { balloonOverflows } from '../../../shared/text-layout'
+import { speakerBalloons } from '../../../shared/manga-fonts'
+import { ensureFont } from '../font-loader'
 import { layoutBalloonText } from '../balloon-text'
 const props = defineProps<{ layer: Layer; itemId: string }>()
+const speakers = computed(() => [
+  ...new Set(
+    state.value?.project.pages.flatMap((p) =>
+      p.layers.flatMap((l) => (l.kind === 'balloon' && l.speaker ? [l.speaker] : [])),
+    ),
+  ),
+])
+async function sync() {
+  if (!page.value || !state.value) return
+  const source = props.layer
+  const font = state.value.project.fonts?.find((f) => f.id === source.fontFamily)
+  const pageId = page.value.id
+  const revision = state.value.project.revision
+  try {
+    if (font) await ensureFont(font)
+  } catch {
+    error.value = '字体加载失败，请重新导入'
+    return
+  }
+  await execute({ type: 'dialogue.sync-speaker-style', pageId, id: source.id }, revision)
+  if (error.value) return
+  const overflow = speakerBalloons(state.value.project, source)
+    .filter(({ layer }) => balloonOverflows(layer, layoutBalloonText))
+    .map(({ page, layer }) => page.name + ' · ' + (layer.text.slice(0, 14) || layer.name))
+  notice.value = `已更新 ${state.value.updatedBalloons ?? 0} 个气泡。 ${overflow.length ? '仍溢出：' + overflow.join('、') : '对白均可容纳。'}`
+}
 const partners = computed(() =>
   (page.value?.layers ?? [])
     .filter(
@@ -25,19 +54,7 @@ const partners = computed(() =>
     )
     .map((l) => ({ value: l.id, label: l.text.slice(0, 16) || l.name })),
 )
-const overflow = computed(
-  () =>
-    layoutBalloonText(props.layer).overflow ||
-    (props.layer.lobes ?? []).some(
-      (lobe) =>
-        layoutBalloonText(
-          props.layer,
-          lobe.width * props.layer.width,
-          lobe.height * props.layer.height,
-          lobe.text,
-        ).overflow,
-    ),
-)
+const overflow = computed(() => balloonOverflows(props.layer, layoutBalloonText))
 const openEditor = inject(openCompositionEditor)
 async function editNodes() {
   await openEditor?.(props.itemId)
@@ -65,6 +82,25 @@ function tailWidth(index: number, event: Event): void {
 </script>
 <template>
   <div class="balloon-settings">
+    <label
+      >说话人<input
+        :value="layer.speaker"
+        maxlength="100"
+        @change="patchSelected({ speaker: ($event.target as HTMLInputElement).value.trim() })"
+    /></label>
+    <AppSelect
+      v-if="speakers.length"
+      aria-label="已有说话人"
+      :model-value="layer.speaker ?? ''"
+      :options="speakers.map((s) => ({ value: s, label: s }))"
+      @update:model-value="patchSelected({ speaker: $event })"
+    />
+    <button
+      v-if="layer.speaker"
+      @click="sync"
+    >
+      同步角色样式到整话
+    </button>
     <label v-if="partners.length && !layer.lobes?.length"
       >组成连体泡<AppSelect
         model-value=""

@@ -56,6 +56,8 @@ function copyVariant(project: Project, source: Page, newPageId: string, name?: s
     if (layer.folderId) layer.folderId = layerId(layer.folderId)
     if (layer.parentId) layer.parentId = layerId(layer.parentId)
     if (layer.draftFrame) layer.draftFrame.imageId = layerId(layer.draftFrame.imageId)
+    if (layer.breakoutMask?.abovePanelIds)
+      layer.breakoutMask.abovePanelIds = layer.breakoutMask.abovePanelIds.map(layerId)
     remapTailAnchors(layer, layerId)
     for (const region of layer.regions ?? []) region.id = allocateId()
     const review = layer.continuityReview

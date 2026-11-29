@@ -40,11 +40,5 @@ const view = computed(() =>
           :height="asset.height"
         /></svg
     ></g>
-    <polygon
-      :points="panelPoints(panel)"
-      fill="none"
-      :stroke="panel.stroke"
-      :stroke-width="panel.strokeWidth"
-    />
   </g>
 </template>

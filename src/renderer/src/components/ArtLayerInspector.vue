@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { toggleBreakoutTarget } from '../../../shared/breakout'
+import { inject } from 'vue'
+import { composition, openCompositionEditor } from '../board/composition-context'
 import { defaultSoundCurve, type SoundCurve, validSoundText } from '../../../shared/sound-lettering'
 import { defaultMotion } from '../../../shared/motion-lines'
 import { makeLayer, type Layer, type Page } from '../../../shared/model'
@@ -6,7 +9,7 @@ import { panelVertices, layerPaperPoint } from '../../../shared/panel-geometry'
 import { annotationHitPanel } from '../../../shared/annotations'
 import { execute, notice, state, run } from '../editor'
 import AppSelect from './AppSelect.vue'
-const props = defineProps<{ layer: Layer; page: Page }>()
+const props = defineProps<{ layer: Layer; page: Page; itemId?: string }>()
 function patch(patch: Partial<Layer>) {
   void execute({ type: 'layer.update', id: props.layer.id, pageId: props.page.id, patch })
 }
@@ -103,7 +106,41 @@ function breakout() {
     ...(l.kind === 'balloon' && !l.breakout ? { fill: '#ffffff' } : {}),
   })
 }
-async function foreground() {
+const openEditor = inject(openCompositionEditor)
+async function editMask(pickTargets = false) {
+  if (composition.tool === 'breakout' && composition.pickingBreakoutTargets === pickTargets) {
+    composition.tool = 'select'
+    return
+  }
+  if (props.itemId) await openEditor?.(props.itemId)
+  composition.pickingBreakoutTargets = pickTargets
+  composition.tool = 'breakout'
+}
+function removePolygon(all = false) {
+  const mask = props.layer.breakoutMask
+  if (!mask) return
+  patch({
+    breakoutMask:
+      all || mask.polygons.length === 1 ? null : { ...mask, polygons: mask.polygons.slice(0, -1) },
+  })
+}
+function toggleTarget(id: string) {
+  const mask = props.layer.breakoutMask
+  if (!mask) return
+  patch({ breakoutMask: toggleBreakoutTarget(props.layer, id) })
+}
+function toggleEdge(i: number, panel: Layer) {
+  const mask = props.layer.breakoutMask
+  if (!mask) return
+  const edges = mask.edges ?? panelVertices(panel).map((_, j) => j)
+  patch({
+    breakoutMask: {
+      ...mask,
+      edges: edges.includes(i) ? edges.filter((v) => v !== i) : [...edges, i],
+    },
+  })
+}
+async function foreground(partial = false) {
   const source = state.value?.project.assets.find((a) => a.id === props.layer.assetId)
   if (!source || !state.value) return
   const revision = state.value.project.revision
@@ -115,6 +152,7 @@ async function foreground() {
       revision,
       pageId,
       id,
+      partial,
     )
   })
 }
@@ -129,6 +167,20 @@ const soundFields = [
     v-if="layer.kind === 'panel'"
     class="art-options"
   >
+    <div
+      class="panel-status"
+      role="group"
+      aria-label="按格定稿"
+    >
+      <button
+        v-for="(name, k) in { layout: '分镜', art: '画稿', lettering: '嵌字' }"
+        :key="k"
+        :aria-pressed="!!layer.panelStatus?.[k]"
+        @click="patch({ panelStatus: { ...layer.panelStatus, [k]: !layer.panelStatus?.[k] } })"
+      >
+        {{ name }}{{ layer.panelStatus?.[k] ? '✓' : '' }}
+      </button>
+    </div>
     <button
       v-for="(label, side) in { top: '上', bottom: '下', left: '左', right: '右' }"
       :key="side"
@@ -147,15 +199,82 @@ const soundFields = [
     v-if="(layer.kind === 'image' && layer.parentId) || layer.kind === 'balloon'"
     class="art-options"
   >
-    <button @click="breakout">
+    <button
+      v-if="!layer.breakoutMask"
+      @click="breakout"
+    >
       {{ layer.breakout ? '裁切回格' : layer.kind === 'balloon' ? '允许跨格' : '允许出格' }}</button
     ><button
-      v-if="layer.kind === 'image'"
-      @click="foreground"
+      v-if="layer.kind === 'image' && !layer.breakoutMask"
+      @click="foreground()"
     >
       一键前景破框
     </button>
   </div>
+  <template v-if="layer.kind === 'image' && layer.parentId">
+    <button
+      :aria-pressed="composition.tool === 'breakout'"
+      @click="editMask()"
+    >
+      {{
+        composition.tool === 'breakout' && !composition.pickingBreakoutTargets
+          ? '完成圈选'
+          : '局部出格'
+      }}
+    </button>
+    <small v-if="composition.tool === 'breakout' && !composition.pickingBreakoutTargets"
+      >逐点圈选，点击起点或双击闭合。可继续圈选下一块。</small
+    >
+    <template v-if="layer.breakoutMask">
+      <div class="art-options">
+        <button @click="removePolygon()">撤销上一块</button
+        ><button @click="removePolygon(true)">清空</button
+        ><button @click="foreground(true)">
+          {{ layer.breakoutMask.matteAssetId ? '重新提取透明前景' : '提取透明前景' }}
+        </button>
+      </div>
+      <details>
+        <summary>压在相邻格框之上</summary>
+        <button @click="editMask(true)">
+          {{
+            composition.tool === 'breakout' && composition.pickingBreakoutTargets
+              ? '完成点选'
+              : '在画布点选格框'
+          }}
+        </button>
+        <label
+          v-for="p in page.layers.filter((p) => p.kind === 'panel' && p.id !== layer.parentId)"
+          :key="p.id"
+          ><input
+            type="checkbox"
+            :disabled="
+              (layer.breakoutMask.abovePanelIds?.length ?? 0) >= 16 &&
+              !layer.breakoutMask.abovePanelIds?.includes(p.id)
+            "
+            :checked="layer.breakoutMask.abovePanelIds?.includes(p.id)"
+            @change="toggleTarget(p.id)"
+          />{{ p.name }}</label
+        >
+      </details>
+      <details>
+        <summary>放行边</summary>
+        <div
+          v-for="p in page.layers.filter((p) => p.id === layer.parentId)"
+          :key="p.id"
+          class="art-options"
+        >
+          <button
+            v-for="(_, i) in panelVertices(p)"
+            :key="i"
+            :aria-pressed="!layer.breakoutMask.edges || layer.breakoutMask.edges.includes(i)"
+            @click="toggleEdge(i, p)"
+          >
+            边 {{ i + 1 }}
+          </button>
+        </div>
+      </details>
+    </template>
+  </template>
   <template v-if="layer.kind === 'text'"
     ><button @click="toggleSound">
       {{ layer.soundCurve ? '转为普通文字' : '转为弧线拟声字' }}
@@ -296,6 +415,17 @@ const soundFields = [
   flex-wrap: wrap;
   gap: 4px;
   margin: 5px 0;
+}
+
+.panel-status {
+  display: flex;
+  flex-basis: 100%;
+  gap: 4px;
+}
+
+.panel-status button {
+  border-radius: 12px;
+  padding: 2px 9px;
 }
 
 button[aria-pressed='true'] {

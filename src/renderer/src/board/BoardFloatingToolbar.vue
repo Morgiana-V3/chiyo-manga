@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FolderOpen, ImageUp } from 'lucide-vue-next'
+import { FolderOpen, ImageUp, LockKeyhole, UnlockKeyhole } from 'lucide-vue-next'
 import { cardImageId, generatedCardHeight } from '../../../shared/board'
 import BoardPopover from './BoardPopover.vue'
 import { annotatingCardId, assetUrl, execute, state } from '../editor'
@@ -31,7 +31,7 @@ const emit = defineEmits<{
   rename: []
   duplicate: []
   export: []
-  quote: []
+  toggleLock: []
   remove: []
 }>()
 const emptyImage = computed(() => props.item.kind === 'image' && !props.item.assetId)
@@ -213,14 +213,12 @@ const toolStyle = computed(() =>
       <BoardToolIcons name="composition" />用图片构图
     </button>
     <button
-      v-else
+      v-else-if="item.kind === 'text'"
       type="button"
       :disabled="busy"
       @click="emit('primary')"
     >
-      <BoardToolIcons :name="item.kind === 'text' ? 'text' : 'composition'" />{{
-        item.kind === 'text' ? '编辑文字' : '编辑构图'
-      }}
+      <BoardToolIcons name="text" />编辑文字
     </button>
     <button
       v-if="item.kind === 'image' && item.assetId"
@@ -268,14 +266,16 @@ const toolStyle = computed(() =>
       <BoardToolIcons name="export" />
     </button>
     <button
-      v-if="!emptyImage && !('recipe' in item)"
-      type="button"
       class="icon-button"
-      aria-label="引用到 AI"
-      title="引用到 AI"
-      @click="emit('quote')"
+      :aria-label="item.locked ? '解锁' : '锁定'"
+      :title="item.locked ? '解锁' : '锁定'"
+      :disabled="busy"
+      @click="emit('toggleLock')"
     >
-      <BoardToolIcons name="quote" />
+      <component
+        :is="item.locked ? LockKeyhole : UnlockKeyhole"
+        :size="15"
+      />
     </button>
     <span
       class="board-bar-divider"

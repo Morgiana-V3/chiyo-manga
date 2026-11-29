@@ -15,7 +15,7 @@ import { isReference } from '../shared/draft-studio'
 import { registerPressDialog } from './press-dialog'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { z } from 'zod'
 import sharp from 'sharp'
@@ -304,9 +304,31 @@ async function boot(): Promise<void> {
   })
   registerPressDialog(() => window, store)
   registerReprint(() => window, store)
+  ipcMain.handle('fonts:import', async (_event, pageId, layerId, revision) => {
+    const session = store.projectSession
+    const choice = await dialog.showOpenDialog(window, {
+      properties: ['openFile'],
+      filters: [{ name: '漫画字体', extensions: ['ttf', 'otf', 'woff2'] }],
+    })
+    if (choice.canceled) return store.state()
+    if (store.projectSession !== session) throw new Error('工程已切换')
+    return store.importFont(
+      choice.filePaths[0],
+      uuid.parse(pageId),
+      uuid.parse(layerId),
+      z.number().int().parse(revision),
+    )
+  })
   protocol.handle('chiyo', (request) => {
     try {
       const url = new URL(request.url)
+      if (url.host === 'font') {
+        const font = store.project.fonts?.find((f) => f.id === url.pathname.slice(1))
+        if (font)
+          return new Response(readFileSync(join(store.directory, font.path)), {
+            headers: { 'Content-Type': 'font/' + font.format, 'Access-Control-Allow-Origin': '*' },
+          })
+      }
       if (url.host !== 'asset') {
         return new Response('Not found', { status: 404 })
       }
@@ -390,7 +412,10 @@ async function boot(): Promise<void> {
       recipe,
       z.number().int().parse(revision),
       z.boolean().parse(save),
-      z.object({ pageId: uuid, layerId: uuid }).optional().parse(target),
+      z
+        .object({ pageId: uuid, layerId: uuid, partial: z.boolean().optional() })
+        .optional()
+        .parse(target),
     ),
   )
   ipcMain.handle('assets:import', async (_event, kind, familyId, role, rawOrigin) => {

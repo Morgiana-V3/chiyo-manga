@@ -1,12 +1,23 @@
 <script setup lang="ts">
+import { groupBoardElements } from '../../../shared/board'
 import GptBlossom from './GptBlossom.vue'
 import NovelAiQuill from './NovelAiQuill.vue'
 import { computed, ref, watch, nextTick } from 'vue'
-import { Frame, Type, Image, Search, ChevronRight } from 'lucide-vue-next'
+import {
+  Frame,
+  Type,
+  Image,
+  Search,
+  ChevronRight,
+  ChevronDown,
+  LockKeyhole,
+  UnlockKeyhole,
+} from 'lucide-vue-next'
 import type { OutlineEntry } from './board-items'
 const props = defineProps<{ outline: OutlineEntry[]; selectedIds: string[] }>()
 const emit = defineEmits<{
   focus: [id: string]
+  toggleLock: [id: string]
   edit: [id: string]
   rowMenu: [event: MouseEvent, id: string]
 }>()
@@ -24,6 +35,8 @@ const filtered = computed(() =>
     (item.title + ' ' + item.meta).toLowerCase().includes(query.value.trim().toLowerCase()),
   ),
 )
+const groups = computed(() => groupBoardElements(filtered.value))
+const collapsed = ref(new Set<string>())
 watch(
   () => props.selectedIds,
   async (ids, previous) => {
@@ -31,6 +44,8 @@ watch(
     if (id && !filtered.value.some((item) => item.id === id)) {
       query.value = ''
     }
+    const kind = props.outline.find((item) => item.id === id)?.kind
+    if (kind) collapsed.value.delete(kind)
     await nextTick()
     if (id) {
       rows.value
@@ -59,40 +74,63 @@ watch(
       class="composition-empty"
     >
       <p v-if="!filtered.length">{{ query ? '没有匹配的元素' : '画布暂无元素' }}</p>
-      <div
-        v-for="item in filtered"
-        :key="item.id"
-        class="composition-row"
-        :class="{ 'is-selected': selectedIds.includes(item.id) }"
-        :data-outline-id="item.id"
-        @contextmenu.stop="emit('rowMenu', $event, item.id)"
+      <section
+        v-for="group in groups"
+        :key="group.kind"
       >
         <button
-          :aria-pressed="selectedIds.includes(item.id)"
-          :title="item.title"
-          @click="emit('focus', item.id)"
-          @dblclick="item.kind === 'page' && emit('edit', item.id)"
+          class="group-heading"
+          :aria-expanded="!collapsed.has(group.kind)"
+          @click="
+            collapsed.has(group.kind) ? collapsed.delete(group.kind) : collapsed.add(group.kind)
+          "
         >
-          <span class="element-slot"
-            ><img
-              v-if="item.thumbnail"
-              :src="item.thumbnail"
-              alt="" /><component
-              :is="icons[item.kind]"
-              v-else
-              :size="15"
-          /></span>
-          <span class="element-title">{{ item.title }}</span
-          ><small>{{ item.meta }}</small>
+          <component
+            :is="collapsed.has(group.kind) ? ChevronRight : ChevronDown"
+            :size="13"
+          />{{ group.label }} <small>{{ group.rows.length }}</small>
         </button>
-        <button
-          v-if="item.kind === 'page'"
-          aria-label="进入构图"
-          @click="emit('edit', item.id)"
-        >
-          <ChevronRight :size="14" />
-        </button>
-      </div>
+        <template v-if="!collapsed.has(group.kind)">
+          <div
+            v-for="item in group.rows"
+            :key="item.id"
+            class="composition-row"
+            :class="{ 'is-selected': selectedIds.includes(item.id) }"
+            :data-outline-id="item.id"
+            @contextmenu.stop="emit('rowMenu', $event, item.id)"
+          >
+            <button
+              :aria-pressed="selectedIds.includes(item.id)"
+              :title="item.title"
+              @click="emit('focus', item.id)"
+              @dblclick="item.kind === 'page' && emit('edit', item.id)"
+            >
+              <span class="element-slot"
+                ><img
+                  v-if="item.thumbnail"
+                  :src="item.thumbnail"
+                  alt="" /><component
+                  :is="icons[item.kind]"
+                  v-else
+                  :size="15"
+              /></span>
+              <span class="element-title">{{ item.title }}</span
+              ><small>{{ item.meta }}</small>
+            </button>
+            <button
+              class="row-lock"
+              :class="{ locked: item.locked }"
+              :aria-label="item.locked ? '解锁' : '锁定'"
+              :title="item.locked ? '解锁' : '锁定'"
+              @click="emit('toggleLock', item.id)"
+            >
+              <component
+                :is="item.locked ? LockKeyhole : UnlockKeyhole"
+                :size="14"
+              />
+            </button></div
+        ></template>
+      </section>
     </div>
   </section>
 </template>
@@ -190,5 +228,30 @@ watch(
   max-width: 35%;
   text-overflow: ellipsis;
   overflow: hidden;
+}
+
+.group-heading {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 6px 3px;
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+}
+
+.group-heading small {
+  margin-left: auto;
+}
+
+.row-lock {
+  opacity: 0;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.row-lock:focus-visible,
+.row-lock.locked,
+.composition-row:hover .row-lock {
+  opacity: 1;
 }
 </style>

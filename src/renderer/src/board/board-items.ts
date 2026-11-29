@@ -12,6 +12,8 @@ export interface OutlineEntry {
   title: string
   kind: BoardElement['kind']
   meta: string
+  pageIndex?: number
+  locked?: boolean
   thumbnail?: string
 }
 export type EditingComposition = { itemId: string; pageId: string; title: string }

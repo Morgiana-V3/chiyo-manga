@@ -128,6 +128,34 @@ export const layerSchema = z.object({
   autoFit: z.boolean().optional(),
   effect: z.enum(['tone', 'speed', 'focus', 'action']).default('tone'),
   breakout: z.boolean().optional(),
+  breakoutMask: z
+    .object({
+      polygons: z
+        .array(
+          z
+            .array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]))
+            .min(3)
+            .max(128),
+        )
+        .min(1)
+        .max(16),
+      abovePanelIds: z.array(identifier).max(16).optional(),
+      edges: z.array(z.number().int().min(0).max(31)).max(32).optional(),
+      matteAssetId: identifier.optional(),
+    })
+    .nullish(),
+  panelStatus: z
+    .object({
+      layout: z.boolean().optional(),
+      art: z.boolean().optional(),
+      lettering: z.boolean().optional(),
+    })
+    .optional(),
+  fontFamily: z.string().trim().min(1).max(200).optional(),
+  fontWeight: z.union([z.literal(400), z.literal(500), z.literal(700), z.literal(900)]).optional(),
+  letterSpacing: z.number().min(-4).max(40).optional(),
+  lineHeight: z.number().min(1).max(2.4).optional(),
+  tateChuYoko: z.boolean().optional(),
   toneSpacing: z.number().min(2).max(80).optional(),
   toneRadius: z.number().min(0.25).max(32).optional(),
   focusCenter: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional(),
@@ -313,6 +341,21 @@ export function pageVariants(project: Project, page: Page): Page[] {
     : [page]
 }
 
+export function manuscriptPageRows(project: Project) {
+  const groups = adoptedPages(project).flatMap((page, index) => [
+    { page, number: index + 1 },
+    ...pageVariants(project, page)
+      .filter((p) => p.id !== page.id)
+      .map((page) => ({ page, number: index + 1 })),
+  ])
+  return [
+    ...groups,
+    ...project.pages
+      .filter((p) => !p.variantGroupId && !isAdoptedPage(p))
+      .map((page) => ({ page, number: 0 })),
+  ]
+}
+
 export function isBlankPage(page: Page): boolean {
   return (
     !page.annotations?.length &&
@@ -413,6 +456,16 @@ const bindingSchema = z.object({ direction: z.enum(['rtl', 'ltr']), firstPageSin
 const legacyBindingSchema = z
   .object({ direction: bindingSchema.shape.direction, firstSingle: z.boolean() })
   .transform(({ direction, firstSingle }) => ({ direction, firstPageSingle: firstSingle }))
+export const projectFontSchema = z
+  .object({
+    id: identifier,
+    name: z.string().min(1).max(200),
+    format: z.enum(['ttf', 'otf', 'woff2']),
+    path: z.string(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .refine((f) => f.path === `fonts/${f.id}.${f.format}`, '字体归档路径无效')
+export type ProjectFont = z.infer<typeof projectFontSchema>
 export const projectSchema = z.object({
   board: boardSchema.optional(),
   boards: z.array(namedBoardSchema).max(99).optional(),
@@ -424,6 +477,7 @@ export const projectSchema = z.object({
   selectedId: identifier.nullable(),
   pages: z.array(pageSchema).min(1).max(100),
   binding: z.union([bindingSchema, legacyBindingSchema]).optional(),
+  fonts: z.array(projectFontSchema).max(64).optional(),
   assets: z.array(assetSchema).max(1000),
   generations: z.array(generationSchema).max(500).default([]),
   updatedAt: z.string(),
@@ -473,6 +527,7 @@ const compositionLayerActions = [
     type: z.literal('panel.apply-template'),
     pageId: identifier,
     templateId: z.enum(templateIds),
+    mode: z.enum(['overlay', 'remap']).optional(),
     gutterH: z.number().min(0).max(100).optional(),
     gutterV: z.number().min(0).max(100).optional(),
     newPanelIds: z.array(identifier).max(8).optional(),
@@ -500,6 +555,7 @@ const compositionLayerActions = [
   z.object({ type: z.literal('layer.remove'), pageId: identifier.optional(), id: identifier }),
 ] as const
 export const actionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('dialogue.sync-speaker-style'), pageId: identifier, id: identifier }),
   z.object({
     type: z.literal('board.place-spread'),
     boardId: identifier.optional(),
@@ -527,6 +583,23 @@ export const actionSchema = z.discriminatedUnion('type', [
     switchDisplay: z.boolean(),
   }),
   ...boardItemActions,
+  z.object({
+    type: z.literal('layer.insert-card'),
+    boardId: identifier.optional(),
+    pageId: identifier,
+    pageItemId: identifier,
+    sourceId: identifier,
+    assetId: identifier,
+    viewId: identifier.optional(),
+    targetId: identifier.nullable(),
+    placement: z.enum(['above', 'below', 'inside']),
+  }),
+  z.object({
+    type: z.literal('layer.transform'),
+    pageId: identifier,
+    id: identifier,
+    box: layerSchema.pick({ x: true, y: true, width: true, height: true, rotation: true }),
+  }),
   z.object({
     type: z.literal('board.edit'),
     boardId: identifier.optional(),
@@ -648,6 +721,7 @@ export const actionSchema = z.discriminatedUnion('type', [
     page: pageSchema,
     anchor: pageAnchor.optional(),
     boardPlacement: boardPlacementSchema.optional(),
+    activate: z.boolean().optional(),
   }),
   z.object({ type: z.literal('page.move'), id: identifier, anchor: pageAnchor }),
   z.object({
@@ -778,6 +852,7 @@ export interface Proposal {
   status: 'pending' | 'adopted' | 'rejected'
 }
 export interface HostState {
+  updatedBalloons?: number
   project: Project
   activities: Activity[]
   proposals: Proposal[]
@@ -821,6 +896,7 @@ export interface ChiyoApi {
     skills: import('./workspace-skills').WorkspaceSkill[]
     importedId?: string
   }>
+  importFont(pageId: string, layerId: string, revision: number): Promise<HostState>
   importDraftPage(): Promise<HostState>
   annotationEnqueue(pageId: string, annotationIds: string[]): Promise<HostState>
   annotationCancel(annotationId?: string, pageId?: string): Promise<HostState>
@@ -836,6 +912,7 @@ export interface ChiyoApi {
     revision: number,
     pageId: string,
     layerId: string,
+    partial?: boolean,
   ): Promise<{ assetId?: string }>
   foreground(
     recipe: Matte,
@@ -982,6 +1059,7 @@ export function validateProject(project: Project): void {
   const ids = [
     ...project.pages,
     ...project.assets,
+    ...(project.fonts ?? []),
     ...project.pages.flatMap((page) => page.layers),
   ].map((entry) => entry.id)
   if (new Set(ids).size !== ids.length) {
@@ -1140,6 +1218,7 @@ export function validateProject(project: Project): void {
         folderId = folder.folderId
       }
       for (const id of [
+        ...(layer.breakoutMask?.matteAssetId ? [layer.breakoutMask.matteAssetId] : []),
         ...layer.referenceIds,
         ...(layer.speakerDesignId ? [layer.speakerDesignId] : []),
         ...(layer.assetId ? [layer.assetId] : []),

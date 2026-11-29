@@ -10,6 +10,9 @@ import sharp from 'sharp'
 import { createProject, makeLayer, validateProject, projectSchema } from '../src/shared/model'
 import {
   boardAssetIds,
+  boardRemovalPlan,
+  groupBoardElements,
+  outputAsset,
   boardImageFillPatch,
   boardItemSchema,
   boardSchema,
@@ -766,4 +769,137 @@ test('图生图及历史底图均保留，工作区清理可撤销', async (t) =
   assert.ok(store.project.assets.some((asset) => asset.id === base.id))
   command(store, { type: 'history.undo' })
   assert.equal(card(store, id).recipe.img2img?.assetId, base.id)
+})
+
+test('schema:1 旧卡可移动，锁定仅允许单独解锁，混选删除单步撤销', async (t) => {
+  const store = await workspace(t)
+  const locked = add(store, { kind: 'text', text: '保留' })
+  const free = add(store, { kind: 'image' })
+  const other = add(store, { kind: 'text', text: '删除' })
+  const items = () => store.project.board!.items
+  assert.equal(store.project.schema, 1)
+  assert.equal(items()[0].locked ?? false, false)
+  const update = (patch: Record<string, unknown>) =>
+    command(store, { type: 'board.item.update', id: locked, patch })
+  update({ x: 23 })
+  update({ locked: true })
+  const before = structuredClone(items())
+  for (const patch of [
+    { x: 5 },
+    { height: 100 },
+    { width: 100 },
+    { locked: false, y: 8 },
+    { title: '改名' },
+  ])
+    assert.throws(() => update(patch), /解锁/)
+  assert.throws(() => command(store, { type: 'board.item.remove', id: locked }), /解锁/)
+  assert.deepEqual(items(), before)
+  const plan = boardRemovalPlan(items(), [free, locked, other])
+  assert.equal(plan.skipped, 1)
+  command(store, {
+    type: 'board.edit',
+    actions: plan.removable.map(({ id }) => ({ type: 'board.item.remove', id })),
+  })
+  assert.deepEqual(items(), [before[0]])
+  command(store, { type: 'history.undo' })
+  assert.deepEqual(items(), before)
+  update({ locked: false })
+  command(store, { type: 'board.item.remove', id: locked })
+  assert.ok(!items().some((i) => i.id === locked))
+  command(store, { type: 'history.undo' })
+  assert.equal(items()[0].locked, false)
+})
+
+test('元素分组使用书稿页序并保留各卡片的画布层级', () => {
+  const cards = [
+    { kind: 'text', z: 7 },
+    { kind: 'page', z: 8, pageIndex: 2 },
+    { kind: 'gpt-image', z: 5 },
+    { kind: 'image', z: 4 },
+    { kind: 'nai-v5', z: 3 },
+    { kind: 'page', z: 1, pageIndex: 0 },
+  ] as const
+  const items = [...cards]
+  const before = structuredClone(items)
+  const groups = groupBoardElements(items)
+  assert.deepEqual(
+    groups.map((g) => g.kind),
+    ['page', 'image', 'nai-v5', 'gpt-image', 'text'],
+  )
+  assert.deepEqual(
+    groups[0].rows.map((r) => r.z),
+    [1, 8],
+  )
+  assert.deepEqual(items, before)
+})
+
+test('卡片入层精确裁切、插入层序与文件夹，保留来源版本且可单步撤销', async (t) => {
+  const store = await workspace(t)
+  const asset = await store.importImage(await png(), 'artwork')
+  const pageId = store.project.activePageId
+  const pageItemId = add(store, { kind: 'page', pageId })
+  const sourceId = add(store, { kind: 'image', assetId: asset.id })
+  const panel = makeLayer('panel', { rotation: 15 })
+  const folder = makeLayer('group')
+  const text = makeLayer('text', { folderId: folder.id })
+  for (const layer of [panel, folder, text]) command(store, { type: 'layer.add', pageId, layer })
+  const page = () => store.project.pages[0]
+  const before = structuredClone(page())
+  const insert = (targetId: string, placement: string, source = sourceId) =>
+    command(store, {
+      type: 'layer.insert-card',
+      pageId,
+      pageItemId,
+      sourceId: source,
+      assetId: asset.id,
+      targetId,
+      placement,
+    })
+  for (const [target, placement] of [
+    [panel, 'inside'],
+    [folder, 'inside'],
+    [text, 'above'],
+    [text, 'below'],
+  ] as const) {
+    const cards = structuredClone(store.project.board!.items)
+    insert(target.id, placement)
+    const layer = page().layers.find((l) => l.id === store.project.selectedId)!
+    assert.equal(layer.assetId, asset.id)
+    assert.equal(layer.parentId, target === panel ? panel.id : null)
+    if (target === panel) {
+      for (const key of ['x', 'y', 'width', 'height', 'rotation'] as const)
+        assert.equal(layer[key], panel[key])
+    } else assert.equal(layer.folderId, folder.id)
+    if (target === text)
+      assert.equal(
+        page().layers.indexOf(layer) - page().layers.findIndex((l) => l.id === text.id),
+        placement === 'above' ? 1 : -1,
+      )
+    assert.deepEqual(store.project.board!.items, cards)
+    command(store, { type: 'history.undo' })
+    assert.deepEqual(page(), before)
+    assert.equal(store.project.selectedId, text.id)
+  }
+  const next = await store.importImage(await png(), 'artwork')
+  for (const kind of ['nai-v5', 'gpt-image']) {
+    const id = add(store, {
+      kind,
+      recipe: {},
+      runAssetIds: [asset.id, next.id],
+      displayedAssetId: asset.id,
+    })
+    assert.equal(outputAsset(store.project.board!.items.find((i) => i.id === id)!), asset.id)
+    command(store, { type: 'board.item.update', id, patch: { displayedAssetId: next.id } })
+    insert(panel.id, 'inside', id)
+    assert.equal(page().layers.find((l) => l.id === store.project.selectedId)?.assetId, asset.id)
+    command(store, { type: 'history.undo' })
+    assert.deepEqual(page(), before)
+  }
+  for (const layer of [panel, folder]) {
+    command(store, { type: 'layer.update', id: layer.id, patch: { locked: true } })
+    assert.throws(() => insert(layer.id, 'inside'), /锁定/)
+    if (layer === folder) assert.throws(() => insert(text.id, 'above'), /锁定/)
+  }
+  command(store, { type: 'board.item.update', id: pageItemId, patch: { locked: true } })
+  assert.throws(() => insert(panel.id, 'inside'), /漫画页/)
 })

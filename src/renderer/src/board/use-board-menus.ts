@@ -1,5 +1,7 @@
 import {
   AtSign,
+  LockKeyhole,
+  UnlockKeyhole,
   ClipboardPaste,
   Copy,
   Crop,
@@ -146,6 +148,12 @@ export function useBoardMenus(
     const multi = selectedIds.value.length > 1
     const entries: MenuItem[] = []
     if (!multi) {
+      entries.push({
+        label: item.locked ? '解锁' : '锁定',
+        icon: item.locked ? LockKeyhole : UnlockKeyhole,
+        disabled,
+        run: () => commands.toggleLock(item),
+      })
       if (cardImageId(item))
         entries.push({
           label: '批注修图',

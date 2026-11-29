@@ -14,7 +14,6 @@ defineProps<{
   editing?: EditingComposition
   boardId?: string
   outline: OutlineEntry[]
-  compositions: { value: string; label: string }[]
   selectedIds: string[]
   placementSelection: boolean
 }>()
@@ -22,7 +21,7 @@ const emit = defineEmits<{
   switch: [panel: WorkspacePanel]
   create: []
   generate: [id: string]
-  choose: [id: string]
+  toggleLock: [id: string]
   focus: [id: string]
   rowMenu: [event: MouseEvent, id: string]
   close: []
@@ -63,8 +62,6 @@ const tabs = { layers: '图层', elements: '元素', assets: '素材' } as const
     <CompositionSidebar
       v-if="panel === 'layers'"
       :editing="editing"
-      :compositions="compositions"
-      @choose="emit('choose', $event)"
       @focus="emit('focus', $event)"
       @close="emit('close')"
       @edit="emit('edit', $event)"
@@ -76,6 +73,7 @@ const tabs = { layers: '图层', elements: '元素', assets: '素材' } as const
       v-else-if="panel === 'elements'"
       :outline="outline"
       :selected-ids="selectedIds"
+      @toggle-lock="emit('toggleLock', $event)"
       @focus="emit('focus', $event)"
       @edit="emit('edit', $event)"
       @row-menu="(event, id) => emit('rowMenu', event, id)"

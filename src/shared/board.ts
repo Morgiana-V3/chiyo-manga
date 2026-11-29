@@ -71,6 +71,7 @@ export type GptImageReference = z.infer<typeof gptImageReferenceSchema>
 export const boardCoordinate = z.number().min(-50000).max(50000)
 const size = z.number().min(80).max(8000)
 const editable = {
+  locked: z.boolean().optional(),
   x: boardCoordinate,
   y: boardCoordinate,
   width: size,
@@ -130,6 +131,32 @@ export const boardSchema = z.object({
 export const namedBoardSchema = boardSchema.extend({ id, name: boardNameSchema })
 export type Board = z.infer<typeof boardSchema>
 export type BoardElement = z.infer<typeof boardItemSchema>
+export function boardRemovalPlan(items: BoardElement[], ids: string[]) {
+  const selected = new Set(ids)
+  const cards = items.filter((item) => selected.has(item.id))
+  return {
+    removable: cards.filter((item) => !item.locked),
+    skipped: cards.filter((item) => item.locked).length,
+  }
+}
+
+const groupNames = {
+  page: '漫画页',
+  image: '图片',
+  'nai-v5': 'V5 生图',
+  'gpt-image': 'GPT 生图',
+  text: '文字',
+} as const
+
+export function groupBoardElements<T extends { kind: BoardElement['kind']; pageIndex?: number }>(
+  items: T[],
+) {
+  return (Object.keys(groupNames) as (keyof typeof groupNames)[]).map((kind) => {
+    const rows = items.filter((item) => item.kind === kind)
+    if (kind === 'page') rows.sort((a, b) => (a.pageIndex ?? Infinity) - (b.pageIndex ?? Infinity))
+    return { kind, label: groupNames[kind], rows }
+  })
+}
 export type NaiV5Card = Extract<BoardElement, { kind: 'nai-v5' }>
 
 export type GptImageCard = Extract<BoardElement, { kind: 'gpt-image' }>

@@ -1,6 +1,15 @@
 <script setup lang="ts">
+import { preflight, panelProgress } from '../../../shared/preflight'
+import { layoutBalloonText } from '../balloon-text'
+import { ensureFont } from '../font-loader'
 import { computed, ref } from 'vue'
-import { adoptedPages, isAdoptedPage, pageVariants, type Page } from '../../../shared/model'
+import {
+  manuscriptPageRows,
+  adoptedPages,
+  isAdoptedPage,
+  pageVariants,
+  type Page,
+} from '../../../shared/model'
 import { bookSpreads, defaultBinding } from '../../../shared/book-spreads'
 import {
   adoptPageVariant,
@@ -21,6 +30,22 @@ import { isBlankPage } from '../../../shared/model'
 import { assetUrl, importAssets, page as activePage } from '../editor'
 
 const project = computed(() => state.value?.project)
+const checking = ref(false)
+const showIssues = ref(false)
+const results = computed(() =>
+  project.value && showIssues.value ? preflight(project.value, layoutBalloonText) : [],
+)
+async function checkBook() {
+  checking.value = true
+  try {
+    await Promise.all((project.value?.fonts ?? []).map(ensureFont))
+    showIssues.value = true
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    checking.value = false
+  }
+}
 const binding = computed(() => project.value?.binding ?? defaultBinding)
 const formalPages = computed(() => (project.value ? adoptedPages(project.value) : []))
 const view = ref<'single' | 'spread'>('single')
@@ -48,21 +73,7 @@ const spreads = computed(() => {
     return { slots, pageIds, label }
   })
 })
-const groupedPages = computed(() => {
-  if (!project.value) return []
-  const groups = formalPages.value.flatMap((page, index) => [
-    { page, number: index + 1 },
-    ...pageVariants(project.value!, page)
-      .filter((p) => p.id !== page.id)
-      .map((page) => ({ page, number: index + 1 })),
-  ])
-  return [
-    ...groups,
-    ...project.value.pages
-      .filter((p) => !p.variantGroupId && !isAdoptedPage(p))
-      .map((page) => ({ page, number: 0 })),
-  ]
-})
+const groupedPages = computed(() => (project.value ? manuscriptPageRows(project.value) : []))
 const draggedId = ref('')
 const dropTarget = ref<{ id: string; side: 'before' | 'after' }>()
 const inserting = ref(false)
@@ -217,7 +228,13 @@ function clearDrag(): void {
     aria-label="书稿"
   >
     <header class="book-tools">
-      <strong>{{ formalPages.length }} 页书稿</strong>
+      <strong>{{ formalPages.length }} 页书稿</strong
+      ><button
+        :disabled="checking"
+        @click="checkBook"
+      >
+        整话预检
+      </button>
       <div
         class="book-view"
         role="group"
@@ -285,6 +302,23 @@ function clearDrag(): void {
         印刷 PDF
       </button>
     </header>
+    <aside
+      v-if="showIssues"
+      class="preflight-results"
+      aria-label="整话预检结果"
+    >
+      <header>
+        <strong>预检完成 · {{ results.length }} 项问题</strong
+        ><button @click="showIssues = false">收起</button>
+      </header>
+      <button
+        v-for="issue in results"
+        :key="[issue.pageId, issue.kind, issue.layerId, issue.annotationId].join('/')"
+        @click="locateComposition(issue.pageId, issue.annotationId, issue.layerId)"
+      >
+        {{ issue.label }}
+      </button>
+    </aside>
     <fieldset
       v-if="inserting && anchor"
       class="batch-pages"
@@ -400,7 +434,9 @@ function clearDrag(): void {
                 :align="side === 0 ? 'xMaxYMid' : 'xMinYMid'"
               />
             </button>
-            <small v-if="slot">P{{ slot.number }} · {{ slot.page.name }}</small>
+            <small v-if="slot"
+              >P{{ slot.number }} · {{ slot.page.name }} · {{ panelProgress(slot.page) }}</small
+            >
           </div>
         </div>
         <button
@@ -442,7 +478,8 @@ function clearDrag(): void {
           />
         </button>
         <small
-          >{{ page.width }} × {{ page.height }} · {{ page.annotations?.length ?? 0 }} 条批注</small
+          >{{ panelProgress(page) }} · {{ page.width }} × {{ page.height }} ·
+          {{ page.annotations?.length ?? 0 }} 条批注</small
         >
         <span :class="{ unplaced: !pagePlacement(page.id) }">{{
           pagePlacement(page.id)?.name ?? '未放置在画布上'
@@ -486,6 +523,21 @@ function clearDrag(): void {
   </section>
 </template>
 <style scoped lang="less">
+.preflight-results {
+  display: grid;
+  gap: 5px;
+  padding: 10px;
+  margin-bottom: 10px;
+  max-height: 32vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.preflight-results button {
+  text-align: left;
+}
+
 .batch-pages {
   margin-bottom: 12px;
   padding: 12px;
@@ -618,5 +670,11 @@ article .unplaced {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.preflight-results header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
 }
 </style>

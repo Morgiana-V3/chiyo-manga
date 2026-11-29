@@ -91,8 +91,13 @@ function tailPolygon(tail: NonNullable<Layer['tails']>[number]): Point[] {
   }
   return points
 }
-export function balloonPath(layer: Layer, includeTails = true): string {
-  const body = balloonBody(layer)
+export function balloonPolygons(layer: Layer, includeTails = true) {
+  const body = layer.balloonStyle
+    ? balloonBody(layer)
+    : Array.from({ length: 128 }, (_, i): Point => {
+        const angle = (i * Math.PI) / 64
+        return [0.5 + Math.cos(angle) / 2, 0.5 + Math.sin(angle) / 2]
+      })
   const shapes: Polygon[] = [[body]]
   for (const lobe of layer.lobes ?? [])
     shapes.push([
@@ -102,6 +107,14 @@ export function balloonPath(layer: Layer, includeTails = true): string {
       ]),
     ])
   if (includeTails) {
+    if (!layer.balloonStyle)
+      shapes.push([
+        [
+          [0.5, 0.82],
+          [0.64 + layer.tail / layer.width, 1 + Math.abs(layer.tail) / layer.height],
+          [0.7, 0.8],
+        ],
+      ])
     for (const tail of layer.tails ?? []) {
       if (layer.balloonStyle === 'thought') {
         for (let i = 1; i <= 3; i++) {
@@ -121,7 +134,10 @@ export function balloonPath(layer: Layer, includeTails = true): string {
       } else shapes.push([tailPolygon(tail)])
     }
   }
-  const merged = polygonClipping.union(shapes[0], ...shapes.slice(1))
+  return polygonClipping.union(shapes[0], ...shapes.slice(1))
+}
+export function balloonPath(layer: Layer, includeTails = true): string {
+  const merged = balloonPolygons(layer, includeTails)
   return merged
     .flatMap((polygon) =>
       polygon.map(

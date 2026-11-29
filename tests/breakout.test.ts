@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ProjectStore } from '../src/main/project-store'
+import { foregroundService } from '../src/main/foreground'
+import sharp from 'sharp'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { createProject, makeLayer, assetSchema, type Asset } from '../src/shared/model'
+import {
+  breakoutPolygons,
+  panelExportPolygons,
+  protectedPanels,
+  reframedMask,
+} from '../src/shared/breakout'
+import { layerPaperPoint } from '../src/shared/panel-geometry'
+
+test('局部白底提取与素材入库共用一个撤销步骤，重开后仍引用原图及透明前景', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'chiyo-matte-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = new ProjectStore(dir, {
+    root: dir,
+    dataDirectory: dir,
+    mode: 'test',
+    mcpConfig: '',
+  })
+  const png = await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="white"/><circle cx="12" cy="12" r="7"/></svg>',
+    ),
+  )
+    .png()
+    .toBuffer()
+  const original = await store.importImage(png, 'artwork')
+  const panel = makeLayer('panel')
+  const source = makeLayer('image', {
+    assetId: original.id,
+    parentId: panel.id,
+    breakoutMask: {
+      polygons: [
+        [
+          [0, 0],
+          [1, 0],
+          [0.5, 1],
+        ],
+      ],
+    },
+  })
+  const page = store.project.pages[0]
+  page.layers = [panel, source]
+  const result = await foregroundService(store)(
+    { sourceId: original.id, sourceHash: original.sha256, threshold: 242, gap: 1, marks: [] },
+    store.project.revision,
+    true,
+    { pageId: page.id, layerId: source.id, partial: true },
+  )
+  const layer = store.project.pages[0].layers[1]
+  assert.equal(store.project.pages[0].layers.length, 2)
+  assert.equal(layer.assetId, original.id)
+  assert.ok(result.assetId)
+  assert.equal(layer.breakoutMask?.matteAssetId, result.assetId)
+  const archive = join(dir, 'matte.chiyo')
+  store.save(archive)
+  store.execute({ type: 'history.undo' }, store.project.revision, crypto.randomUUID())
+  assert.deepEqual(store.project.pages[0].layers[1], source)
+  assert.deepEqual(
+    store.project.assets.map((a) => a.id),
+    [original.id],
+  )
+  store.open(archive)
+  assert.equal(store.project.pages[0].layers[1].breakoutMask?.matteAssetId, result.assetId)
+})
+
+test('图层归一化圈选随旋转和取景移动；关闭指定边后格外前景收回', () => {
+  const panel = makeLayer('panel', { x: 20, y: 20, width: 100, height: 100 })
+  const image = makeLayer('image', {
+    x: 20,
+    y: 20,
+    width: 100,
+    height: 150,
+    parentId: panel.id,
+    breakoutMask: {
+      polygons: [
+        [
+          [0.25, 0.25],
+          [0.75, 0.25],
+          [0.75, 1],
+          [0.25, 1],
+        ],
+      ],
+    },
+  })
+  assert.equal(
+    Math.max(
+      ...panelExportPolygons(panel, [image])
+        .flat()
+        .map((p) => p[1]),
+    ),
+    150,
+  )
+  image.breakoutMask!.edges = [0, 1, 3]
+  assert.equal(
+    Math.max(
+      ...breakoutPolygons(image, panel)
+        .flat()
+        .map((p) => p[1]),
+    ),
+    118.5,
+  )
+  delete image.breakoutMask!.edges
+  image.rotation = 30
+  assert.deepEqual(breakoutPolygons(image, panel)[0][0], layerPaperPoint(image, [25, 37.5]))
+  const asset = { width: 100, height: 150 } as Asset
+  const next = {
+    ...image,
+    sourceCrop: [0.25, 0.25, 0.75, 0.75] as [number, number, number, number],
+  }
+  const pts = reframedMask(image, next, asset)!.polygons.flat()
+  assert.ok(pts.some(([x, y]) => x === 0 && y === 0))
+})
+test('图4合成：互补前后景、透明透线、相邻斜格授权、床底图裁切及对白置顶', async (t) => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [vue()],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  })
+  t.after(() => server.close())
+  const print = (await server.ssrLoadModule('/src/renderer/src/components/PrintPage.vue')).default
+  const { state } = await server.ssrLoadModule('/src/renderer/src/editor.ts')
+  const project = createProject()
+  const page = project.pages[0]
+  page.width = 256
+  page.height = 256
+  const assets = new Map<string, string>()
+  async function asset(color: string, transparentStrip = false) {
+    const id = crypto.randomUUID()
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="${transparentStrip ? 75 : 100}" height="100" fill="${color}"/></svg>`
+    const png = await sharp(Buffer.from(svg)).png().toBuffer()
+    assets.set('chiyo://asset/' + id, 'data:image/png;base64,' + png.toString('base64'))
+    project.assets.push(
+      assetSchema.parse({
+        id,
+        familyId: id,
+        name: color,
+        kind: 'artwork',
+        width: 100,
+        height: 100,
+        sha256: '0'.repeat(64),
+        sourceName: '',
+        createdAt: '',
+      }),
+    )
+    return id
+  }
+  const middle = makeLayer('panel', {
+    x: 10,
+    y: 10,
+    width: 180,
+    height: 90,
+    stroke: '#000000',
+    strokeWidth: 6,
+  })
+  const bottom = makeLayer('panel', {
+    x: 10,
+    y: 110,
+    width: 200,
+    height: 100,
+    shape: 'slant',
+    stroke: '#000000',
+    strokeWidth: 6,
+    fill: '#e0e0e0',
+  })
+  const bed = makeLayer('image', {
+    x: 10,
+    y: 10,
+    width: 180,
+    height: 140,
+    parentId: middle.id,
+    assetId: await asset('#00ff00'),
+  })
+  const person = makeLayer('image', {
+    x: 50,
+    y: 30,
+    width: 100,
+    height: 100,
+    parentId: middle.id,
+    assetId: await asset('#ff0000'),
+    opacity: 0.5,
+    breakoutMask: {
+      polygons: [
+        [
+          [0.2, 0.2],
+          [1, 0.2],
+          [1, 1],
+          [0.2, 1],
+        ],
+      ],
+      matteAssetId: await asset('#0000ff', true),
+      abovePanelIds: [bottom.id],
+    },
+  })
+  const speech = makeLayer('balloon', {
+    balloonStyle: 'caption',
+    x: 94,
+    y: 102,
+    width: 18,
+    height: 18,
+    fill: '#ffff00',
+    strokeWidth: 0,
+  })
+  page.layers = [middle, bed, speech, bottom, person]
+  state.value = { project }
+  async function render() {
+    let svg = await renderToString(createSSRApp(print, { page, view: 'final' }))
+    // Vue SSR produces HTML. Restore SVG attribute casing as the browser HTML parser does.
+    for (const attr of [
+      'maskUnits',
+      'filterUnits',
+      'tableValues',
+      'viewBox',
+      'preserveAspectRatio',
+    ])
+      svg = svg.replaceAll(' ' + attr.toLowerCase() + '=', ' ' + attr + '=')
+    for (const [url, data] of assets) svg = svg.replaceAll(url, data)
+    const { data, info } = await sharp(Buffer.from(svg))
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    return {
+      svg,
+      pixel: (x: number, y: number) =>
+        Array.from(data.subarray((y * info.width + x) * 3, (y * info.width + x) * 3 + 3)),
+    }
+  }
+  const { svg, pixel } = await render()
+  assert.match(svg, /data-pass="foreground"/)
+  assert.deepEqual(pixel(80, 65), [0, 127, 128]) // blue at 50% on bed, no second red image underneath
+  assert.deepEqual(pixel(80, 110), [0, 0, 128]) // figure interrupts black frame
+  assert.deepEqual(pixel(140, 110), [0, 0, 0]) // transparent matte reveals the same frame
+  assert.deepEqual(pixel(103, 111), [255, 255, 0]) // lettering body on top
+  assert.deepEqual(pixel(25, 105), [255, 255, 255]) // bed never leaks into gutter
+  person.breakoutMask!.abovePanelIds = []
+  assert.deepEqual(protectedPanels(person, [middle, bottom]), [bottom])
+  assert.deepEqual((await render()).pixel(80, 110), [0, 0, 0])
+  person.breakoutMask = null
+  person.breakout = true
+  assert.deepEqual((await render()).pixel(80, 110), [128, 0, 0])
+})

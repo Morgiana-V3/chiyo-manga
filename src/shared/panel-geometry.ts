@@ -97,22 +97,44 @@ export function visibleLocalBounds(layer: Layer) {
   return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY }
 }
 
+export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+
 export function resizeLayerFromVisibleHandle(
   layer: Layer,
-  handle: 'nw' | 'ne' | 'se' | 'sw',
+  handle: ResizeHandle,
   targetPagePoint: Point,
+  proportional = false,
 ): Pick<Layer, 'x' | 'y' | 'width' | 'height'> {
   const bounds = visibleLocalBounds(layer)
   const east = handle.endsWith('e')
   const south = handle.startsWith('s')
-  const anchor: Point = [east ? bounds.minX : bounds.maxX, south ? bounds.minY : bounds.maxY]
+  const horizontal = handle.includes('e') || handle.includes('w')
+  const vertical = handle.includes('n') || handle.includes('s')
+  const anchor: Point = [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2]
+  if (horizontal) anchor[0] = east ? bounds.minX : bounds.maxX
+  if (vertical) anchor[1] = south ? bounds.minY : bounds.maxY
   const anchorPage = layerPaperPoint(layer, anchor)
   const target = localPoint(layer, targetPagePoint)
   function extent(full: number, visible: number, distance: number) {
     return Math.min(10000, Math.max(8, (Math.max(8, distance) * full) / visible))
   }
-  const width = extent(layer.width, bounds.width, (target[0] - anchor[0]) * (east ? 1 : -1))
-  const height = extent(layer.height, bounds.height, (target[1] - anchor[1]) * (south ? 1 : -1))
+  let width = !horizontal
+    ? layer.width
+    : extent(layer.width, bounds.width, (target[0] - anchor[0]) * (east ? 1 : -1))
+  let height = !vertical
+    ? layer.height
+    : extent(layer.height, bounds.height, (target[1] - anchor[1]) * (south ? 1 : -1))
+  if (proportional) {
+    const factorX = width / layer.width
+    const factorY = height / layer.height
+    const factor = Math.abs(factorX - 1) > Math.abs(factorY - 1) ? factorX : factorY
+    const scale = Math.max(
+      8 / Math.min(layer.width, layer.height),
+      Math.min(10000 / Math.max(layer.width, layer.height), factor),
+    )
+    width = layer.width * scale
+    height = layer.height * scale
+  }
   // With the new box at the origin this is the anchor's rotated offset from its top left.
   const offset = layerPaperPoint({ ...layer, x: 0, y: 0, width, height }, [
     (anchor[0] / layer.width) * width,

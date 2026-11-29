@@ -2,6 +2,7 @@ import { toRaw } from 'vue'
 import { duplicateVariant } from '../../../shared/page-variants'
 import {
   boardImageFillPatch,
+  boardRemovalPlan,
   gptImageRecipeSchema,
   type GptImageCard,
   naiV5RecipeSchema,
@@ -513,18 +514,33 @@ export function useBoardCommands(
   }
 
   async function removeItems(ids: string[]) {
-    if (ids.length) {
-      const composition =
-        ids.length === 1 && items.value.find((item) => item.id === ids[0])?.kind === 'page'
-      await execute({
-        type: 'board.edit',
-        boardId,
-        actions: ids.map((id) => ({ type: 'board.item.remove', id })),
-      })
-      if (!error.value) {
-        notifyUndo(composition ? '构图已移出当前画布' : '已删除 ' + ids.length + ' 个画布元素')
-      }
+    const { removable, skipped } = boardRemovalPlan(items.value, ids)
+    const skipMessage = `已跳过 ${skipped} 个锁定元素`
+    if (!removable.length) {
+      if (skipped) notice.value = ids.length === 1 ? '请先解锁画布元素' : skipMessage
+      return
     }
+    await execute({
+      type: 'board.edit',
+      boardId,
+      actions: removable.map(({ id }) => ({ type: 'board.item.remove', id })),
+    })
+    if (!error.value) {
+      const deleted =
+        removable.length === 1 && removable[0].kind === 'page'
+          ? '构图已移出当前画布'
+          : `已删除 ${removable.length} 个画布元素`
+      notifyUndo(skipped ? deleted + '，' + skipMessage : deleted)
+    }
+  }
+
+  function toggleLock(item: CanvasItem) {
+    return execute({
+      type: 'board.item.update',
+      boardId,
+      id: item.id,
+      patch: { locked: !item.locked },
+    })
   }
 
   return {
@@ -543,6 +559,7 @@ export function useBoardCommands(
     pasteItems,
     duplicateItems,
     hasClipboard: () => !!clipboard.length,
+    toggleLock,
     removeItems,
     removeItem,
     saveAsReference,

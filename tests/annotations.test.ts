@@ -931,3 +931,60 @@ for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const)
       (await sharp(store.assetPath(source.id)).ensureAlpha().raw().toBuffer()).equals(bytes),
     )
   })
+
+test('统一删除优先批注，取消失败保留选区，成功取消后删除，可单步撤销图层和批注', async (t) => {
+  const { state, deleteSelection, selectedAnnotationId, error } =
+    await import('../src/renderer/src/editor')
+  const { nextTick } = await import('vue')
+  const store = await workspace(t)
+  const layer = makeLayer('panel')
+  command(store, { type: 'layer.add', layer })
+  const a = annotation(layer.id)
+  command(store, { type: 'annotation.add', annotation: a })
+  store.project.pages[0].annotations![0].status = 'running'
+  let fail = true
+  const calls: string[] = []
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      chiyo: {
+        annotationCancel: async (id: string, pageId: string) => {
+          assert.equal(id, a.id)
+          assert.equal(pageId, store.project.activePageId)
+          calls.push('cancel')
+          if (fail) throw new Error('取消失败')
+          store.project.pages[0].annotations![0].status = 'draft'
+          return store.state()
+        },
+        execute: async ({ action }: { action: { type: string } }) => {
+          calls.push(action.type)
+          return command(store, action)
+        },
+      },
+    },
+  })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'window')
+    state.value = undefined
+  })
+  state.value = store.state()
+  await nextTick()
+  selectedAnnotationId.value = a.id
+  await deleteSelection()
+  assert.equal(error.value, '取消失败')
+  assert.equal(selectedAnnotationId.value, a.id)
+  fail = false
+  await deleteSelection()
+  assert.deepEqual(calls, ['cancel', 'cancel', 'annotation.remove'])
+  assert.equal(selectedAnnotationId.value, undefined)
+  assert.equal(store.project.pages[0].layers.length, 1)
+  state.value = command(store, { type: 'history.undo' })
+  assert.equal(store.project.pages[0].annotations![0].id, a.id)
+  await deleteSelection()
+  assert.equal(store.project.pages[0].layers.length, 0)
+  state.value = command(store, { type: 'history.undo' })
+  assert.equal(store.project.pages[0].layers[0].id, layer.id)
+  state.value = command(store, { type: 'layer.update', id: layer.id, patch: { locked: true } })
+  await deleteSelection()
+  assert.equal(store.project.selectedId, layer.id)
+})

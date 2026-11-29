@@ -308,7 +308,7 @@ export function canvasActions(
       case 'layout.apply': {
         const page = pageFor(command.id)
         const count = buildTemplatePanels(page, command.templateId, command).length
-        const existing = page.layers.filter((l) => l.kind === 'panel').length
+        const newPanelIds = Array.from({ length: count }, () => randomUUID())
         if ((command.slotRefs?.length ?? 0) > count) throw new Error('临时格位数量超过模板格数')
         add({
           type: 'panel.apply-template',
@@ -316,12 +316,9 @@ export function canvasActions(
           templateId: command.templateId,
           gutterH: command.gutterH,
           gutterV: command.gutterV,
-          newPanelIds: Array.from({ length: Math.max(0, count - existing) }, () => randomUUID()),
+          newPanelIds,
         })
-        const panels = page.layers
-          .filter((l) => l.kind === 'panel')
-          .sort((a, b) => a.readingOrder! - b.readingOrder!)
-        command.slotRefs?.forEach((key, i) => bind(key, panels[i].id))
+        command.slotRefs?.forEach((key, i) => bind(key, newPanelIds[i]))
         break
       }
       case 'shot.set': {

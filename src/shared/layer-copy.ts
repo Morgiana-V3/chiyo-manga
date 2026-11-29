@@ -80,6 +80,10 @@ export function createPasteAction(
   const ids = new Map(copy.layers.map((layer) => [layer.id, crypto.randomUUID()]))
   const layers = copy.layers.map((source) => {
     const layer = structuredClone(source)
+    if (layer.breakoutMask?.abovePanelIds)
+      layer.breakoutMask.abovePanelIds = layer.breakoutMask.abovePanelIds.flatMap(
+        (id) => ids.get(id) ?? (duplicate ? [id] : []),
+      )
     remapTailAnchors(layer, (id) => ids.get(id))
     layer.id = ids.get(source.id)!
     layer.folderId =

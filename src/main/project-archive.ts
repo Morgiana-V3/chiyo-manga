@@ -14,7 +14,11 @@ export function readProjectArchive(path: string) {
       if (expanded > 1024 * 1024 * 1024) {
         throw new Error('工程解压大小超过 1 GB')
       }
-      return entry.name === 'project.json' || /^assets\/[0-9a-f-]{36}\.png$/.test(entry.name)
+      return (
+        entry.name === 'project.json' ||
+        /^fonts\/[0-9a-f-]{36}\.(ttf|otf|woff2)$/.test(entry.name) ||
+        /^assets\/[0-9a-f-]{36}\.png$/.test(entry.name)
+      )
     },
   })
   if (!files['project.json']) {
@@ -27,6 +31,11 @@ export function readProjectArchive(path: string) {
     if (!image || createHash('sha256').update(image).digest('hex') !== asset.sha256) {
       throw new Error(`素材损坏或缺失：${asset.name}`)
     }
+  }
+  for (const font of project.fonts ?? []) {
+    const bytes = files[font.path]
+    if (!bytes || createHash('sha256').update(bytes).digest('hex') !== font.sha256)
+      throw new Error('字体损坏或缺失：' + font.name)
   }
   return { project, files }
 }

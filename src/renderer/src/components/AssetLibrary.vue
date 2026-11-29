@@ -45,7 +45,7 @@ const emit = defineEmits<{
   assetPointer: [event: PointerEvent, assetId: string]
 }>()
 const createGpt = inject<(assetId: string) => void>('board-create-gpt')
-const scope = ref<'reference' | 'work'>('reference')
+const scope = ref<'reference' | 'work'>(props.workspace ? 'work' : 'reference')
 const filter = ref<Asset['kind'] | 'all'>('all')
 const query = ref('')
 const inspectedId = ref<string>()
@@ -350,17 +350,17 @@ function importSelected(): void {
       <div class="scope-switch">
         <button
           type="button"
-          :class="{ active: scope === 'reference' }"
-          @click="scope = 'reference'"
-        >
-          {{ workspace ? '全局素材' : '参考设定' }}
-        </button>
-        <button
-          type="button"
           :class="{ active: scope === 'work' }"
           @click="scope = 'work'"
         >
           {{ workspace ? '本画布' : '工作图' }}
+        </button>
+        <button
+          type="button"
+          :class="{ active: scope === 'reference' }"
+          @click="scope = 'reference'"
+        >
+          {{ workspace ? '全局素材' : '参考设定' }}
         </button>
       </div>
 

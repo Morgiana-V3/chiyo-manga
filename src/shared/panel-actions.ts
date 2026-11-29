@@ -1,7 +1,5 @@
 import { buildTemplatePanels } from './panel-templates'
-import { makeLayer } from './model'
-import { annotationHitPanel } from './annotations'
-import { outsidePanel } from './panel-geometry'
+import { isBlankPage, makeLayer } from './model'
 import { remapTailAnchors, paperPoint } from './tail-anchor'
 import { draftFrameSchema } from './draft-schema'
 import type { DraftFrame } from './draft-schema'
@@ -195,143 +193,107 @@ export function applyPanelSplit(
   }
 }
 
+export function hasTemplateContent(page: Page) {
+  return !isBlankPage({ ...page, layers: page.layers.filter((l) => l.kind !== 'group') })
+}
+
+function remapArtwork(child: Layer, old: Layer, target: Layer) {
+  const [cx, cy] = localPoint(old, [child.x + child.width / 2, child.y + child.height / 2])
+  const sx = target.width / old.width
+  const sy = target.height / old.height
+  let x = cx * sx
+  let y = cy * sy
+  if (child.kind === 'image') {
+    const scale = Math.max(
+      8 / Math.min(child.width, child.height),
+      Math.min(Math.max(sx, sy), 10000 / Math.max(child.width, child.height)),
+    )
+    x = target.width / 2 + (cx - old.width / 2) * scale
+    y = target.height / 2 + (cy - old.height / 2) * scale
+    child.width *= scale
+    child.height *= scale
+  } else if (child.kind !== 'text' && child.kind !== 'balloon') {
+    const width = Math.max(8, Math.min(10000, child.width * sx))
+    const height = Math.max(8, Math.min(10000, child.height * sy))
+    if (child.kind === 'stroke')
+      child.points = child.points.map(([px, py]) => [
+        (px * width) / child.width,
+        (py * height) / child.height,
+      ])
+    Object.assign(child, { width, height })
+  }
+  child.x = target.x + x - child.width / 2
+  child.y = target.y + y - child.height / 2
+  child.rotation = ((child.rotation - old.rotation + 540) % 360) - 180
+}
+
 export function applyTemplate(
   page: Page,
   action: Extract<Action, { type: 'panel.apply-template' }>,
 ) {
-  const originals = page.layers
-    .filter((l) => l.kind === 'panel')
-    .sort(
-      (a, b) =>
-        (a.readingOrder ?? Infinity) - (b.readingOrder ?? Infinity) || a.y - b.y || b.x - a.x,
-    )
   const frames = buildTemplatePanels(page, action.templateId, action)
-  if (
-    action.newPanelIds &&
-    action.newPanelIds.length !== Math.max(0, frames.length - originals.length)
-  )
-    throw new Error('模板新增画格编号数量不匹配')
-  const underlayPresent = page.layers.some((l) => l.kind === 'image' && !l.parentId)
-  const panels = frames.map((frame, i) =>
-    makeLayer('panel', {
-      ...(action.newPanelIds && i >= originals.length
-        ? { id: action.newPanelIds[i - originals.length] }
-        : {}),
-      ...originals[i],
-      name: originals[i]?.name ?? '漫画格 ' + (i + 1),
+  const overlay = action.mode !== 'remap'
+  const transparent =
+    (overlay && hasTemplateContent(page)) ||
+    !!page.approvedDraft ||
+    page.layers.some((l) => l.kind === 'image' && !l.parentId)
+  const originals = overlay
+    ? []
+    : page.layers
+        .filter((l) => l.kind === 'panel')
+        .sort(
+          (a, b) =>
+            (a.readingOrder ?? Infinity) - (b.readingOrder ?? Infinity) || a.y - b.y || b.x - a.x,
+        )
+  // Coordinates are page-relative even inside folders. Use the nearest clipping owner.
+  const artworkByClip = new Map<string, Layer[]>()
+  if (!overlay) {
+    const byId = new Map(page.layers.map((l) => [l.id, l]))
+    for (const layer of page.layers) {
+      let ancestor: Layer | undefined = layer
+      while (ancestor && !ancestor.parentId) ancestor = byId.get(ancestor.folderId ?? '')
+      if (!ancestor) continue
+      const members = artworkByClip.get(ancestor.id) ?? []
+      members.push(layer)
+      artworkByClip.set(ancestor.id, members)
+    }
+  }
+  const added: Layer[] = []
+  const targets = frames.map((frame, index) => {
+    const old = originals[index]
+    const children = old ? page.layers.filter((l) => l.parentId === old.id) : []
+    const locked = old && isLayerLocked(page.layers, old)
+    const clipped = children.map((child) => {
+      const members = artworkByClip.get(child.id) ?? []
+      return {
+        child,
+        members,
+        frozen: members.some((l) => isLayerLocked(page.layers, l) || l.kind === 'panel'),
+      }
+    })
+    // Keep the original clip for every protected subtree.
+    const reuse = old && !locked && !clipped.some((c) => c.frozen)
+    const target = makeLayer('panel', {
+      ...(reuse ? old : { id: action.newPanelIds?.[added.length] ?? crypto.randomUUID() }),
       ...frame,
+      name: reuse ? old.name : '漫画格 ' + (index + 1),
       rotation: 0,
       bleedRestore: undefined,
-      ...(action.templateId === 'inset-focus' && i === 1
-        ? { stroke: '#171717', sceneCamera: null }
-        : {}),
-      fill:
-        (page.approvedDraft || underlayPresent) && !(action.templateId === 'inset-focus' && i === 1)
-          ? 'none'
-          : frame.fill,
-    }),
-  )
-  const destinations = new Map(
-    originals.map((p, i) => [p.id, panels[Math.min(i, panels.length - 1)]]),
-  )
-  // When the new layout has fewer frames, keep the overflow artwork and dialogue
-  // in separate reading-order bands within the final frame.
-  const slots = new Map(
-    originals.map((p, i) => {
-      const target = destinations.get(p.id)!
-      const count = Math.max(1, originals.length - panels.length + 1)
-      if (i < panels.length - 1 || count === 1) return [p.id, target] as const
-      const height = target.height / count
-      return [p.id, { ...target, y: target.y + (i - panels.length + 1) * height, height }] as const
-    }),
-  )
-  const unattachedDialogue = page.layers
-    .filter((l) => l.kind === 'balloon' && !l.parentId)
-    .sort(
-      (a, b) =>
-        (a.readingOrder ?? Infinity) - (b.readingOrder ?? Infinity) || a.y - b.y || b.x - a.x,
-    )
-  const mapped = new Map<string, Layer[]>()
-  const loose: Layer[] = []
-  for (const l of page.layers) {
-    if (l.kind === 'panel') {
-      if (isLayerLocked(page.layers, l)) throw new Error('请先解锁需要重新排版的画格')
-      continue
-    }
-    const owner =
-      originals.find((p) => p.id === l.parentId) ??
-      (l.kind === 'balloon'
-        ? originals.find((p) => !outsidePanel(p, [l.x + l.width / 2, l.y + l.height / 2]))
-        : undefined)
-    if (!owner && l.kind === 'balloon' && !isLayerLocked(page.layers, l)) {
-      const center: [number, number] = [l.x + l.width / 2, l.y + l.height / 2]
-      const hit = annotationHitPanel({ ...page, layers: panels }, ...center)
-      const panel =
-        hit?.panel ??
-        panels[Math.min(panels.length - 1, Math.max(0, unattachedDialogue.indexOf(l)))]
-      if (!hit) {
-        l.x = panel.x + (panel.width - l.width) / 2
-        l.y = panel.y + (panel.height - l.height) / 2
-      }
-      l.parentId = panel.id
-      const children = mapped.get(panel.id) ?? []
-      children.push(l)
-      mapped.set(panel.id, children)
-      continue
-    }
-    if (!owner) {
-      loose.push(l)
-      continue
-    }
-    if (isLayerLocked(page.layers, l)) throw new Error('请先解锁需要重新排版的格内图层')
-    const dest = slots.get(owner.id)!
-    const [cx, cy] = localPoint(owner, [l.x + l.width / 2, l.y + l.height / 2])
-    const sx = dest.width / owner.width
-    const sy = dest.height / owner.height
-    l.width = Math.max(8, Math.min(10000, l.width * sx))
-    l.height = Math.max(8, Math.min(10000, l.height * sy))
-    if (l.kind === 'stroke') l.points = l.points.map(([x, y]) => [x * sx, y * sy])
-    if (l.kind === 'balloon' || l.kind === 'text')
-      l.fontSize = Math.max(8, Math.min(300, l.fontSize * Math.min(sx, sy)))
-    l.x = dest.x + (cx / owner.width) * dest.width - l.width / 2
-    l.y = dest.y + (cy / owner.height) * dest.height - l.height / 2
-    l.rotation = ((l.rotation - owner.rotation + 540) % 360) - 180
-    l.parentId = dest.id
-    const list = mapped.get(dest.id) ?? []
-    list.push(l)
-    mapped.set(dest.id, list)
-  }
-  for (const a of page.annotations ?? []) {
-    if (a.panelId) {
-      const target = destinations.get(a.panelId)
-      const slot = slots.get(a.panelId)
-      if (target && slot) {
-        if (slot !== target) rebaseRegion(a.region, slot, target)
-        a.panelId = target.id
-      }
-    } else {
-      const hit = annotationHitPanel(
-        { ...page, layers: panels },
-        a.region.center[0] * page.width,
-        a.region.center[1] * page.height,
-      )
-      if (hit) {
-        rebaseRegion(
-          a.region,
-          makeLayer('panel', { x: 0, y: 0, width: page.width, height: page.height }),
-          hit.panel,
-        )
-        a.panelId = hit.panel.id
+      fill: transparent || (old && !reuse) ? 'none' : frame.fill,
+    })
+    if (!locked && old) {
+      for (const { child, members, frozen } of clipped) {
+        if (frozen) continue
+        for (const member of members) remapArtwork(member, old, target)
+        child.parentId = target.id
       }
     }
-  }
-  const underlay = loose.filter((l) => l.kind === 'image')
-  page.layers = [
-    ...underlay,
-    ...panels.flatMap((p) => [p, ...(mapped.get(p.id) ?? [])]),
-    ...loose.filter((l) => l.kind !== 'image'),
-  ]
-  for (const link of page.storyLinks ?? [])
-    link.targetId = destinations.get(link.targetId)?.id ?? link.targetId
-  return panels[0].id
+    if (reuse) Object.assign(old, target)
+    else added.push(target)
+    return target
+  })
+  if (action.newPanelIds && added.length !== action.newPanelIds.length)
+    throw new Error('模板新增画格编号数量不匹配')
+  page.layers.push(...added)
+  return targets[0].id
 }

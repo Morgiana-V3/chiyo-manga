@@ -589,3 +589,26 @@
 .board-stage.is-focused .board-wires {
   opacity: 0.32;
 }
+
+.card-tree-ghost {
+  pointer-events: none;
+  opacity: 0.88;
+}
+
+.card-tree-ghost img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.card-lock {
+  opacity: 0;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.card-lock:focus-visible,
+.card-lock.is-locked,
+.board-card:hover .card-lock {
+  opacity: 1;
+}

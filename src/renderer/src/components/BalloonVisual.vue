@@ -2,24 +2,11 @@
 import { computed, useId } from 'vue'
 import type { Layer } from '../../../shared/model'
 import { balloonPath } from '../../../shared/balloon-geometry'
-import { layoutBalloonText } from '../balloon-text'
+import TextBlock from './TextBlock.vue'
 const props = defineProps<{ layer: Layer }>()
 const id = useId().replaceAll(':', '')
 const path = computed(() => balloonPath(props.layer))
 const body = computed(() => balloonPath(props.layer, false))
-const blocks = computed(() => [
-  { x: 0, y: 0, layout: layoutBalloonText(props.layer) },
-  ...(props.layer.lobes ?? []).map((lobe) => ({
-    x: lobe.x * props.layer.width,
-    y: lobe.y * props.layer.height,
-    layout: layoutBalloonText(
-      props.layer,
-      lobe.width * props.layer.width,
-      lobe.height * props.layer.height,
-      lobe.text,
-    ),
-  })),
-])
 </script>
 <template>
   <g>
@@ -36,35 +23,18 @@ const blocks = computed(() => [
       ><clipPath :id="`balloon-${id}`"><path :d="body" /></clipPath
     ></defs>
     <g :clip-path="`url(#balloon-${id})`">
+      <TextBlock :layer="layer" />
       <g
-        v-for="(block, index) in blocks"
+        v-for="(lobe, index) in layer.lobes"
         :key="index"
-        :transform="`translate(${block.x} ${block.y})`"
-        :data-text-overflow="block.layout.overflow || undefined"
+        :transform="`translate(${lobe.x * layer.width} ${lobe.y * layer.height})`"
       >
-        <text
-          v-for="(line, i) in block.layout.lines"
-          :key="i"
-          :x="
-            layer.vertical
-              ? block.layout.width / 2 +
-                ((block.layout.lines.length - 1) * block.layout.lineHeight) / 2 -
-                i * block.layout.lineHeight
-              : block.layout.width / 2
-          "
-          :y="
-            layer.vertical
-              ? block.layout.top
-              : (block.layout.height - block.layout.lines.length * block.layout.lineHeight) / 2 +
-                (i + 0.8) * block.layout.lineHeight
-          "
-          :font-size="block.layout.size"
-          :fill="layer.stroke"
-          :writing-mode="layer.vertical ? 'vertical-rl' : undefined"
-          :text-anchor="layer.vertical ? 'start' : 'middle'"
-          font-family="Microsoft YaHei, sans-serif"
-          >{{ line }}</text
-        >
+        <TextBlock
+          :layer="layer"
+          :width="lobe.width * layer.width"
+          :height="lobe.height * layer.height"
+          :text="lobe.text"
+        />
       </g>
     </g>
   </g>

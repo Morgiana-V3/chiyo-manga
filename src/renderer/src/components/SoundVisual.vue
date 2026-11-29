@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { fontFamily, fontWeight } from '../../../shared/manga-fonts'
 import { computed } from 'vue'
 import { soundGlyphs, type SoundCurve } from '../../../shared/sound-lettering'
 import type { Layer } from '../../../shared/model'
@@ -7,8 +8,14 @@ const glyphs = computed(() => soundGlyphs(props.layer, props.curve))
 </script>
 <template>
   <g
-    :font-family="curve.face === 'song' ? 'SimSun, serif' : 'Microsoft YaHei, sans-serif'"
-    font-weight="bold"
+    :font-family="
+      layer.fontFamily
+        ? fontFamily(layer.fontFamily)
+        : curve.face === 'song'
+          ? 'SimSun, serif'
+          : 'Microsoft YaHei, sans-serif'
+    "
+    :font-weight="layer.fontWeight || layer.fontFamily ? fontWeight(layer) : 700"
     text-anchor="middle"
     dominant-baseline="central"
     :fill="layer.stroke"

@@ -33,6 +33,7 @@ export function retainedAssets(current: Project, history: Project[]) {
       for (const layer of page.layers) {
         add(
           layer.assetId,
+          layer.breakoutMask?.matteAssetId,
           layer.speakerDesignId,
           layer.sceneCamera?.assetId,
           layer.screenPhoto?.assetId,

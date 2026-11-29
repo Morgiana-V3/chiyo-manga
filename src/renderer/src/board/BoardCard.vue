@@ -3,15 +3,21 @@ import BoardToolIcons from './BoardToolIcons.vue'
 import BoardV5Artwork from './BoardV5Artwork.vue'
 import { isGenerating, outputAsset } from './nai-v5'
 import { computed, ref, nextTick } from 'vue'
-import { ImageUp, Image as ImageIcon, Type, PanelsTopLeft } from 'lucide-vue-next'
+import {
+  LockKeyhole,
+  UnlockKeyhole,
+  ImageUp,
+  Image as ImageIcon,
+  Type,
+  PanelsTopLeft,
+} from 'lucide-vue-next'
 import type { CanvasItem } from './board-items'
 import { boxStyle, type BoardBox } from './geometry'
 import type { Asset, Page } from '../../../shared/model'
 import { findTargetPanel, isGenerationCard } from '../../../shared/board'
 import { resolvedArtwork } from '../../../shared/layers'
 import { assetUrl, execute, state } from '../editor'
-import PanelClips from '../components/PanelClips.vue'
-import LayerArtwork from '../components/LayerArtwork.vue'
+import ArtworkSurface from '../components/ArtworkSurface.vue'
 import ReferenceCropPreview from '../components/ReferenceCropPreview.vue'
 import BoardCompositionEditor from '../components/BoardCompositionEditor.vue'
 const props = defineProps<{
@@ -38,6 +44,7 @@ const emit = defineEmits<{
   open: [focus: boolean]
   select: []
   close: []
+  toggleLock: []
   wire: [event: PointerEvent]
   focusMode: []
   frame: [actual?: boolean]
@@ -54,7 +61,7 @@ const field = ref<'text' | 'title'>()
 const draft = ref('')
 const input = ref<HTMLInputElement | HTMLTextAreaElement>()
 async function startEditing(kind: 'text' | 'title') {
-  if (state.value?.busy) {
+  if (props.item.locked || state.value?.busy) {
     return
   }
   emit('select')
@@ -153,6 +160,21 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
       >
         {{ title }}
       </button>
+      <button
+        v-if="item.locked || item.kind === 'page'"
+        class="icon-button card-lock"
+        :class="{ 'is-locked': item.locked }"
+        :aria-label="item.locked ? '解锁' : '锁定'"
+        :title="item.locked ? '解锁' : '锁定'"
+        @pointerdown.stop
+        @dblclick.stop
+        @click.stop="emit('toggleLock')"
+      >
+        <component
+          :is="item.locked ? LockKeyhole : UnlockKeyhole"
+          :size="14"
+        />
+      </button>
       <span
         v-if="target"
         class="board-item-meta"
@@ -238,6 +260,7 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         :board-zoom="zoom"
         :toolbar-host="compositionToolbar"
         :layers-open="layersOpen"
+        @lock="emit('toggleLock')"
         @focus-mode="emit('focusMode')"
         @frame="emit('frame', $event)"
         @close="emit('close')"
@@ -252,14 +275,7 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
           :height="page!.height"
           fill="#ffffff"
         />
-        <PanelClips
-          :panels="page!.layers.filter((layer) => layer.kind === 'panel')"
-          :prefix="`board-${item.id}-`"
-        />
-        <LayerArtwork
-          :layers="resolvedArtwork(page!, state?.project.assets ?? [], 'final')"
-          :clip-prefix="`board-${item.id}-`"
-        />
+        <ArtworkSurface :layers="resolvedArtwork(page!, state?.project.assets ?? [], 'final')" />
       </svg>
     </div>
     <span
@@ -276,7 +292,7 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
       @dblclick.stop
     />
     <div
-      v-if="resizable && !editing"
+      v-if="resizable && !item.locked"
       class="board-resizer"
       :class="{ 'is-resizing': resizing }"
       aria-hidden="true"

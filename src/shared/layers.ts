@@ -125,10 +125,21 @@ export function moveLayer(
   return orderedLayers(remaining)
 }
 
+export const artworkPasses = ['base', 'frame', 'foreground', 'lettering'] as const
+export type ArtworkPass = (typeof artworkPasses)[number]
+export function paintsInPass(layer: Layer, pass: ArtworkPass) {
+  if (layer.kind === 'group') return true
+  if (layer.kind === 'text' || layer.kind === 'balloon') return pass === 'lettering'
+  if (layer.kind === 'panel') return pass === 'base' || pass === 'frame'
+  if (layer.kind === 'image' && layer.parentId && layer.breakoutMask)
+    return pass === 'base' || pass === 'foreground'
+  return pass === (layer.breakout ? 'foreground' : 'base')
+}
+
 export function resolvedArtwork(page: Page, assets: Asset[], view: ArtworkView) {
   const resolved = artworkLayers(page.layers, view).map((l) => anchoredLayer(page, assets, l))
   const foreground = resolved
-    .filter((l) => l.breakout)
+    .filter((l) => l.breakout && !l.breakoutMask)
     .map((l) => {
       if (!l.folderId) return l
       let opacity = l.opacity
@@ -146,5 +157,5 @@ export function resolvedArtwork(page: Page, assets: Asset[], view: ArtworkView) 
         locked: isLayerLocked(page.layers, l),
       }
     })
-  return [...resolved.filter((l) => !l.breakout), ...foreground]
+  return [...resolved.filter((l) => !l.breakout || l.breakoutMask), ...foreground]
 }

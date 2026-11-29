@@ -1,6 +1,7 @@
+import { isLayerLocked, subtreeIds } from '../../shared/layers'
 import { defaultPrintSettings } from '../../shared/print-edition'
 import { computed, ref, watch } from 'vue'
-import { visibleLocalBounds, layerPaperPoint } from '../../shared/panel-geometry'
+import { imageLayer } from '../../shared/card-layer'
 import { defaultTail } from '../../shared/balloon-geometry'
 import { isReference } from '../../shared/draft-studio'
 import { annotationHitPanel, type PageAnnotation } from '../../shared/annotations'
@@ -133,20 +134,20 @@ export async function run(task: () => Promise<unknown>): Promise<void> {
   }
 }
 
-export function execute(action: Action, expectedRevision?: number): Promise<void> {
-  queue = queue.then(() =>
-    run(async () => {
-      if (!state.value) {
-        return
-      }
-      state.value = await window.chiyo.execute({
-        action: JSON.parse(JSON.stringify(action)),
-        expectedRevision: expectedRevision ?? state.value.project.revision,
-        operationId: crypto.randomUUID(),
-      })
-    }),
-  )
+function queueEdit(task: () => Promise<void>): Promise<void> {
+  queue = queue.then(() => run(task))
   return queue
+}
+async function sendAction(action: Action, expectedRevision?: number) {
+  if (!state.value) return
+  state.value = await window.chiyo.execute({
+    action: JSON.parse(JSON.stringify(action)),
+    expectedRevision: expectedRevision ?? state.value.project.revision,
+    operationId: crypto.randomUUID(),
+  })
+}
+export function execute(action: Action, expectedRevision?: number): Promise<void> {
+  return queueEdit(() => sendAction(action, expectedRevision))
 }
 
 export function patchSelected(patch: Partial<Layer>): void {
@@ -250,46 +251,15 @@ export async function placeAsset(
   grayscale?: boolean,
   drop?: { x: number; y: number },
 ): Promise<boolean> {
-  const panel = destination?.kind === 'panel' ? destination : undefined
-  const bounds = panel && visibleLocalBounds(panel)
-  const ratio = (view?.width ?? asset.width) / (view?.height ?? asset.height)
-  const width = Math.max(
-    8,
-    bounds?.width ?? Math.min(700, view?.width ?? asset.width, 10000 * ratio),
+  const layer = imageLayer(
+    asset,
+    destination,
+    view,
+    grayscale,
+    drop,
+    referenceLibrary.value.some((a) => a.id === asset.id),
   )
-  const height = Math.max(8, bounds?.height ?? Math.min(10000, width / ratio))
-  const center =
-    panel && bounds
-      ? layerPaperPoint(panel, [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2])
-      : undefined
-  const layer = makeLayer('image', {
-    name: view ? (asset.name + ' · ' + view.name).slice(0, 200) : asset.name,
-    assetId: asset.id,
-    x: (center?.[0] ?? drop?.x ?? 80 + width / 2) - width / 2,
-    y: (center?.[1] ?? drop?.y ?? 80 + height / 2) - height / 2,
-    width,
-    height,
-    rotation: panel?.rotation ?? 0,
-    parentId: panel?.id,
-    folderId: destination?.kind === 'group' ? destination.id : destination?.folderId,
-    referenceIds:
-      asset.kind !== 'artwork' && referenceLibrary.value.some((a) => a.id === asset.id)
-        ? [asset.id]
-        : [],
-    strokeWidth: 0,
-    ...(view
-      ? {
-          grayscale,
-          sourceCrop: [
-            view.left / asset.width,
-            view.top / asset.height,
-            (view.left + view.width) / asset.width,
-            (view.top + view.height) / asset.height,
-          ] as [number, number, number, number],
-        }
-      : {}),
-  })
-  await execute({ type: 'layer.add', layer, placeInPanel: !!panel })
+  await execute({ type: 'layer.add', layer, placeInPanel: destination?.kind === 'panel' })
   return page.value?.layers.some((item) => item.id === layer.id) ?? false
 }
 
@@ -410,20 +380,36 @@ export async function updateAnnotation(
   })
 }
 
-export async function removeAnnotation(id: string, pageId = page.value?.id): Promise<void> {
-  if (!pageId) {
-    return
-  }
-  if (selectedAnnotationId.value === id) {
-    selectedAnnotationId.value = undefined
-  }
-  if (
-    reviewingAnnotation.value?.annotationId === id &&
-    reviewingAnnotation.value.pageId === pageId
-  ) {
-    reviewingAnnotation.value = undefined
-  }
-  await execute({ type: 'annotation.remove', pageId, id })
+export function removeAnnotation(id: string, pageId = page.value?.id): Promise<void> {
+  const projectId = state.value?.project.id
+  return queueEdit(async () => {
+    if (!pageId || state.value?.project.id !== projectId) return
+    const annotation = state.value?.project.pages
+      .find((p) => p.id === pageId)
+      ?.annotations?.find((a) => a.id === id)
+    if (!annotation) return
+    if (annotation.status === 'queued' || annotation.status === 'running')
+      state.value = await window.chiyo.annotationCancel(id, pageId)
+    if (state.value?.project.id !== projectId) return
+    await sendAction({ type: 'annotation.remove', pageId, id })
+    if (selectedAnnotationId.value === id) selectedAnnotationId.value = undefined
+    if (
+      reviewingAnnotation.value?.annotationId === id &&
+      reviewingAnnotation.value.pageId === pageId
+    )
+      reviewingAnnotation.value = undefined
+  })
+}
+
+export async function deleteSelection(pageId = page.value?.id): Promise<void> {
+  const current = page.value
+  if (!current || pageId !== current.id) return
+  if (selectedAnnotation.value) return removeAnnotation(selectedAnnotation.value.id, pageId)
+  const layer = selected.value
+  if (!layer || state.value?.busy || isLayerLocked(current.layers, layer)) return
+  const ids = subtreeIds(current.layers, layer.id)
+  if (current.layers.some((l) => ids.has(l.id) && l.locked)) return
+  await execute({ type: 'layer.remove', pageId, id: layer.id })
 }
 
 export async function adoptAnnotationCandidate(

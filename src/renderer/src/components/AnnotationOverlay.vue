@@ -1,9 +1,13 @@
 <script setup lang="ts">
+import { Pencil, Trash2 } from 'lucide-vue-next'
+import { composition } from '../board/composition-context'
+import { openMenu } from '../context-menu'
 import { computed, ref } from 'vue'
 import type { PageAnnotation } from '../../../shared/annotations'
 import { panelPoints } from '../../../shared/panel-geometry'
 import type { Layer, Page } from '../../../shared/model'
 import {
+  removeAnnotation,
   reviewAnnotation,
   selectAnnotation,
   selectedAnnotationId,
@@ -14,12 +18,35 @@ const props = defineProps<{
   page: Page
   layers: Layer[]
   zoom: number
+  annotate: boolean
   svg?: SVGSVGElement
 }>()
 
+const emit = defineEmits<{ edit: [id: string] }>()
+function pick(annotation: PageAnnotation) {
+  composition.inspectorHidden = false
+  composition.settingsPage = undefined
+  selectAnnotation(annotation.id)
+  props.svg?.closest<HTMLElement>('.board-composition-editor')?.focus({ preventScroll: true })
+}
+function edit(annotation: PageAnnotation) {
+  pick(annotation)
+  emit('edit', annotation.id)
+}
+function menu(event: MouseEvent, a: PageAnnotation) {
+  pick(a)
+  openMenu(event, [
+    { label: '编辑批注', run: () => edit(a) },
+    { label: '审稿对比', disabled: !a.candidateAssetIds.length, run: () => openReview(a) },
+    { label: '删除批注', danger: true, run: () => removeAnnotation(a.id, props.page.id) },
+  ])
+}
 const dragging = ref<{
   id: string
   panel?: Layer
+  clientX: number
+  clientY: number
+  moved: boolean
   startX: number
   startY: number
   originCenter: [number, number]
@@ -106,12 +133,16 @@ function startDrag(event: PointerEvent, annotation: PageAnnotation): void {
     return
   }
   event.stopPropagation()
-  selectAnnotation(annotation.id)
+  event.preventDefault()
+  pick(annotation)
   const panel = panelFor(annotation)
   const [startX, startY] = clientToPaper(event)
   ;(event.currentTarget as Element).setPointerCapture(event.pointerId)
   dragging.value = {
     id: annotation.id,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    moved: false,
     panel,
     startX,
     startY,
@@ -128,6 +159,12 @@ function moveDrag(event: PointerEvent): void {
     return
   }
   event.stopPropagation()
+  if (
+    !current.moved &&
+    Math.hypot(event.clientX - current.clientX, event.clientY - current.clientY) <= 5
+  )
+    return
+  current.moved = true
   const [x, y] = clientToPaper(event)
   const dx = x - current.startX
   const dy = y - current.startY
@@ -154,17 +191,22 @@ async function endDrag(event: PointerEvent, annotation: PageAnnotation): Promise
   }
   event.stopPropagation()
   dragging.value = undefined
-  const moved =
-    Math.abs(current.currentCenter[0] - current.originCenter[0]) > 0.001 ||
-    Math.abs(current.currentCenter[1] - current.originCenter[1]) > 0.001
-  if (moved) {
-    await updateAnnotation(annotation.id, {
-      region: {
-        ...annotation.region,
-        center: current.currentCenter,
-        ...(current.currentRect ? { rect: current.currentRect } : {}),
+  if (
+    current.moved &&
+    (current.currentCenter[0] !== current.originCenter[0] ||
+      current.currentCenter[1] !== current.originCenter[1])
+  ) {
+    await updateAnnotation(
+      annotation.id,
+      {
+        region: {
+          ...annotation.region,
+          center: current.currentCenter,
+          ...(current.currentRect ? { rect: current.currentRect } : {}),
+        },
       },
-    })
+      props.page.id,
+    )
   }
 }
 
@@ -210,7 +252,8 @@ defineExpose({ cancelGesture })
 
       <g
         v-else-if="annotation.region.shape === 'circle'"
-        pointer-events="none"
+        :pointer-events="annotate ? 'stroke' : 'none'"
+        @pointerdown.stop.prevent="pick(annotation)"
       >
         <circle
           :cx="toPageCoords(annotation, effectiveCenter(annotation), panel)[0]"
@@ -234,7 +277,8 @@ defineExpose({ cancelGesture })
             ? `translate(${panel.x} ${panel.y}) rotate(${panel.rotation} ${panel.width / 2} ${panel.height / 2})`
             : undefined
         "
-        pointer-events="none"
+        :pointer-events="annotate ? 'stroke' : 'none'"
+        @pointerdown.stop.prevent="pick(annotation)"
       >
         <rect
           :x="effectiveRect(annotation)![0] * (panel ? panel.width : page.width)"
@@ -254,6 +298,8 @@ defineExpose({ cancelGesture })
         :transform="`translate(${toPageCoords(annotation, effectiveCenter(annotation), panel)[0]} ${toPageCoords(annotation, effectiveCenter(annotation), panel)[1]})`"
         @pointerdown="startDrag($event, annotation)"
         @pointermove="moveDrag"
+        @contextmenu.stop.prevent="menu($event, annotation)"
+        @pointercancel="cancelGesture"
         @pointerup="endDrag($event, annotation)"
         @dblclick.stop="openReview(annotation)"
       >
@@ -274,11 +320,78 @@ defineExpose({ cancelGesture })
           {{ annotation.index }}
         </text>
       </g>
+      <g
+        v-if="annotation.id === selectedAnnotationId"
+        :transform="`translate(${toPageCoords(annotation, effectiveCenter(annotation), panel)[0]} ${toPageCoords(annotation, effectiveCenter(annotation), panel)[1]}) scale(${1 / zoom})`"
+      >
+        <foreignObject
+          :x="
+            toPageCoords(annotation, effectiveCenter(annotation), panel)[0] * zoom + 76 >
+            page.width * zoom
+              ? -76
+              : 18
+          "
+          :y="
+            Math.min(
+              -1,
+              Math.max(
+                -28,
+                -toPageCoords(annotation, effectiveCenter(annotation), panel)[1] * zoom,
+              ),
+            )
+          "
+          width="58"
+          height="28"
+        >
+          <div
+            class="pin-actions"
+            @pointerdown.stop
+            @dblclick.stop
+          >
+            <button
+              title="编辑批注"
+              aria-label="编辑批注"
+              @click.stop="edit(annotation)"
+            >
+              <Pencil :size="13" />
+            </button>
+            <button
+              title="删除批注"
+              aria-label="删除批注"
+              @click.stop="removeAnnotation(annotation.id, page.id)"
+            >
+              <Trash2 :size="13" />
+            </button>
+          </div>
+        </foreignObject>
+      </g>
     </g>
   </g>
 </template>
 
 <style scoped lang="less">
+.pin-actions {
+  display: flex;
+  width: fit-content;
+  padding: 2px;
+  background: #27252b;
+  border-radius: 12px;
+}
+
+.pin-actions button {
+  width: 24px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  color: #efdee6;
+  border: 0;
+  background: transparent;
+}
+
+.pin-actions button:last-child {
+  color: #ee899a;
+}
+
 .annotation-pin {
   cursor: grab;
 

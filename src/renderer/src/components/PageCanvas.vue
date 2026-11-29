@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
+import { reframedMask } from '../../../shared/breakout'
 import { resolvedArtwork } from '../../../shared/layers'
 import { sharedGutters, adjustGutter, type SharedGutter } from '../../../shared/shared-gutter'
 import { imageViewport } from '../../../shared/regions'
 import { annotationHitPanel } from '../../../shared/annotations'
-import { defaultTail } from '../../../shared/balloon-geometry'
+import { defaultMotion, motionPath } from '../../../shared/motion-lines'
+import { LockKeyhole } from 'lucide-vue-next'
+import { balloonPath, defaultTail } from '../../../shared/balloon-geometry'
 import { makeLayer, type Layer, type Page } from '../../../shared/model'
 import {
   activeRegion,
@@ -15,14 +18,15 @@ import {
   page,
   run,
   selected,
+  selectAnnotation,
   showAnnotations,
   state,
 } from '../editor'
-import { bindingEdge } from '../../../shared/book-spreads'
+import { bindingEdge, bindingSafetyWidth } from '../../../shared/book-spreads'
 import { draftFrame } from '../../../shared/draft-studio'
 import LayerVisual from './LayerVisual.vue'
-import PanelClips from './PanelClips.vue'
-import LayerArtwork from './LayerArtwork.vue'
+import BreakoutEditor from './BreakoutEditor.vue'
+import ArtworkSurface from './ArtworkSurface.vue'
 import AnnotationOverlay from './AnnotationOverlay.vue'
 import { isLayerLocked, isLayerVisible } from '../../../shared/layers'
 import { layerMenu, openMenu, pasteMenuItem, type MenuItem } from '../context-menu'
@@ -35,9 +39,18 @@ import {
   resizeLayerFromVisibleHandle,
   splitPanel,
   visibleLocalBounds,
+  type ResizeHandle,
   type Point,
 } from '../../../shared/panel-geometry'
-import type { CompositionTool } from '../board/composition-context'
+import { buildTemplatePanels } from '../../../shared/panel-templates'
+import { applyTemplate } from '../../../shared/panel-actions'
+import {
+  startTransform,
+  transformedLayers,
+  transformAction,
+  type TransformSession,
+} from '../../../shared/free-transform'
+import { composition, type CompositionTool } from '../board/composition-context'
 
 const props = defineProps<{
   tool: CompositionTool
@@ -47,6 +60,7 @@ const props = defineProps<{
   boardZoom?: number
 }>()
 const emit = defineEmits<{
+  inspect: [kind: 'text' | 'annotation', id: string]
   'update:tool': [value: CompositionTool]
 }>()
 
@@ -65,27 +79,103 @@ const gesture = ref<{
   layer?: Layer
   revision: number
   handle?: ShapeHandle
-  resizeHandle?: 'nw' | 'ne' | 'se' | 'sw'
+  resizeHandle?: ResizeHandle | 'rotate'
+  pointerStart?: Point
+  moving?: boolean
   gutter?: SharedGutter
   delta?: number
   end?: Point
 }>()
 
 const gutterLayers = ref<Layer[]>()
+const session = shallowRef<TransformSession>()
+const draft = ref<Layer>()
+let transformRevision = 0
+const templateFrames = computed(() => {
+  const p = page.value
+  const t = composition.templatePreview
+  if (!p || !t || t.pageId !== p.id) return []
+  return buildTemplatePanels(p, t.templateId, { gap: props.splitGap }).map((frame) =>
+    makeLayer('panel', frame),
+  )
+})
+const mappedPreview = computed(() => {
+  const p = page.value
+  const t = composition.templatePreview
+  if (!p || !t || t.pageId !== p.id || t.mode !== 'remap') return
+  const copy = structuredClone(toRaw(p))
+  applyTemplate(copy, { type: 'panel.apply-template', ...t, gap: props.splitGap })
+  return copy.layers
+})
 const layers = computed(() => {
-  if (!page.value || !state.value) {
-    return []
-  }
-  let source = page.value.layers
+  if (!page.value || !state.value) return []
+  let source = mappedPreview.value ?? page.value.layers
   if (gesture.value?.gutter && gutterLayers.value) source = gutterLayers.value
-  else if (preview.value)
+  else if (session.value && draft.value) {
+    const updates = new Map(
+      transformedLayers(session.value, preview.value ?? draft.value).map((l) => [l.id, l]),
+    )
+    source = source.map((l) => updates.get(l.id) ?? l)
+  } else if (preview.value)
     source = source.map((l) => (l.id === preview.value?.id ? preview.value : l))
   return resolvedArtwork({ ...page.value, layers: source }, state.value.project.assets, 'final')
 })
 
 const selection = computed(() => {
+  if (session.value) return preview.value ?? draft.value
   const id = preview.value?.id ?? selected.value?.id
   return layers.value.find((l) => l.id === id) ?? preview.value ?? selected.value
+})
+const locked = computed(
+  () => !!(page.value && selected.value && isLayerLocked(page.value.layers, selected.value)),
+)
+function beginTransform() {
+  composition.transforming = true
+}
+function prepareTransform() {
+  if (!page.value || !selected.value || !state.value || state.value.busy) return
+  const next = startTransform(toRaw(page.value.layers), selected.value.id)
+  if (!next) return
+  cancel()
+  framing.value = undefined
+  composition.templatePreview = undefined
+  emit('update:tool', 'select')
+  session.value = next
+  draft.value = next.draft
+  transformRevision = state.value.project.revision
+  viewport.value?.closest<HTMLElement>('.board-composition-editor')?.focus({ preventScroll: true })
+}
+function endTransform(commit = false) {
+  if (!session.value) return
+  flushMove()
+  const current = session.value
+  current.draft = preview.value ?? draft.value ?? current.original
+  const action = commit && page.value ? transformAction(current, page.value.id) : undefined
+  composition.transforming = false
+  if (action) void execute(action, transformRevision)
+}
+watch(
+  () => composition.transforming,
+  (active) => {
+    if (active) {
+      prepareTransform()
+      if (!session.value) composition.transforming = false
+    } else if (session.value) {
+      session.value = undefined
+      draft.value = undefined
+      cancel()
+    }
+  },
+  { flush: 'sync' },
+)
+watch([() => selected.value?.id, () => page.value?.id, () => props.tool, locked], () => {
+  if (selected.value?.id !== framing.value || props.tool !== 'select' || locked.value)
+    framing.value = undefined
+  if (
+    session.value &&
+    (selected.value?.id !== session.value.original.id || locked.value || props.tool !== 'select')
+  )
+    endTransform()
 })
 // Draft artwork can still be inspected from the layer tree without entering the final render.
 const selectedDraft = computed(() =>
@@ -97,9 +187,19 @@ const selectedDraft = computed(() =>
     : undefined,
 )
 const selectionBounds = computed(() =>
-  selection.value && selection.value.kind !== 'group'
-    ? visibleLocalBounds(selection.value)
-    : undefined,
+  selection.value ? visibleLocalBounds(selection.value) : undefined,
+)
+const inkBounds = ref<DOMRect>()
+watch(
+  [selection, canvas, () => props.tool, () => composition.transforming],
+  () => {
+    const l = selection.value
+    inkBounds.value = undefined
+    if (!l || composition.transforming || !['text', 'effect'].includes(l.kind)) return
+    const visual = canvas.value?.querySelector<SVGGElement>(`[data-layer="${l.id}"] > g > g`)
+    if (visual) inkBounds.value = visual.getBBox()
+  },
+  { flush: 'post' },
 )
 const selectionHandles = computed(() => {
   const b = selectionBounds.value
@@ -107,6 +207,10 @@ const selectionHandles = computed(() => {
     return []
   }
   return [
+    { id: 'n' as const, x: (b.minX + b.maxX) / 2, y: b.minY, cursor: 'ns-resize' },
+    { id: 's' as const, x: (b.minX + b.maxX) / 2, y: b.maxY, cursor: 'ns-resize' },
+    { id: 'e' as const, x: b.maxX, y: (b.minY + b.maxY) / 2, cursor: 'ew-resize' },
+    { id: 'w' as const, x: b.minX, y: (b.minY + b.maxY) / 2, cursor: 'ew-resize' },
     { id: 'nw' as const, x: b.minX, y: b.minY, cursor: 'nwse-resize' },
     { id: 'ne' as const, x: b.maxX, y: b.minY, cursor: 'nesw-resize' },
     { id: 'se' as const, x: b.maxX, y: b.maxY, cursor: 'nwse-resize' },
@@ -120,18 +224,17 @@ const spineGuide = computed(() => {
   if (!props.showGuides || !state.value || !page.value) return
   const edge = bindingEdge(state.value.project, page.value.id)
   if (!edge) return
-  const width = Math.min(page.value.width / 2, trimInset.value + (6 * page.value.dpi) / 25.4)
+  const width = bindingSafetyWidth(page.value)
   return {
     x: edge === 'left' ? 0 : page.value.width - width,
     width,
     line: edge === 'left' ? width : page.value.width - width,
   }
 })
-const panels = computed(() => layers.value.filter((layer) => layer.kind === 'panel'))
+
 const svgWidth = computed(() => (page.value?.width ?? 1200) * props.zoom)
 const svgHeight = computed(() => (page.value?.height ?? 1800) * props.zoom)
 const interactionZoom = computed(() => props.zoom * (props.boardZoom ?? 1))
-const clipPrefix = computed(() => `inline-${page.value?.id}-`)
 
 function point(event: { clientX: number; clientY: number }): DOMPoint {
   const matrix = canvas.value?.getScreenCTM()
@@ -154,6 +257,22 @@ const splitPreview = computed(() => {
 })
 const gutters = computed(() => (page.value ? sharedGutters(page.value.layers) : []))
 const dropPanel = ref<Layer>()
+const dropPage = ref(false)
+function presetHit(event: PointerEvent, whole: boolean) {
+  const svg = canvas.value
+  const hit = document.elementFromPoint(event.clientX, event.clientY)
+  clearPreset()
+  if (!svg || !hit || !svg.contains(hit) || !page.value) return
+  const { x, y } = point(event)
+  if (x < 0 || y < 0 || x > page.value.width || y > page.value.height) return
+  dropPage.value = whole
+  if (!whole) dropPanel.value = annotationHitPanel(page.value, x, y)?.panel
+  return { x, y, panel: dropPanel.value }
+}
+function clearPreset() {
+  dropPage.value = false
+  dropPanel.value = undefined
+}
 const framing = ref<string>()
 function hoverAsset(clientX?: number, clientY?: number) {
   dropPanel.value = undefined
@@ -191,9 +310,11 @@ function beginGutter(e: PointerEvent, g: SharedGutter) {
   }
 }
 function beginFraming(e: MouseEvent) {
-  if (props.tool !== 'select') return
+  if (props.tool !== 'select' || composition.transforming || composition.templatePreview) return
   const id = (e.target as Element).closest('[data-layer]')?.getAttribute('data-layer')
   const l = page.value?.layers.find((l) => l.id === id)
+  if (l && (l.kind === 'text' || l.kind === 'balloon') && !isLayerLocked(page.value!.layers, l))
+    emit('inspect', 'text', l.id)
   if (l?.kind === 'image' && l.parentId && !isLayerLocked(page.value!.layers, l)) {
     framing.value = framing.value === id ? undefined : id!
     if (framing.value) notice.value = '拖动平移取景，按住 Shift 拖动缩放，双击结束'
@@ -280,9 +401,26 @@ function menu(event: MouseEvent): void {
     if (selected.value?.id !== layer.id) {
       void execute({ type: 'selection.set', id: layer.id })
     }
-    openMenu(event, [...annotationItems, ...layerMenu(layer)])
+    openMenu(event, [
+      {
+        label: '自由变换 (Ctrl+T)',
+        disabled: isLayerLocked(page.value!.layers, layer) || !!state.value?.busy,
+        run: async () => {
+          if (selected.value?.id !== layer.id)
+            await execute({ type: 'selection.set', id: layer.id })
+          if (selected.value?.id === layer.id) beginTransform()
+        },
+      },
+      ...annotationItems,
+      ...layerMenu(layer),
+    ])
   } else {
     openMenu(event, [
+      {
+        label: '自由变换 (Ctrl+T)',
+        disabled: !selected.value || locked.value || !!state.value?.busy,
+        run: beginTransform,
+      },
       ...annotationItems,
       pasteMenuItem(),
       { label: '选择工具', shortcut: 'V', run: () => emit('update:tool', 'select') },
@@ -308,17 +446,21 @@ async function placeText(kind: 'text' | 'balloon', targetPage: Page, position: D
   await execute({ type: 'layer.add', pageId: targetPage.id, layer })
 }
 
-function down(event: PointerEvent, layer?: Layer, resize = false): void {
+function down(event: PointerEvent, layer?: Layer): void {
   if (event.button !== 0 || !state.value || state.value.busy || !canvas.value || !page.value) {
     return
   }
   event.stopPropagation()
+  viewport.value?.closest<HTMLElement>('.board-composition-editor')?.focus({ preventScroll: true })
+  if (composition.templatePreview) return
+  composition.settingsPage = undefined
+  if (layer) composition.inspectorHidden = false
   const location = point(event)
   if (props.tool === 'text' || props.tool === 'balloon') {
     void placeText(props.tool, page.value, location)
     return
   }
-  canvas.value.setPointerCapture(event.pointerId)
+  if (props.tool !== 'select') canvas.value.setPointerCapture(event.pointerId)
   window.chiyo.setEditing(true)
 
   const currentPageId = page.value.id
@@ -415,12 +557,17 @@ function down(event: PointerEvent, layer?: Layer, resize = false): void {
   }
 
   if (!layer) {
+    selectAnnotation(undefined)
+    endTransform()
     void execute({ type: 'selection.set', id: null })
     window.chiyo.setEditing(false)
     return
   }
   if (selected.value?.id !== layer.id) {
+    endTransform()
+    window.chiyo.setEditing(false)
     void execute({ type: 'selection.set', id: layer.id })
+    return
   }
   if (isLayerLocked(page.value.layers, layer)) {
     window.chiyo.setEditing(false)
@@ -430,10 +577,11 @@ function down(event: PointerEvent, layer?: Layer, resize = false): void {
     window.chiyo.setEditing(false)
     return
   }
-  let mode = resize ? 'resize' : 'move'
+  let mode = 'move'
   if (layer.id === framing.value) mode = event.shiftKey ? 'frame-zoom' : 'frame-pan'
   gesture.value = {
     mode,
+    pointerStart: [event.clientX, event.clientY],
     pageId: currentPageId,
     startX: location.x,
     startY: location.y,
@@ -446,7 +594,7 @@ function down(event: PointerEvent, layer?: Layer, resize = false): void {
 function beginVisibleResize(
   event: PointerEvent,
   layer: Layer,
-  handle: 'nw' | 'ne' | 'se' | 'sw',
+  handle: ResizeHandle | 'rotate',
 ): void {
   if (
     !page.value ||
@@ -542,6 +690,9 @@ function applyMove(event: PointerEvent): void {
       [location.x, location.y],
       current.mode === 'frame-zoom',
     )
+    const asset = state.value?.project.assets.find((a) => a.id === current.layer?.assetId)
+    if (asset && current.layer.breakoutMask)
+      preview.value.breakoutMask = reframedMask(current.layer, preview.value, asset)
   } else if (current.mode === 'knife') {
     let end: Point = [location.x, location.y]
     if (event.shiftKey) {
@@ -565,15 +716,37 @@ function applyMove(event: PointerEvent): void {
     preview.value.y = Math.min(current.startY, location.y)
     preview.value.width = Math.max(8, Math.abs(deltaX))
     preview.value.height = Math.max(8, Math.abs(deltaY))
-  } else if (current.mode === 'visible-resize' && current.resizeHandle) {
+  } else if (current.resizeHandle === 'rotate') {
+    const cx = current.layer.x + current.layer.width / 2
+    const cy = current.layer.y + current.layer.height / 2
+    const angle =
+      Math.atan2(location.y - cy, location.x - cx) -
+      Math.atan2(current.startY - cy, current.startX - cx)
+    preview.value.rotation = (current.layer.rotation + (angle * 180) / Math.PI) % 360
+  } else if (current.resizeHandle) {
+    const proportional =
+      current.layer.kind === 'group' || (current.layer.kind === 'image' && !event.shiftKey)
     Object.assign(
       preview.value,
-      resizeLayerFromVisibleHandle(current.layer, current.resizeHandle, [location.x, location.y]),
+      resizeLayerFromVisibleHandle(
+        current.layer,
+        current.resizeHandle,
+        [location.x, location.y],
+        proportional,
+      ),
     )
-  } else if (current.mode === 'resize') {
-    preview.value.width = Math.max(8, current.layer.width + deltaX)
-    preview.value.height = Math.max(8, current.layer.height + deltaY)
   } else {
+    if (
+      !current.moving &&
+      current.pointerStart &&
+      Math.hypot(
+        event.clientX - current.pointerStart[0],
+        event.clientY - current.pointerStart[1],
+      ) <= 5
+    )
+      return
+    current.moving = true
+    canvas.value?.setPointerCapture(event.pointerId)
     preview.value.x = Math.round(current.layer.x + deltaX)
     preview.value.y = Math.round(current.layer.y + deltaY)
   }
@@ -592,6 +765,12 @@ async function up(event: PointerEvent): Promise<void> {
     canvas.value.releasePointerCapture(event.pointerId)
   }
 
+  if (session.value && result) {
+    draft.value = result
+    preview.value = undefined
+    window.chiyo.setEditing(false)
+    return
+  }
   if (current.mode === 'annotate' && page.value) {
     const endX = current.end?.[0] ?? current.startX
     const endY = current.end?.[1] ?? current.startY
@@ -692,6 +871,7 @@ async function up(event: PointerEvent): Promise<void> {
         patch: {
           shape: result.shape,
           vertices: result.vertices,
+          balloonStyle: result.balloonStyle,
           outline: result.outline,
           tails: result.tails,
           lobes: result.lobes,
@@ -816,11 +996,20 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  endTransform()
   cancel()
   delete (window as Partial<Window>).chiyoCanvasPoints
 })
 
-defineExpose({ cancelGesture, hoverAsset, point })
+defineExpose({
+  presetHit,
+  clearPreset,
+  cancelGesture,
+  hoverAsset,
+  point,
+  beginTransform,
+  endTransform,
+})
 </script>
 
 <template>
@@ -858,13 +1047,8 @@ defineExpose({ cancelGesture, hoverAsset, point })
           :height="page.height"
           fill="#ffffff"
         />
-        <PanelClips
-          :panels="panels"
-          :prefix="clipPrefix"
-        />
-        <LayerArtwork
+        <ArtworkSurface
           :layers="layers"
-          :clip-prefix="clipPrefix"
           interactive
           @down="down"
         />
@@ -937,7 +1121,7 @@ defineExpose({ cancelGesture, hoverAsset, point })
           :zoom="interactionZoom"
         />
         <g
-          v-if="tool === 'select'"
+          v-if="tool === 'select' && !composition.transforming && !composition.templatePreview"
           data-editor-only="true"
         >
           <line
@@ -953,6 +1137,16 @@ defineExpose({ cancelGesture, hoverAsset, point })
             @pointerdown.stop="beginGutter($event, g)"
           />
         </g>
+        <rect
+          v-if="dropPage"
+          data-editor-only="true"
+          :width="page.width"
+          :height="page.height"
+          fill="#e87ca014"
+          stroke="#e87ca0"
+          :stroke-width="5 / interactionZoom"
+          pointer-events="none"
+        />
         <polygon
           v-if="dropPanel"
           data-editor-only="true"
@@ -966,10 +1160,7 @@ defineExpose({ cancelGesture, hoverAsset, point })
         <ShapeHandles
           v-if="
             selection &&
-            (tool === 'nodes' ||
-              (tool === 'select' &&
-                (selection.soundCurve ||
-                  (selection.kind === 'effect' && selection.effect === 'action')))) &&
+            tool === 'nodes' &&
             isLayerVisible(layers, selection) &&
             !isLayerLocked(layers, selection)
           "
@@ -1028,40 +1219,87 @@ defineExpose({ cancelGesture, hoverAsset, point })
           v-if="
             selection &&
             selectionBounds &&
-            selection.kind !== 'group' &&
             isLayerVisible(layers, selection) &&
-            tool === 'select'
+            (tool === 'select' || (tool === 'nodes' && locked)) &&
+            !composition.templatePreview
           "
           :transform="`translate(${selection.x} ${selection.y}) rotate(${selection.rotation} ${selection.width / 2} ${selection.height / 2})`"
           data-editor-only="true"
+          fill="none"
+          :stroke="locked ? '#b999a6' : '#e87ca0'"
+          :stroke-width="1.25 / interactionZoom"
+          pointer-events="none"
         >
           <polygon
-            v-if="selection.kind === 'panel'"
+            v-if="!composition.transforming && selection.kind === 'panel'"
             :points="panelPoints(selection)"
-            fill="none"
-            stroke="#e87ca0"
-            :stroke-width="2 / interactionZoom"
-            pointer-events="none"
+          />
+          <path
+            v-else-if="!composition.transforming && selection.kind === 'balloon'"
+            :d="balloonPath(selection)"
+          />
+          <path
+            v-else-if="
+              !composition.transforming &&
+              selection.kind === 'effect' &&
+              selection.effect === 'action'
+            "
+            :d="
+              motionPath(
+                selection.motion ?? defaultMotion(),
+                selection.width,
+                selection.height,
+                selection.strokeWidth,
+              )
+            "
           />
           <rect
+            v-else-if="inkBounds && !composition.transforming"
+            :x="inkBounds.x"
+            :y="inkBounds.y"
+            :width="inkBounds.width"
+            :height="inkBounds.height"
+          />
+          <polyline
+            v-else-if="!composition.transforming && selection.kind === 'stroke'"
+            :points="selection.points.map((p) => p.join(',')).join(' ')"
+          />
+          <rect
+            v-else
             :x="selectionBounds.minX"
             :y="selectionBounds.minY"
             :width="selectionBounds.width"
             :height="selectionBounds.height"
-            fill="none"
-            stroke="#db7690"
-            :stroke-width="(selection.kind === 'panel' ? 1 : 1.5) / interactionZoom"
-            :stroke-dasharray="
-              selection.kind === 'panel'
-                ? `${5 / interactionZoom} ${4 / interactionZoom}`
-                : undefined
-            "
-            pointer-events="none"
+            :pointer-events="composition.transforming ? 'all' : 'none'"
+            @pointerdown="down($event, selection)"
           />
-          <template v-if="!isLayerLocked(layers, selection)">
+          <LockKeyhole
+            v-if="locked"
+            :x="selectionBounds.minX"
+            :y="selectionBounds.minY"
+            :size="14 / interactionZoom"
+          />
+          <template v-if="composition.transforming && !locked">
+            <line
+              :x1="(selectionBounds.minX + selectionBounds.maxX) / 2"
+              :x2="(selectionBounds.minX + selectionBounds.maxX) / 2"
+              :y1="selectionBounds.minY"
+              :y2="selectionBounds.minY - 20 / interactionZoom"
+            />
+            <circle
+              :cx="(selectionBounds.minX + selectionBounds.maxX) / 2"
+              :cy="selectionBounds.minY - 20 / interactionZoom"
+              :r="5 / interactionZoom"
+              fill="white"
+              pointer-events="all"
+              cursor="grab"
+              aria-label="旋转"
+              @pointerdown="beginVisibleResize($event, selection, 'rotate')"
+            />
             <rect
               v-for="handle in selectionHandles"
               :key="handle.id"
+              pointer-events="all"
               :x="handle.x - 5 / interactionZoom"
               :y="handle.y - 5 / interactionZoom"
               :width="10 / interactionZoom"
@@ -1074,6 +1312,22 @@ defineExpose({ cancelGesture, hoverAsset, point })
             />
           </template>
         </g>
+        <g
+          v-if="templateFrames.length"
+          data-editor-only="true"
+          aria-label="分镜模板预览"
+          pointer-events="none"
+          fill="#ff76ad"
+          fill-opacity="0.07"
+          stroke="#ff67a5"
+          :stroke-width="2 / interactionZoom"
+        >
+          <polygon
+            v-for="frame in templateFrames"
+            :key="frame.readingOrder ?? 0"
+            :points="panelPoints(frame, true)"
+          />
+        </g>
         <AnnotationOverlay
           v-if="showAnnotations && page.annotations?.length"
           ref="annotationOverlay"
@@ -1081,6 +1335,15 @@ defineExpose({ cancelGesture, hoverAsset, point })
           :layers="layers"
           :zoom="interactionZoom"
           :svg="canvas"
+          :annotate="tool === 'annotate'"
+          @edit="emit('inspect', 'annotation', $event)"
+        />
+        <BreakoutEditor
+          v-if="tool === 'breakout' && selection?.kind === 'image' && selection.parentId && !locked"
+          :key="selection.id"
+          :page="page"
+          :layer="selection"
+          :zoom="interactionZoom"
         />
       </svg>
     </div>

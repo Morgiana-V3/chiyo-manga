@@ -13,7 +13,9 @@ import WorkspaceLeftDock, { type WorkspacePanel as Panel } from './WorkspaceLeft
 import AnnotationQueueBar from './AnnotationQueueBar.vue'
 import { composition, openCompositionEditor } from '../board/composition-context'
 import { compositionLocation } from '../session'
-import { selectAnnotation } from '../editor'
+import { manuscriptPageRows } from '../../../shared/model'
+import { selectAnnotation, showAnnotations } from '../editor'
+import CompositionInspectorPanel from './CompositionInspectorPanel.vue'
 import InfiniteBoard from './InfiniteBoard.vue'
 import WorkspaceAgent from './WorkspaceAgent.vue'
 
@@ -57,6 +59,15 @@ const { startElementDrag, startAssetDrag, suppressDragClick, cancelElementDrag }
 const { project, items, itemTitle, itemMeta, pageById } = useBoardItems(() => props.boardId)
 const canvasKey = computed(() => `${project.value?.id}:${props.boardId ?? 'default'}`)
 const hasElements = computed(() => !!items.value.length)
+const pageOrder = computed(
+  () =>
+    new Map(
+      (project.value ? manuscriptPageRows(project.value) : []).map(({ page }, index) => [
+        page.id,
+        index,
+      ]),
+    ),
+)
 const outline = computed(() =>
   [...items.value].reverse().map((item) => {
     let meta = itemMeta(item) ?? ''
@@ -82,6 +93,8 @@ const outline = computed(() =>
       title: itemTitle(item),
       kind: item.kind,
       meta,
+      locked: item.locked,
+      pageIndex: item.kind === 'page' ? pageOrder.value.get(item.pageId) : undefined,
       thumbnail: asset && assetUrl(asset),
     }
   }),
@@ -145,9 +158,6 @@ const compositions = computed(() =>
     .filter((item) => item.kind === 'page')
     .map((item) => ({ itemId: item.id, pageId: item.pageId, title: itemTitle(item) })),
 )
-const compositionOptions = computed(() =>
-  compositions.value.map((item) => ({ value: item.itemId, label: item.title })),
-)
 const layerCompositionId = ref('')
 const memoryKey = computed(() => 'chiyo.layers.' + canvasKey.value)
 watch(
@@ -172,6 +182,8 @@ function updateEditingComposition(composition?: EditingComposition) {
   }
 }
 function selectItem(id?: string) {
+  composition.inspectPage = undefined
+  composition.settingsPage = undefined
   selectedId.value = id
   if (id && compositions.value.some((item) => item.itemId === id)) {
     chooseComposition(id)
@@ -252,14 +264,23 @@ watch(
       return
     }
     chooseComposition(target.itemId)
-    if (target.annotationId) panel.value = 'layers'
+    if (target.annotationId || target.layerId) panel.value = 'layers'
     await canvas.editComposition(target.itemId)
     if (
       board.value === canvas &&
       target.annotationId &&
       pageById(project.value!.activePageId)?.annotations?.some((a) => a.id === target.annotationId)
-    )
+    ) {
+      showAnnotations.value = true
       selectAnnotation(target.annotationId)
+    } else if (
+      board.value === canvas &&
+      target.layerId &&
+      pageById(project.value!.activePageId)?.layers.some((l) => l.id === target.layerId)
+    ) {
+      selectAnnotation(undefined)
+      await execute({ type: 'selection.set', id: target.layerId })
+    }
   },
   { flush: 'post' },
 )
@@ -284,12 +305,11 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
       <WorkspaceLeftDock
         :panel="panel ?? lastPanel"
         :editing="layerComposition"
-        :compositions="compositionOptions"
         :outline="outline"
         :selected-ids="selectedIds"
         :board-id="boardId"
         :placement-selection="!!assetDestination"
-        @choose="chooseComposition"
+        @toggle-lock="board?.toggleLock($event)"
         @focus="focusElement"
         @row-menu="(event, id) => board?.outlineMenu(event, id)"
         @switch="switchPanel"
@@ -385,6 +405,11 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
         @browse-assets="browseAssets"
         @editing-composition="updateEditingComposition"
         @toggle-layers="togglePanel('layers')"
+      />
+      <CompositionInspectorPanel
+        :editing="layerComposition"
+        :card-locked="items.find((i) => i.id === layerCompositionId)?.locked"
+        :right="agentOpen ? docks.right.value + 24 : 12"
       />
       <AnnotationQueueBar :style="{ right: agentOpen ? docks.right.value + 24 + 'px' : '0' }" />
       <Transition name="dialog-popup"

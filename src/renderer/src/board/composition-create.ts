@@ -1,14 +1,94 @@
 import { makeLayer, type Layer } from '../../../shared/model'
+import { balloonStyles, defaultTail } from '../../../shared/balloon-geometry'
+import {
+  buildTemplatePanels,
+  templateIds,
+  templateNames,
+  type TemplateId,
+} from '../../../shared/panel-templates'
+import { isLayerLocked } from '../../../shared/layers'
 import { defaultSoundCurve } from '../../../shared/sound-lettering'
 import { defaultMotion } from '../../../shared/motion-lines'
-import { execute, page, selected } from '../editor'
+import { execute, page, selected, notice } from '../editor'
 import { composition } from './composition-context'
-function create(effect: Layer['effect'] | 'sound', preset = 0) {
+
+type Style = NonNullable<Layer['balloonStyle']>
+export type Preset =
+  | { kind: 'template'; id: TemplateId; label: string }
+  | { kind: 'balloon'; id: Style; label: string }
+  | { kind: 'sound'; id: 'impact' | 'slant' | 'ambient'; label: string; text: string }
+  | { kind: 'effect'; id: Layer['effect']; label: string }
+export type PresetHit = { x: number; y: number; panel?: Layer }
+
+export const presets: Preset[] = [
+  ...templateIds.map((id) => ({ kind: 'template' as const, id, label: templateNames[id] })),
+  ...(Object.keys(balloonStyles) as Style[]).map((id) => ({
+    kind: 'balloon' as const,
+    id,
+    label: balloonStyles[id],
+  })),
+  { kind: 'sound', id: 'impact', label: '冲击黑字白边', text: '轰隆' },
+  { kind: 'sound', id: 'slant', label: '斜向大拟声', text: '砰！' },
+  { kind: 'sound', id: 'ambient', label: '渐弱环境音', text: '沙沙沙' },
+  ...(['tone', 'speed', 'focus', 'action'] as const).map((id, i) => ({
+    kind: 'effect' as const,
+    id,
+    label: ['网点', '平行速度线', '放射集中线', '接触动作线'][i],
+  })),
+]
+
+function presetLayer(preset: Exclude<Preset, { kind: 'template' }>, width: number, height: number) {
+  const size = { width, height, x: 0, y: 0, name: preset.label }
+  if (preset.kind === 'balloon')
+    return makeLayer('balloon', {
+      ...size,
+      balloonStyle: preset.id,
+      tails: [defaultTail()],
+      text: '在这里输入对白',
+      textPadding: 14,
+      autoFit: true,
+    })
+  if (preset.kind === 'sound')
+    return makeLayer('text', {
+      ...size,
+      text: preset.text,
+      soundCurve: defaultSoundCurve(preset.id),
+      fontSize: Math.max(8, Math.min(180, width * 0.18)),
+      fill: '#171717',
+      stroke: '#171717',
+    })
+  return makeLayer('effect', {
+    ...size,
+    effect: preset.id,
+    fill: '#171717',
+    motion: preset.id === 'action' ? defaultMotion() : undefined,
+  })
+}
+
+export function presetPreview(preset: Preset) {
+  if (preset.kind === 'template')
+    return buildTemplatePanels({ width: 120, height: 160, margin: 5 }, preset.id, { gap: 4 }).map(
+      (frame) =>
+        makeLayer('panel', { ...frame, fill: '#dad7d9', stroke: '#363339', strokeWidth: 2 }),
+    )
+  const layer = presetLayer(preset, 120, 70)
+  if (preset.kind === 'balloon') layer.text = ''
+  return [layer]
+}
+
+export function createPreset(preset: Exclude<Preset, { kind: 'template' }>, hit?: PresetHit) {
   const p = page.value
   if (!p) return
-  const panel = p.layers.find(
-    (l) => l.kind === 'panel' && (l.id === selected.value?.id || l.id === selected.value?.parentId),
-  )
+  const panel = hit
+    ? hit.panel
+    : p.layers.find(
+        (l) =>
+          l.kind === 'panel' && (l.id === selected.value?.id || l.id === selected.value?.parentId),
+      )
+  if (panel && isLayerLocked(p.layers, panel)) {
+    notice.value = '请先解锁漫画格'
+    return
+  }
   const frame = panel ?? {
     x: p.margin,
     y: p.margin,
@@ -16,50 +96,36 @@ function create(effect: Layer['effect'] | 'sound', preset = 0) {
     height: p.height - 2 * p.margin,
     rotation: 0,
   }
-  const base = {
-    x: frame.x,
-    y: frame.y,
-    width: frame.width,
-    height: frame.height,
-    rotation: frame.rotation,
-    parentId: panel?.id,
-    folderId: panel?.folderId,
-  }
-  let layer: Layer
-  if (effect === 'sound') {
-    const curve = defaultSoundCurve((['impact', 'slant', 'ambient'] as const)[preset])
-    layer = makeLayer('text', {
-      ...base,
-      x: base.x + base.width * 0.15,
-      y: base.y + base.height * 0.22,
-      width: Math.max(8, base.width * 0.7),
-      height: Math.max(8, base.height * 0.35),
-      name: '弧线拟声字',
-      text: ['轰隆', '砰！', '沙沙沙'][preset],
-      fontSize: Math.max(8, Math.min(180, base.width * 0.12)),
-      soundCurve: curve,
-      fill: '#171717',
-      stroke: '#171717',
-    })
-  } else
-    layer = makeLayer('effect', {
-      ...base,
-      name: { tone: '网点', speed: '速度线', focus: '集中线', action: '动作线' }[effect],
-      effect,
-      fill: '#171717',
-      motion: effect === 'action' ? defaultMotion() : undefined,
-    })
+  const width = Math.max(
+    8,
+    preset.kind === 'balloon'
+      ? Math.min(250, frame.width)
+      : frame.width * (preset.kind === 'sound' ? 0.7 : 1),
+  )
+  const height = Math.max(
+    8,
+    preset.kind === 'balloon'
+      ? Math.min(160, frame.height)
+      : frame.height * (preset.kind === 'sound' ? 0.35 : 1),
+  )
+  const layer = presetLayer(preset, width, height)
+  layer.x = hit ? hit.x - width / 2 : frame.x + (frame.width - width) / 2
+  layer.y = hit
+    ? hit.y - height / 2
+    : frame.y + (preset.kind === 'sound' ? frame.height * 0.22 : (frame.height - height) / 2)
+  layer.rotation = frame.rotation
+  layer.parentId = panel?.id
+  layer.folderId = panel?.folderId
   composition.tool = 'select'
-  void execute({ type: 'layer.add', pageId: p.id, layer })
+  composition.transforming = false
+  composition.templatePreview = undefined
+  return execute({ type: 'layer.add', pageId: p.id, layer })
 }
 export function creationOptions(kind: 'sound' | 'effect') {
-  return kind === 'sound'
-    ? ['冲击黑字白边', '斜向大拟声', '渐弱环境音'].map((label, i) => ({
-        label,
-        run: () => create('sound', i),
-      }))
-    : (['tone', 'speed', 'focus', 'action'] as const).map((id, i) => ({
-        label: ['网点', '平行速度线', '放射集中线', '接触动作线'][i],
-        run: () => create(id),
-      }))
+  return presets
+    .filter((preset) => preset.kind === kind)
+    .map((preset) => ({
+      label: preset.label,
+      run: () => createPreset(preset as Extract<Preset, { kind: 'sound' | 'effect' }>),
+    }))
 }

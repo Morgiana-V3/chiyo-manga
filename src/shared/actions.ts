@@ -7,6 +7,9 @@ import {
   boardItemPatchSchema,
   findCanvasBoard,
 } from './board'
+import { reframedMask } from './breakout'
+import { syncSpeakerStyle } from './manga-fonts'
+import { insertCardLayer } from './card-layer'
 import { panelLayers, editContext, isReference } from './draft-studio'
 import { storyLinkIssue } from './story-links'
 import { featureIssue, featureTargets, featureKey, visiblePrintLayers } from './design-features'
@@ -17,6 +20,7 @@ import { applyImageAction } from './region-actions'
 import { placeSpread } from './book-spreads'
 import { adjustGutter } from './shared-gutter'
 import { mergeBalloons } from './balloon-geometry'
+import { startTransform, transformedLayers } from './free-transform'
 import { applyPanelSplit, applyTemplate } from './panel-actions'
 import { adoptVariant, duplicateVariant, removePage, withdrawPage } from './page-variants'
 import { annotationRevisionSlot } from './canvas-panel'
@@ -69,7 +73,11 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
     const pages = new Set<Project['pages'][number]>()
     for (const edit of action.actions) {
       const page = applyBoardEditStep(project, edit, action.boardId)
-      if (!edit.type.startsWith('board.')) pages.add(page)
+      if (
+        !edit.type.startsWith('board.') &&
+        !(edit.type === 'panel.apply-template' && edit.mode !== 'remap')
+      )
+        pages.add(page)
     }
     validateProject(project)
     for (const page of pages) {
@@ -78,11 +86,12 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
   } else {
     const editedPage = mutate(project, action, updatedAt)
     validateProject(project)
-    if (!action.type.startsWith('board.')) {
+    if (
+      !action.type.startsWith('board.') &&
+      !(action.type === 'panel.apply-template' && action.mode !== 'remap')
+    ) {
       const affected =
-        action.type === 'asset.update' ||
-        action.type === 'pages.insert' ||
-        action.type === 'page.add'
+        action.type === 'asset.update' || action.type === 'pages.insert'
           ? project.pages
           : [editedPage]
       for (const p of affected) p.layers = p.layers.map((l) => anchoredLayer(p, project.assets, l))
@@ -222,6 +231,14 @@ function mutate(
     const items = owner?.items
     const index = items?.findIndex((item) => item.id === action.id) ?? -1
     if (!items || index < 0) throw new Error('工作板卡片不存在')
+    if (
+      items[index].locked &&
+      (action.type === 'board.item.remove' ||
+        action.patch.locked !== false ||
+        Object.keys(action.patch).length !== 1)
+    ) {
+      throw new Error('请先解锁画布元素')
+    }
     if (action.type === 'board.item.remove') items.splice(index, 1)
     else {
       const item = items[index]
@@ -430,6 +447,10 @@ function mutate(
     if (editingActivePage) project.selectedId = id
   } else if (action.type === 'panel.adjust-gutter') {
     page.layers = adjustGutter(page.layers, action.before, action.after, action.axis, action.delta)
+  } else if (action.type === 'dialogue.sync-speaker-style') {
+    const source = page.layers.find((l) => l.id === action.id)
+    if (!source) throw new Error('对白不存在')
+    syncSpeakerStyle(project, source)
   } else if (action.type === 'balloon.merge') {
     mergeBalloons(page, action.id, action.otherId)
     if (editingActivePage) project.selectedId = action.otherId
@@ -451,6 +472,8 @@ function mutate(
     }
     page.layers.push(...action.layers)
     if (editingActivePage) project.selectedId = action.selectedId
+  } else if (action.type === 'layer.insert-card') {
+    insertCardLayer(project, page, action)
   } else if (action.type === 'layer.add') {
     const folder = page.layers.find((entry) => entry.id === action.layer.folderId)
     if (folder && isLayerLocked(page.layers, folder)) {
@@ -468,6 +491,12 @@ function mutate(
       insertPanelArtwork(page.layers, panel, action.layer)
     } else page.layers.push(action.layer)
     if (editingActivePage) project.selectedId = action.layer.id
+  } else if (action.type === 'layer.transform') {
+    const session = startTransform(page.layers, action.id)
+    if (!session) throw new Error('图层不存在或已锁定')
+    Object.assign(session.draft, action.box)
+    const changed = new Map(transformedLayers(session, session.draft).map((l) => [l.id, l]))
+    page.layers = page.layers.map((l) => changed.get(l.id) ?? l)
   } else if (action.type === 'layer.update') {
     const layer = page.layers.find((entry) => entry.id === action.id)
     if (!layer) {
@@ -483,7 +512,12 @@ function mutate(
     if (parent && isLayerLocked(page.layers, parent)) {
       throw new Error('请先解锁所属文件夹')
     }
+    if (layer.breakoutMask && action.patch.sourceCrop && action.patch.breakoutMask === undefined) {
+      const asset = project.assets.find((a) => a.id === layer.assetId)
+      if (asset) layer.breakoutMask = reframedMask(layer, { ...layer, ...action.patch }, asset)
+    }
     Object.assign(layer, action.patch)
+    if (!layer.parentId && layer.breakoutMask) delete layer.breakoutMask
   } else if (action.type === 'layer.remove') {
     const layer = page.layers.find((entry) => entry.id === action.id)
     if (!layer || isLayerLocked(page.layers, layer)) {
@@ -499,7 +533,12 @@ function mutate(
     page.layers = page.layers.filter((entry) => !removedIds.has(entry.id))
     for (const child of page.layers) {
       remapTailAnchors(child, (id) => (removedIds.has(id) ? undefined : id))
+      if (child.breakoutMask?.abovePanelIds)
+        child.breakoutMask.abovePanelIds = child.breakoutMask.abovePanelIds.filter(
+          (id) => !removedIds.has(id),
+        )
       if (child.parentId && removedIds.has(child.parentId)) {
+        if (child.breakoutMask) delete child.breakoutMask
         delete child.parentId
       }
     }
@@ -565,8 +604,10 @@ function mutate(
       entries = [entry]
     } else {
       entries = action.type === 'page.add' ? [action.page] : action.pages
-      project.activePageId = entries[0].id
-      project.selectedId = null
+      if (action.type !== 'page.add' || action.activate !== false) {
+        project.activePageId = entries[0].id
+        project.selectedId = null
+      }
     }
     let index = project.pages.length
     if (action.anchor) {
@@ -588,6 +629,7 @@ function mutate(
     }
     if (entries.length + project.pages.length > 100) throw new Error('工程最多容纳 100 页')
     project.pages.splice(index, 0, ...entries)
+    if (action.type === 'page.add') editedPage = entries[0]
     if (action.type === 'page.add' && action.boardPlacement) {
       const { boardId, ...placement } = action.boardPlacement
       if (!boardId) {

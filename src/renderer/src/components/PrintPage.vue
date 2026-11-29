@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import type { Page } from '../../../shared/model'
 import { state } from '../editor'
-import { computed, useId } from 'vue'
+import { computed } from 'vue'
 import { resolvedArtwork, type ArtworkView } from '../../../shared/layers'
-import LayerArtwork from './LayerArtwork.vue'
-import PanelClips from './PanelClips.vue'
-const props = defineProps<{ page: Page; view: ArtworkView }>()
-const prefix = 'print-' + useId() + '-'
+import ArtworkSurface from './ArtworkSurface.vue'
+const props = defineProps<{ page: Page; view: ArtworkView; exportPanel?: string }>()
+
 const layers = computed(() =>
   resolvedArtwork(props.page, state.value?.project.assets ?? [], props.view),
 )
@@ -23,13 +22,10 @@ const layers = computed(() =>
       :height="page.height"
       fill="#ffffff"
     />
-    <PanelClips
-      :panels="page.layers.filter((layer) => layer.kind === 'panel')"
-      :prefix="prefix"
-    />
-    <LayerArtwork
+    <ArtworkSurface
+      :clip-panels="page.layers.filter((l) => l.kind === 'panel')"
       :layers="layers"
-      :clip-prefix="prefix"
+      :export-panel="exportPanel"
     />
   </svg>
 </template>

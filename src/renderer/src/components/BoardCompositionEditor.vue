@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
+  Ellipsis,
+  LockKeyhole,
+  Scaling,
   Focus,
   Contrast,
   ScanLine,
@@ -16,11 +19,19 @@ import {
   Spline,
   Type,
 } from 'lucide-vue-next'
-import { isLayerLocked, subtreeIds } from '../../../shared/layers'
+import { isLayerLocked } from '../../../shared/layers'
 import { composition, type CompositionTool } from '../board/composition-context'
 import { renameRequest } from '../context-menu'
-import { execute, page, placeAsset as addAssetLayer, selected, state } from '../editor'
+import {
+  deleteSelection,
+  selectedAnnotation,
+  page,
+  placeAsset as addAssetLayer,
+  selected,
+  state,
+} from '../editor'
 import { copyLayer, duplicateLayer, pasteLayers } from '../layer-clipboard'
+import BoardPopover from '../board/BoardPopover.vue'
 import CompositionCreateTools from './CompositionCreateTools.vue'
 import PrintPage from './PrintPage.vue'
 import PageCanvas from './PageCanvas.vue'
@@ -35,12 +46,18 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
+  lock: []
   focusMode: []
   frame: [actual?: boolean]
   toggleLayers: []
 }>()
 const assetMime = 'application/x-chiyo-asset'
 
+const more = ref<{ x: number; y: number }>()
+function showMore(event: MouseEvent) {
+  const bounds = (event.currentTarget as Element).getBoundingClientRect()
+  more.value = { x: bounds.left, y: bounds.bottom }
+}
 const valueCheck = ref(false)
 const root = ref<HTMLElement>()
 const canvas = ref<InstanceType<typeof PageCanvas>>()
@@ -49,15 +66,6 @@ const layer = computed(() => (pageIsActive.value ? selected.value : undefined))
 const locked = computed(
   () => !!(layer.value && page.value && isLayerLocked(page.value.layers, layer.value)),
 )
-const canRemoveLayer = computed(() => {
-  const target = layer.value
-  const layers = page.value?.layers
-  if (!target || !layers || locked.value) {
-    return false
-  }
-  const descendants = subtreeIds(layers, target.id)
-  return !layers.some((entry) => descendants.has(entry.id) && entry.locked)
-})
 const activePanel = computed(() =>
   page.value?.layers.find(
     (item) =>
@@ -89,13 +97,20 @@ const availableTools = computed(() =>
       return !!activePanel.value
     }
     if (entry.id === 'nodes') {
-      return layer.value?.kind === 'panel' || layer.value?.kind === 'balloon'
+      return (
+        layer.value?.kind === 'panel' ||
+        layer.value?.kind === 'balloon' ||
+        !!layer.value?.soundCurve ||
+        (layer.value?.kind === 'effect' && layer.value.effect === 'action')
+      )
     }
     return true
   }),
 )
 
 watch(availableTools, (entries) => {
+  if (composition.tool === 'breakout' && layer.value?.kind === 'image' && layer.value.parentId)
+    return
   if (!entries.some((entry) => entry.id === composition.tool)) {
     composition.tool = 'select'
   }
@@ -113,6 +128,8 @@ function chooseTool(id: CompositionTool): void {
   if (state.value?.busy || !pageIsActive.value) {
     return
   }
+  more.value = undefined
+  canvas.value?.endTransform()
   canvas.value?.cancelGesture()
   composition.tool = id
   root.value?.focus({ preventScroll: true })
@@ -128,7 +145,11 @@ function handleKey(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
-    if (typing) {
+    if (composition.templatePreview) composition.templatePreview = undefined
+    else if (composition.transforming) canvas.value?.endTransform()
+    else if (!typing && (composition.tool === 'nodes' || composition.tool === 'breakout'))
+      chooseTool('select')
+    else if (typing) {
       if (target instanceof HTMLInputElement && target.type === 'number') {
         target.value = String(composition.splitGap)
       }
@@ -140,11 +161,23 @@ function handleKey(event: KeyboardEvent): void {
     }
     return
   }
-  if (typing || event.altKey || state.value?.busy) {
+  if (typing || event.altKey || (state.value?.busy && !selectedAnnotation.value)) {
     return
   }
   const key = event.key.toLowerCase()
+  if (composition.transforming && key === 'enter') {
+    event.preventDefault()
+    event.stopPropagation()
+    canvas.value?.endTransform(true)
+    return
+  }
   if (event.ctrlKey || event.metaKey) {
+    if (key === 't') {
+      event.preventDefault()
+      event.stopPropagation()
+      canvas.value?.beginTransform()
+      return
+    }
     if (['c', 'v', 'd'].includes(key)) {
       event.preventDefault()
       event.stopPropagation()
@@ -167,10 +200,10 @@ function handleKey(event: KeyboardEvent): void {
     renameRequest.value = layer.value.id
     return
   }
-  if (['Delete', 'Backspace'].includes(event.key) && layer.value) {
+  if (['Delete', 'Backspace'].includes(event.key) && (layer.value || selectedAnnotation.value)) {
     event.preventDefault()
     event.stopPropagation()
-    removeLayer()
+    void deleteSelection(props.pageId)
     return
   }
   const active = availableTools.value.find((entry) => entry.key === key)
@@ -181,12 +214,28 @@ function handleKey(event: KeyboardEvent): void {
   }
 }
 
-function removeLayer(): void {
-  if (layer.value && canRemoveLayer.value && !state.value?.busy) {
-    void execute({ type: 'layer.remove', pageId: props.pageId, id: layer.value.id })
-  }
+function inspect(kind: 'text' | 'annotation', id: string) {
+  composition.inspectorHidden = false
+  composition.inspectorFocus = { kind, id }
 }
-
+// The sidebar and teleported toolbar share the active canvas transaction.
+function sessionKey(e: KeyboardEvent) {
+  if (!pageIsActive.value || e.isComposing || e.keyCode === 229) return
+  const el = e.target as HTMLElement
+  if (!(
+    el === document.body ||
+    el.closest('.composition-sidebar, .board-composition-editor, .composition-controls')
+  ))
+    return
+  const escape =
+    e.key === 'Escape' &&
+    (composition.templatePreview ||
+      composition.transforming ||
+      composition.tool === 'nodes' ||
+      composition.tool === 'breakout')
+  const shortcut = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't'
+  if (escape || shortcut || (composition.transforming && e.key === 'Enter')) handleKey(e)
+}
 function dragOver(event: DragEvent): void {
   if (event.dataTransfer?.types.includes(assetMime)) {
     event.preventDefault()
@@ -234,7 +283,11 @@ function hoverAsset(x?: number, y?: number) {
 }
 defineExpose({ placeAsset, hoverAsset })
 
-onMounted(() => root.value?.focus({ preventScroll: true }))
+onMounted(() => {
+  root.value?.focus({ preventScroll: true })
+  window.addEventListener('keydown', sessionKey, true)
+})
+onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
 </script>
 
 <template>
@@ -260,6 +313,7 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
       :board-zoom="boardZoom"
       :show-guides="composition.showGuides"
       :split-gap="composition.splitGap"
+      @inspect="inspect"
     />
 
     <Teleport to="body"
@@ -288,9 +342,40 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
         @wheel.stop
         @keydown="handleKey"
       >
-        <CompositionCreateTools />
+        <CompositionCreateTools
+          :hit="(e, whole) => canvas?.presetHit(e, whole)"
+          :clear="() => canvas?.clearPreset()"
+        />
         <button
-          v-for="entry in tools"
+          title="自由变换 (Ctrl+T)"
+          aria-label="自由变换 (Ctrl+T)"
+          :aria-pressed="composition.transforming"
+          :disabled="state?.busy || !layer || locked"
+          @click="canvas?.beginTransform()"
+        >
+          <Scaling :size="16" />
+        </button>
+        <div
+          v-if="composition.transforming"
+          class="transform-confirm"
+        >
+          <button
+            class="text-control"
+            @click="canvas?.endTransform(true)"
+          >
+            确认 (Enter)
+          </button>
+          <button
+            class="text-control"
+            @click="canvas?.endTransform()"
+          >
+            取消 (Esc)
+          </button>
+        </div>
+        <button
+          v-for="entry in tools.filter((t) =>
+            ['select', 'knife', 'nodes', 'pen', 'annotate'].includes(t.id),
+          )"
           :key="entry.id"
           type="button"
           :aria-label="entry.label"
@@ -321,51 +406,84 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
         >
           <Focus :size="16" />
         </button>
-        <template v-if="composition.focusMode"
-          ><button
-            aria-label="黑白缩略检查"
-            title="黑白缩略检查"
-            :aria-pressed="valueCheck"
-            @click="valueCheck = !valueCheck"
-          >
-            <Contrast :size="16" />
-          </button>
-          <button
-            aria-label="安全框与出血线"
-            data-tooltip="安全框与 3 mm 出血参考线"
-            :aria-pressed="composition.showGuides"
-            @click="composition.showGuides = !composition.showGuides"
-          >
-            <ScanLine :size="16" />
-          </button>
-          <button
-            class="text-control"
-            @click="emit('frame', true)"
-          >
-            100%
-          </button>
-          <button
-            class="text-control"
-            @click="emit('frame')"
-          >
-            适配
-          </button>
-          <label
-            >格距
-            <input
-              type="number"
-              min="0"
-              max="100"
-              aria-label="切格间距"
-              :value="composition.splitGap"
-              @change="
-                composition.splitGap = Math.max(
-                  0,
-                  Math.min(100, Number(($event.target as HTMLInputElement).value)),
-                )
-              "
-          /></label>
-        </template>
+        <button
+          title="更多操作"
+          aria-label="更多操作"
+          @click="showMore"
+        >
+          <Ellipsis :size="16" />
+        </button>
+        <BoardPopover
+          v-if="more"
+          v-bind="more"
+          label="更多操作"
+          @close="more = undefined"
+          ><div class="composition-more">
+            <button
+              v-for="entry in tools.filter((t) =>
+                ['panel', 'balloon', 'text', 'white'].includes(t.id),
+              )"
+              :key="entry.id"
+              :disabled="state?.busy"
+              @click="chooseTool(entry.id)"
+            >
+              <component
+                :is="entry.icon"
+                :size="14"
+              />{{ entry.label }}
+            </button>
+            <button
+              :disabled="state?.busy"
+              @click="emit('lock')"
+            >
+              <LockKeyhole :size="14" />锁定漫画页
+            </button>
+            <template v-if="composition.focusMode"
+              ><button
+                aria-label="黑白缩略检查"
+                title="黑白缩略检查"
+                :aria-pressed="valueCheck"
+                @click="valueCheck = !valueCheck"
+              >
+                <Contrast :size="16" />
+              </button>
+              <button
+                aria-label="安全框与出血线"
+                data-tooltip="安全框与 3 mm 出血参考线"
+                :aria-pressed="composition.showGuides"
+                @click="composition.showGuides = !composition.showGuides"
+              >
+                <ScanLine :size="16" />
+              </button>
+              <button
+                class="text-control"
+                @click="emit('frame', true)"
+              >
+                100%
+              </button>
+              <button
+                class="text-control"
+                @click="emit('frame')"
+              >
+                适配
+              </button>
+              <label
+                >格距
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  aria-label="切格间距"
+                  :value="composition.splitGap"
+                  @change="
+                    composition.splitGap = Math.max(
+                      0,
+                      Math.min(100, Number(($event.target as HTMLInputElement).value)),
+                    )
+                  "
+              /></label>
+            </template></div
+        ></BoardPopover>
         <button
           type="button"
           class="finish-composition"
@@ -413,10 +531,33 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
   height: 100%;
 }
 
+.transform-confirm {
+  position: absolute;
+  top: calc(100% + 4px);
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.composition-more {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.composition-more label {
+  grid-column: 1 / -1;
+}
+
 .composition-controls {
+  position: relative;
   display: flex;
   max-width: 100%;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 2px;
@@ -430,6 +571,7 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
 }
 
 .composition-controls button {
+  min-width: 0;
   width: 29px;
   min-height: 30px;
   padding: 0;

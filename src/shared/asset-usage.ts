@@ -5,6 +5,7 @@ interface Location {
   kind:
     | '屏内照片'
     | '场景底图'
+    | '破框前景'
     | '画稿'
     | '设计贴片'
     | '取样修补'
@@ -53,6 +54,8 @@ export function assetUsages(project: Project, inspected: Asset): AssetUsage[] {
       })
     }
     for (const layer of page.layers) {
+      if (layer.breakoutMask?.matteAssetId)
+        add(layer.breakoutMask.matteAssetId, { kind: '破框前景', name: layer.name }, layer)
       if (layer.screenPhoto)
         add(layer.screenPhoto.assetId, { kind: '屏内照片', name: layer.name }, layer)
       if (layer.sceneCamera)

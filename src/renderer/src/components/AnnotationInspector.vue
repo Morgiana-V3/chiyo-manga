@@ -318,7 +318,6 @@ async function importResult(): Promise<void> {
         class="icon-button"
         title="删除批注"
         aria-label="删除批注"
-        :disabled="isBusyJob"
         @click="removeAnnotation(annotation.id, pageId)"
       >
         <Trash2 :size="14" />

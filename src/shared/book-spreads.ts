@@ -28,6 +28,11 @@ export function bookSpreads(
   return spreads
 }
 
+// Paper coordinates include the 3 mm bleed outside the trim line.
+export function bindingSafetyWidth(page: Page) {
+  const trim = Math.round((3 * page.dpi) / 25.4)
+  return Math.min(page.width / 2, trim + (6 * page.dpi) / 25.4)
+}
 export function bindingEdge(project: Project, pageId: string) {
   const index = project.pages.findIndex((page) => page.id === pageId)
   const spread = bookSpreads(project).find((slots) => slots.includes(index))

@@ -11,7 +11,7 @@ export function foregroundService(store: ProjectStore) {
     input: unknown,
     revision: number,
     save: boolean,
-    target?: { pageId: string; layerId: string },
+    target?: { pageId: string; layerId: string; partial?: boolean },
   ) => {
     if (store.busy || running || store.project.revision !== revision)
       throw new Error('工程正在变化，请重新预览')
@@ -63,6 +63,11 @@ export function foregroundService(store: ProjectStore) {
               isLayerLocked(page.layers, original)
             )
               throw new Error('画格内容已变化，请重新选择')
+            if (target.partial) {
+              if (!original.breakoutMask) throw new Error('请先圈选破框区域')
+              original.breakoutMask.matteAssetId = asset.id
+              return true
+            }
             const [left, top, right, bottom] = original.sourceCrop ?? [0, 0, 1, 1]
             const scale = Math.max(
               original.width / (source.width * (right - left)),
@@ -84,6 +89,7 @@ export function foregroundService(store: ProjectStore) {
                 : undefined,
               followArtVersion: false,
               breakout: true,
+              breakoutMask: null,
               x: cx - width / 2,
               y: cy - height / 2,
               width,

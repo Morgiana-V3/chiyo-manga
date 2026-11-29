@@ -100,6 +100,7 @@ export const compositionLocation = ref<{
   boardId?: string
   itemId: string
   annotationId?: string
+  layerId?: string
   companionId?: string
 }>()
 export function pagePlacement(pageId: string) {
@@ -147,7 +148,7 @@ export async function placeBookSpread(pageIds: [string, string]) {
 }
 
 const placingPages = new Set<string>()
-export async function locateComposition(pageId: string, annotationId?: string) {
+export async function locateComposition(pageId: string, annotationId?: string, layerId?: string) {
   const project = state.value?.project
   const page = project?.pages.find((entry) => entry.id === pageId)
   if (!project || !page || state.value?.busy) return
@@ -186,6 +187,7 @@ export async function locateComposition(pageId: string, annotationId?: string) {
       boardId: placement.boardId,
       itemId: placement.itemId,
       annotationId,
+      layerId,
     }
     openBoardTab(placement.boardId)
   }

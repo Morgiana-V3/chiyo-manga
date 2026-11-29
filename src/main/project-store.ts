@@ -25,6 +25,9 @@ import {
   type Activity,
   type Proposal,
 } from '../shared/model'
+import { speakerStyleChanges } from '../shared/manga-fonts'
+import { isLayerLocked } from '../shared/layers'
+import { readFont } from './fonts'
 import { readProjectArchive } from './project-archive'
 import { applyAction } from '../shared/actions'
 import { retainedAssets } from './work-assets'
@@ -88,6 +91,7 @@ export class ProjectStore {
     readonly runtime: HostState['runtime'],
   ) {
     mkdirSync(join(directory, 'assets'), { recursive: true })
+    mkdirSync(join(directory, 'fonts'), { recursive: true })
     const recovery = join(directory, 'recovery.json')
     if (existsSync(recovery)) {
       const saved = JSON.parse(readFileSync(recovery, 'utf8'))
@@ -263,6 +267,12 @@ export class ProjectStore {
       throw error
     }
     this.cancelRemovedCards(before)
+    if (action.type === 'dialogue.sync-speaker-style') {
+      const source = before.pages
+        .find((p) => p.id === action.pageId)!
+        .layers.find((l) => l.id === action.id)!
+      return { ...this.state(), updatedBalloons: speakerStyleChanges(before, source).length }
+    }
     return this.state()
   }
   private cancelRemovedCards(before: Project) {
@@ -668,6 +678,37 @@ export class ProjectStore {
     })
     return this.state()
   }
+  importFont(path: string, pageId: string, layerId: string, revision: number) {
+    if (this.busy || revision !== this.project.revision) throw new Error('工程已变化，请重新导入')
+    const { font, bytes } = readFont(path)
+    const destination = join(this.directory, font.path)
+    let wrote = false
+    try {
+      this.updateCurrent((project) => {
+        const page = project.pages.find((p) => p.id === pageId)
+        const layer = page?.layers.find((l) => l.id === layerId)
+        if (
+          !page ||
+          !layer ||
+          (layer.kind !== 'text' && layer.kind !== 'balloon') ||
+          isLayerLocked(page.layers, layer)
+        )
+          throw new Error('请选择未锁定的文字或对白')
+        const existing = project.fonts?.find((f) => f.sha256 === font.sha256)
+        if (!existing) {
+          ;(project.fonts ??= []).push(font)
+          writeFileSync(destination, bytes, { flag: 'wx' })
+          wrote = true
+        }
+        layer.fontFamily = (existing ?? font).id
+        return true
+      }, true)
+    } catch (e) {
+      if (wrote) unlinkSync(destination)
+      throw e
+    }
+    return this.state()
+  }
   save(path: string): void {
     const files: Record<string, Uint8Array> = {
       'project.json': strToU8(JSON.stringify(this.project)),
@@ -675,6 +716,8 @@ export class ProjectStore {
     for (const asset of this.project.assets) {
       files[`assets/${asset.id}.png`] = readFileSync(this.assetPath(asset.id))
     }
+    for (const font of this.project.fonts ?? [])
+      files[font.path] = readFileSync(join(this.directory, font.path))
     const temporary = `${path}.${randomUUID()}.tmp`
     writeFileSync(temporary, zipSync(files, { level: 0 }))
     renameSync(temporary, path)
@@ -691,6 +734,8 @@ export class ProjectStore {
         files[`assets/${asset.id}.png`],
       )
     }
+    for (const font of project.fonts ?? [])
+      writeFileSync(join(this.directory, font.path), files[font.path])
     this.replace(project)
     this.filePath = path
     this.persist()
@@ -792,6 +837,7 @@ export class ProjectStore {
 
 function describeAction(action: Action): string {
   const names: Record<Action['type'], string> = {
+    'dialogue.sync-speaker-style': '同步整话角色样式',
     'board.add': '新建画布',
     'board.remove': '删除画布',
     'board.rename':
@@ -805,6 +851,7 @@ function describeAction(action: Action): string {
     'annotation.update': '修改批注',
     'annotation.remove': '移除批注',
     'annotation.adopt': '采用批注候选',
+    'layer.insert-card': '从画布插入图片图层',
     'layer.add': '添加对象',
     'region.to-panel': '将选区取景放入漫画格',
     'region.set': '保存画稿选区与参考设定',
@@ -820,6 +867,7 @@ function describeAction(action: Action): string {
     'panel.split': '切分漫画格与关联画稿',
     'layer.paste': '粘贴图层及关联内容',
     'layer.update': '修改对象',
+    'layer.transform': '自由变换',
     'layer.remove': '删除对象',
     'layer.order': '调整图层顺序',
     'layer.move': '移动图层或文件夹',

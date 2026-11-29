@@ -29,6 +29,8 @@ const api: ChiyoApi = {
   workspaceSkillsSave: (input) => ipcRenderer.invoke('workspace-skills:save', input),
   workspaceSkillsDelete: (id) => ipcRenderer.invoke('workspace-skills:delete', id),
   workspaceSkillsImport: () => ipcRenderer.invoke('workspace-skills:import'),
+  importFont: (pageId, layerId, revision) =>
+    ipcRenderer.invoke('fonts:import', pageId, layerId, revision),
   importDraftPage: () => ipcRenderer.invoke('page:import-draft'),
   annotationEnqueue: (pageId, ids) => ipcRenderer.invoke('annotation:enqueue', pageId, ids),
   annotationCancel: (id, pageId) => ipcRenderer.invoke('annotation:cancel', id, pageId),
@@ -41,8 +43,8 @@ const api: ChiyoApi = {
   state: () => ipcRenderer.invoke('state:get'),
   execute: (request) => ipcRenderer.invoke('action:execute', request),
   file: (command) => ipcRenderer.invoke('project:file', command),
-  extractForeground: (recipe, revision, pageId, layerId) =>
-    ipcRenderer.invoke('assets:foreground', recipe, revision, true, { pageId, layerId }),
+  extractForeground: (recipe, revision, pageId, layerId, partial) =>
+    ipcRenderer.invoke('assets:foreground', recipe, revision, true, { pageId, layerId, partial }),
   foreground: (recipe, revision, save) =>
     ipcRenderer.invoke('assets:foreground', recipe, revision, save),
   importAssets: (kind, familyId, role, originBoardId) =>

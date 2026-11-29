@@ -1,20 +1,24 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Layer } from '../../../shared/model'
-import { childrenOf } from '../../../shared/layers'
+import { childrenOf, paintsInPass, type ArtworkPass } from '../../../shared/layers'
 import LayerVisual from './LayerVisual.vue'
 
 const props = withDefaults(
   defineProps<{
     layers: Layer[]
+    exportPanel?: string
+    pass: ArtworkPass
     folderId?: string | null
     clipPrefix: string
     interactive?: boolean
   }>(),
-  { folderId: null, interactive: false },
+  { folderId: null, interactive: false, exportPanel: undefined },
 )
 const emit = defineEmits<{ down: [event: PointerEvent, layer: Layer] }>()
-const children = computed(() => childrenOf(props.layers, props.folderId))
+const children = computed(() =>
+  childrenOf(props.layers, props.folderId).filter((l) => paintsInPass(l, props.pass)),
+)
 </script>
 
 <template>
@@ -23,8 +27,16 @@ const children = computed(() => childrenOf(props.layers, props.folderId))
     v-show="layer.visible"
     :key="layer.id"
     :data-layer="layer.id"
+    :data-pass="pass"
+    :mask="
+      pass === 'foreground' && layer.breakoutMask && layer.parentId
+        ? `url(#${clipPrefix}fore-${layer.id})`
+        : undefined
+    "
     :clip-path="
-      layer.parentId && !layer.breakout ? `url(#${clipPrefix}${layer.parentId})` : undefined
+      layer.parentId && pass !== 'foreground' && (!layer.breakout || layer.breakoutMask)
+        ? `url(#${clipPrefix}${layer.parentId})`
+        : undefined
     "
   >
     <g
@@ -33,6 +45,8 @@ const children = computed(() => childrenOf(props.layers, props.folderId))
     >
       <LayerArtwork
         :layers="layers"
+        :pass="pass"
+        :export-panel="exportPanel"
         :folder-id="layer.id"
         :clip-prefix="clipPrefix"
         :interactive="interactive"
@@ -41,9 +55,23 @@ const children = computed(() => childrenOf(props.layers, props.folderId))
     </g>
     <g
       v-else
+      :clip-path="
+        exportPanel &&
+        !(layer.parentId === exportPanel && (pass === 'foreground' || layer.breakout))
+          ? `url(#${clipPrefix}${exportPanel})`
+          : undefined
+      "
+      :mask="
+        pass === 'base' && layer.breakoutMask && layer.parentId
+          ? `url(#${clipPrefix}base-${layer.id})`
+          : undefined
+      "
       @pointerdown="emit('down', $event, layer)"
     >
-      <LayerVisual :layer="layer" />
+      <LayerVisual
+        :layer="layer"
+        :pass="pass"
+      />
       <rect
         v-if="interactive && (layer.kind === 'text' || layer.kind === 'effect')"
         data-editor-only="true"

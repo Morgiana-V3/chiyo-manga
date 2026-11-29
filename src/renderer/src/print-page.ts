@@ -1,4 +1,8 @@
 import { screenRaster, writeScreenRaster } from './screen-print'
+import { ensureFont } from './font-loader'
+import { state } from './editor'
+import { panelExportPolygons } from '../../shared/breakout'
+import { artworkLayers, isLayerVisible } from '../../shared/layers'
 import { createApp } from 'vue'
 import type { Layer, Page } from '../../shared/model'
 import { panelVertices } from '../../shared/panel-geometry'
@@ -45,10 +49,19 @@ export async function renderPrintPage(
   page: Page,
   panel?: Layer,
   view: ArtworkView = 'final',
-  inspect?: (root: SVGSVGElement) => void,
+  options:
+    | { includeBreakout?: boolean; inspect?: (root: SVGSVGElement) => void }
+    | ((root: SVGSVGElement) => void) = {},
 ): Promise<string> {
+  const inspect = typeof options === 'function' ? options : options.inspect
   const mount = document.createElement('div')
-  const app = createApp(PrintPage, { page, view })
+  const visible = artworkLayers(page.layers, view).filter((l) => isLayerVisible(page.layers, l))
+  const usedFonts = new Set(visible.map((l) => l.fontFamily))
+  const fonts = (state.value?.project.fonts ?? []).filter((f) => usedFonts.has(f.id))
+  await Promise.all(fonts.map(ensureFont))
+  const extended = !!panel && typeof options !== 'function' && options.includeBreakout
+  const app = createApp(PrintPage, { page, view, exportPanel: extended ? panel.id : undefined })
+  app.config.idPrefix = 'print-' + crypto.randomUUID()
   app.mount(mount)
   try {
     const root = mount.querySelector('svg')!
@@ -62,6 +75,45 @@ export async function renderPrintPage(
       } finally {
         mount.remove()
       }
+    }
+    if (extended && panel) {
+      const points = panelExportPolygons(panel, visible).flat()
+      let left = Infinity
+      let top = Infinity
+      let right = -Infinity
+      let bottom = -Infinity
+      for (const [x, y] of points) {
+        left = Math.min(left, x)
+        top = Math.min(top, y)
+        right = Math.max(right, x)
+        bottom = Math.max(bottom, y)
+      }
+      left = Math.floor(left + 1e-8)
+      top = Math.floor(top + 1e-8)
+      const width = Math.ceil(right - 1e-8) - left
+      const height = Math.ceil(bottom - 1e-8) - top
+      const content = document.createElementNS(root.namespaceURI!, 'g')
+      content.setAttribute(
+        'transform',
+        `translate(${panel.width / 2} ${panel.height / 2}) rotate(${-panel.rotation}) translate(${-panel.x - panel.width / 2} ${-panel.y - panel.height / 2})`,
+      )
+      content.append(...Array.from(root.childNodes))
+      root.append(content)
+      root.setAttribute('viewBox', `${left} ${top} ${width} ${height}`)
+      root.setAttribute('width', String(width))
+      root.setAttribute('height', String(height))
+    }
+    if (fonts.length) {
+      const style = document.createElementNS('http://www.w3.org/2000/svg', 'style')
+      style.textContent = (
+        await Promise.all(
+          fonts.map(
+            async (f) =>
+              `@font-face {font-family:"Chiyo-${f.id}";src:url("${await inlineAsset('chiyo://font/' + f.id)}")}`,
+          ),
+        )
+      ).join('\n')
+      root.prepend(style)
     }
     const assets = new Map<string, string>()
     for (const image of root.querySelectorAll('image')) {
@@ -85,25 +137,35 @@ export async function renderPrintPage(
       image.src = url
       await image.decode()
       const output = document.createElement('canvas')
-      output.width = Math.round(panel?.width ?? page.width)
-      output.height = Math.round(panel?.height ?? page.height)
-      // Keep saved print proofs on their original raster path. New pages use CPU sampling
-      // because Chromium may change GPU downsampling after the first draw of a small figure.
+      output.width = Number(root.getAttribute('width'))
+      output.height = Number(root.getAttribute('height'))
+      if (panel && !extended) {
+        output.width = Math.round(panel.width)
+        output.height = Math.round(panel.height)
+      }
+      // Final pages use Chromium's display rasterizer, including its font antialiasing.
+      // Keep CPU sampling for repeatable source samples and editing proofs.
       const software =
-        view === 'sample-art' ||
-        view === 'sample-final' ||
-        page.printRenderer === 'software-v1' ||
-        page.layers.some((l) => l.sceneCamera || l.screenPhoto)
+        view !== 'final' &&
+        (view === 'sample-art' ||
+          view === 'sample-final' ||
+          page.printRenderer === 'software-v1' ||
+          page.layers.some((l) => l.sceneCamera || l.screenPhoto))
       const ctx = output.getContext('2d', software ? { willReadFrequently: true } : undefined)!
-      if (panel) {
+      if (extended) {
+        ctx.fillStyle = '#fff'
+        ctx.fillRect(0, 0, output.width, output.height)
+      }
+      if (panel && !extended) {
         ctx.fillStyle = '#fff'
         ctx.fillRect(0, 0, output.width, output.height)
         ctx.scale(output.width / panel.width, output.height / panel.height)
         ctx.beginPath()
-        panelVertices(panel).forEach(([x, y], i) => {
-          if (i === 0) ctx.moveTo(x * panel.width, y * panel.height)
-          else ctx.lineTo(x * panel.width, y * panel.height)
-        })
+        panelVertices(panel).forEach(([x, y], i) =>
+          i === 0
+            ? ctx.moveTo(x * panel.width, y * panel.height)
+            : ctx.lineTo(x * panel.width, y * panel.height),
+        )
         ctx.closePath()
         ctx.clip()
         ctx.translate(panel.width / 2, panel.height / 2)

@@ -2,7 +2,7 @@ import type { Layer } from '../../shared/model'
 import { localPoint, panelVertices, validPanel, type Point } from '../../shared/panel-geometry'
 import { soundCurveSchema } from '../../shared/sound-lettering'
 import { motionSchema, defaultMotion } from '../../shared/motion-lines'
-import { outlineNodes } from '../../shared/balloon-geometry'
+import { defaultTail, outlineNodes } from '../../shared/balloon-geometry'
 
 export interface ShapeHandle {
   kind: 'vertex' | 'outline' | 'tip' | 'bend' | 'lobe' | 'sound' | 'motion'
@@ -34,7 +34,8 @@ export function shapeHandles(layer: Layer): ShapeHandle[] {
       point,
       label: `格框顶点 ${index + 1}`,
     }))
-  if (layer.kind !== 'balloon' || !layer.balloonStyle) return []
+  if (layer.kind !== 'balloon') return []
+  if (!layer.balloonStyle) return shapeHandles(editableBalloon(layer))
   const handles: ShapeHandle[] = []
   if (['oval', 'organic', 'whisper'].includes(layer.balloonStyle)) {
     handles.push(
@@ -61,11 +62,28 @@ export function shapeHandles(layer: Layer): ShapeHandle[] {
     })
   return handles
 }
+// Legacy ellipses have one scalar tail. Materialize editable nodes only on a real drag.
+function editableBalloon(layer: Layer): Layer {
+  const tail = defaultTail()
+  tail.tip = [
+    Math.min(5, Math.max(-4, 0.64 + layer.tail / layer.width)),
+    Math.min(5, 1 + Math.abs(layer.tail) / layer.height),
+  ]
+  return { ...layer, balloonStyle: 'oval', tails: [tail] }
+}
 export function moveShapeHandle(
   layer: Layer,
   handle: ShapeHandle,
   position: Point,
 ): Partial<Layer> {
+  if (layer.kind === 'balloon' && !layer.balloonStyle) {
+    const editable = editableBalloon(layer)
+    return {
+      balloonStyle: editable.balloonStyle,
+      tails: editable.tails,
+      ...moveShapeHandle(editable, handle, position),
+    }
+  }
   const local = localPoint(layer, position)
   const normalized: Point = [local[0] / layer.width, local[1] / layer.height]
   const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))

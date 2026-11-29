@@ -3,11 +3,12 @@ import { defaultMotion, motionPath } from '../../../shared/motion-lines'
 import { computed, useId } from 'vue'
 import type { Layer } from '../../../shared/model'
 import { panelPoints } from '../../../shared/panel-geometry'
+import TextBlock from './TextBlock.vue'
 import SoundVisual from './SoundVisual.vue'
 import SceneBackdrop from './SceneBackdrop.vue'
 import BalloonVisual from './BalloonVisual.vue'
 import ImageArtwork from './ImageArtwork.vue'
-const props = defineProps<{ layer: Layer }>()
+const props = defineProps<{ layer: Layer; pass?: import('../../../shared/layers').ArtworkPass }>()
 const toneId = 'tone-' + useId()
 const rays = computed(() => {
   const l = props.layer
@@ -28,23 +29,6 @@ const rays = computed(() => {
     }
   })
 })
-const padding = computed(() =>
-  props.layer.kind === 'balloon' ? 14 : Math.min(12, props.layer.fontSize * 0.25),
-)
-const lines = computed(() => {
-  const count = Math.max(
-    1,
-    Math.floor((props.layer.width - padding.value * 2) / props.layer.fontSize),
-  )
-  return props.layer.text.split('\n').flatMap((paragraph) => {
-    const characters = Array.from(paragraph)
-    const result: string[] = []
-    for (let index = 0; index < characters.length; index += count) {
-      result.push(characters.slice(index, index + count).join(''))
-    }
-    return result.length ? result : ['']
-  })
-})
 const strokePoints = computed(() => props.layer.points.map((point) => point.join(',')).join(' '))
 </script>
 
@@ -54,19 +38,23 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
     :opacity="layer.opacity"
   >
     <SceneBackdrop
-      v-if="layer.kind === 'panel' && layer.sceneCamera"
+      v-if="layer.kind === 'panel' && layer.sceneCamera && pass !== 'frame'"
       :panel="layer"
     />
     <polygon
       v-else-if="layer.kind === 'panel'"
       :points="panelPoints(layer)"
-      :fill="layer.fill"
-      :stroke="layer.stroke"
+      :fill="pass === 'frame' ? 'none' : layer.fill"
+      :stroke="pass === 'base' ? 'none' : layer.stroke"
       :stroke-width="layer.strokeWidth"
     />
     <ImageArtwork
       v-else-if="layer.kind === 'image' && layer.assetId"
-      :layer="layer"
+      :layer="
+        pass === 'foreground' && layer.breakoutMask?.matteAssetId
+          ? { ...layer, assetId: layer.breakoutMask.matteAssetId, screenPhoto: null }
+          : layer
+      "
     />
     <BalloonVisual
       v-else-if="layer.kind === 'balloon' && layer.balloonStyle"
@@ -166,39 +154,9 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
       :layer="layer"
       :curve="layer.soundCurve"
     />
-    <template
+    <TextBlock
       v-else-if="layer.kind === 'text' || (layer.kind === 'balloon' && !layer.balloonStyle)"
-    >
-      <text
-        v-if="layer.vertical"
-        :x="layer.width - layer.fontSize"
-        y="20"
-        :font-size="layer.fontSize"
-        :fill="layer.stroke"
-        writing-mode="vertical-rl"
-        font-family="Microsoft YaHei, sans-serif"
-        >{{ layer.text }}</text
-      >
-      <text
-        v-else
-        :font-size="layer.fontSize"
-        :fill="layer.stroke"
-        font-family="Microsoft YaHei, sans-serif"
-        :text-anchor="layer.kind === 'balloon' ? 'middle' : 'start'"
-      >
-        <tspan
-          v-for="(line, index) in lines"
-          :key="index"
-          :x="layer.kind === 'balloon' ? layer.width / 2 : padding"
-          :y="
-            layer.kind === 'balloon'
-              ? (layer.height - lines.length * layer.fontSize * 1.4) / 2 +
-                (index + 1) * layer.fontSize * 1.4
-              : (index + 1) * layer.fontSize * 1.4
-          "
-          >{{ line }}</tspan
-        >
-      </text>
-    </template>
+      :layer="layer"
+    />
   </g>
 </template>

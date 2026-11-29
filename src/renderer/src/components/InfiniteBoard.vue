@@ -16,6 +16,7 @@ import { isGenerating, outputAsset, type V5ConfigTab } from '../board/nai-v5'
 import GptImageConfigModal from './GptImageConfigModal.vue'
 import type { GenerationCard } from '../../../shared/board'
 import {
+  assetUrl,
   aiSettingsOpen,
   aiSettingsTab,
   run,
@@ -39,6 +40,7 @@ import {
 } from '../board/board-items'
 import { boxStyle, guideCoordinates, enclosingBox, type BoardBox } from '../board/geometry'
 import { composition, setComposition } from '../board/composition-context'
+import { useCardTreeDrop, treeHover } from '../board/card-tree-drop'
 import { useBoardCamera } from '../board/use-board-camera'
 import { useBoardLayout } from '../board/use-board-layout'
 import { useBoardGestures, emptyImageTarget, inputTarget } from '../board/use-board-gestures'
@@ -182,6 +184,21 @@ const gestures = useBoardGestures(stage, model, layout, camera, selection, place
   openItem,
   placeElement,
   importImages,
+  tree: useCardTreeDrop(
+    model,
+    () => !!props.layersOpen,
+    async (item) => {
+      await openItem(item, false)
+      if (compositionId.value === item.id) {
+        composition.inspectorHidden = false
+        composition.settingsPage = undefined
+        await nextTick()
+        stage.value
+          ?.querySelector<HTMLElement>('.board-composition-editor')
+          ?.focus({ preventScroll: true })
+      }
+    },
+  ),
   editingImage: (item) => !!compositionId.value && !!cardImageId(item),
   hoverImage: (x, y) => cards.get(compositionId.value ?? '')?.hoverAsset(x, y),
   placeImage: async (item, x, y) => {
@@ -362,7 +379,7 @@ const toolItem = computed(() => {
   ) {
     return undefined
   }
-  return selected.value
+  return selected.value?.kind === 'page' && !selected.value.locked ? undefined : selected.value
 })
 watch(
   () => selected.value?.id,
@@ -386,6 +403,14 @@ watch(
     )
   },
   { flush: 'sync' },
+)
+watch(
+  () => selected.value?.locked,
+  (locked, wasLocked) => {
+    if (locked) stopComposition()
+    else if (wasLocked && selected.value?.kind === 'page' && selectedIds.value.length === 1)
+      void openItem(selected.value, false)
+  },
 )
 watch(editingComposition, (composition) => emit('editingComposition', composition), {
   flush: 'sync',
@@ -431,6 +456,7 @@ function focusElement(id: string): void {
     cancelArea()
     placement.value = undefined
     selectElement(item.id)
+    if (item.kind === 'page' && !item.locked) void openItem(item, false)
     focusItem(item)
   }
 }
@@ -506,7 +532,7 @@ function beginPlacement(kind: PlacementKind, assetId?: string): void {
 }
 
 async function openItem(item: CanvasItem, focus = true): Promise<void> {
-  if (areaMode.value || state.value?.busy) {
+  if (item.locked || areaMode.value || state.value?.busy) {
     return
   }
   selectElement(item.id)
@@ -617,9 +643,6 @@ function onStageKey(event: KeyboardEvent): void {
   if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
     removeItems(selectedIds.value)
-  } else if (event.key === '@' || event.key === '＠') {
-    event.preventDefault()
-    emit('quoteToAi', selectedIds.value)
   } else if (event.key === 'Enter' && selectedIds.value.length === 1) {
     event.preventDefault()
     void openItem(item, item.kind === 'image')
@@ -667,6 +690,10 @@ defineExpose({
   zoom,
   leaveFocus,
   outlineMenu,
+  toggleLock(id: string) {
+    const item = items.value.find((entry) => entry.id === id)
+    if (item) void commands.toggleLock(item)
+  },
   fillFromAsset: commands.fillFromAsset,
   shiftViewport,
   createGptFromAsset: (id: string) => commands.addGpt(undefined, undefined, id),
@@ -770,6 +797,7 @@ defineExpose({
             :resizable="!areaMode && !placement"
             :resizing="drag?.item.id === item.id && drag.mode === 'resize'"
             @wire="wires?.start($event, item)"
+            @toggle-lock="commands.toggleLock(item)"
             @capture="(event, mode) => captureItem(event, item, mode)"
             @select="selectElement(item.id)"
             @open="openItem(item, $event)"
@@ -833,7 +861,7 @@ defineExpose({
             @rename="beginRename(toolItem)"
             @duplicate="duplicateItems([toolItem])"
             @export="exportItem(toolItem)"
-            @quote="emit('quoteToAi', [toolItem.id])"
+            @toggle-lock="commands.toggleLock(toolItem)"
             @remove="removeItem(toolItem)"
           />
         </Transition>
@@ -932,6 +960,24 @@ defineExpose({
       :initial-tab="initialTab"
       @close="configuringId = undefined"
     />
+    <Teleport to="body"
+      ><div
+        v-if="treeHover"
+        class="layer-drag-ghost card-tree-ghost"
+        :style="{ left: treeHover.x + 14 + 'px', top: treeHover.y + 14 + 'px' }"
+      >
+        <img
+          :src="assetUrl(treeHover.assetId)"
+          alt=""
+        /><span>{{
+          treeHover.blocked
+            ? '目标不可编辑'
+            : treeHover.placement === 'inside'
+              ? '插入图层'
+              : '插入此层序'
+        }}</span>
+      </div></Teleport
+    >
     <BoardPlacementPreview
       :ghost="dropTargetId ? undefined : placementGhost"
       :zoom="zoom"
