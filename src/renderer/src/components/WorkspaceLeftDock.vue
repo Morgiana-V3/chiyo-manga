@@ -1,28 +1,37 @@
 <script lang="ts">
-export type WorkspacePanel = 'layers' | 'assets' | 'generation'
+export type WorkspacePanel = 'layers' | 'elements' | 'assets'
 </script>
 
 <script setup lang="ts">
+import type { OutlineEntry } from '../board/board-items'
 import { PanelLeftClose } from 'lucide-vue-next'
+import CanvasElementsPanel from '../board/CanvasElementsPanel.vue'
 import AssetLibrary from './AssetLibrary.vue'
 import CompositionSidebar from './CompositionSidebar.vue'
-import WorkspaceGeneration from './WorkspaceGeneration.vue'
 import type { EditingComposition } from '../board/board-items'
 defineProps<{
   panel: WorkspacePanel
   editing?: EditingComposition
-  compositions: { id: string; title: string }[]
+  boardId?: string
+  outline: OutlineEntry[]
+  compositions: { value: string; label: string }[]
+  selectedIds: string[]
   placementSelection: boolean
 }>()
 const emit = defineEmits<{
   switch: [panel: WorkspacePanel]
+  create: []
+  generate: [id: string]
+  choose: [id: string]
+  focus: [id: string]
+  rowMenu: [event: MouseEvent, id: string]
   close: []
   edit: [id: string]
   finish: []
   insert: [id: string]
   assetPointer: [event: PointerEvent, id: string]
 }>()
-const tabs = { layers: '图层', assets: '素材', generation: '生图' } as const
+const tabs = { layers: '图层', elements: '元素', assets: '素材' } as const
 </script>
 <template>
   <aside
@@ -51,23 +60,33 @@ const tabs = { layers: '图层', assets: '素材', generation: '生图' } as con
         <PanelLeftClose :size="16" />
       </button>
     </header>
-    <WorkspaceGeneration
-      v-if="panel === 'generation'"
-      @insert="emit('insert', $event)"
-      @asset-pointer="(event, id) => emit('assetPointer', event, id)"
-    />
     <CompositionSidebar
-      v-else-if="panel === 'layers'"
+      v-if="panel === 'layers'"
       :editing="editing"
       :compositions="compositions"
+      @choose="emit('choose', $event)"
+      @focus="emit('focus', $event)"
       @close="emit('close')"
       @edit="emit('edit', $event)"
+      @create="emit('create')"
+      @assets="emit('switch', 'assets')"
       @finish="emit('finish')"
+    />
+    <CanvasElementsPanel
+      v-else-if="panel === 'elements'"
+      :outline="outline"
+      :selected-ids="selectedIds"
+      @focus="emit('focus', $event)"
+      @edit="emit('edit', $event)"
+      @row-menu="(event, id) => emit('rowMenu', event, id)"
     />
     <AssetLibrary
       v-else
       workspace
+      :board-id="boardId"
       :placement-selection="placementSelection"
+      @close="emit('close')"
+      @generate="emit('generate', $event)"
       @insert="emit('insert', $event)"
       @asset-pointer="(event, id) => emit('assetPointer', event, id)"
     />
@@ -76,7 +95,7 @@ const tabs = { layers: '图层', assets: '素材', generation: '生图' } as con
 <style scoped lang="less">
 .workspace-left-dock {
   display: flex;
-  flex: 0 0 clamp(264px, 22vw, 312px);
+  width: var(--left-width);
   height: 100%;
   min-height: 0;
   min-width: 0;

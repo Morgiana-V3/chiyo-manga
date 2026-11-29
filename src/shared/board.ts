@@ -30,12 +30,36 @@ export const naiV5RecipeSchema = z.object({
   steps: z.number().int().min(1).max(50).default(28),
   scale: z.number().min(0).max(10).default(5),
   seed: z.number().int().min(0).max(4294967295).optional(),
+  img2img: z
+    .object({
+      assetId: id,
+      viewId: id.optional(),
+      strength: z.number().min(0.01).max(0.99).default(0.7),
+      noise: z.number().min(0).max(0.99).default(0),
+    })
+    .optional(),
   references: z.array(naiV5ReferenceSchema).max(6).default([]),
   subjects: z.array(naiV5SubjectSchema).max(22).default([]),
 })
 export type NaiV5Recipe = z.infer<typeof naiV5RecipeSchema>
 export type NaiV5Reference = z.infer<typeof naiV5ReferenceSchema>
 export type NaiV5Subject = z.infer<typeof naiV5SubjectSchema>
+
+export const gptImageReferenceSchema = z.object({ assetId: id, viewId: id.optional() })
+const gptRecipeFields = {
+  model: z.string().trim().min(1).max(120),
+  prompt: z.string().max(10000),
+  size: z.enum(['auto', '1024x1024', '1024x1536', '1536x1024']),
+  references: z.array(gptImageReferenceSchema).max(16),
+}
+export const gptImageRecipeSchema = z.object({
+  model: gptRecipeFields.model.default('image2.6'),
+  prompt: gptRecipeFields.prompt.default(''),
+  size: gptRecipeFields.size.default('auto'),
+  references: gptRecipeFields.references.default([]),
+})
+export type GptImageRecipe = z.infer<typeof gptImageRecipeSchema>
+export type GptImageReference = z.infer<typeof gptImageReferenceSchema>
 
 export const boardCoordinate = z.number().min(-50000).max(50000)
 const size = z.number().min(80).max(8000)
@@ -50,25 +74,31 @@ const editable = {
 const common = { ...editable, id, z: editable.z.default(0), title: editable.title.optional() }
 const boardText = z.string().max(4000)
 export const boardPlacementSchema = z.object({ ...common, boardId: id.optional() })
+const runFields = {
+  runAssetIds: z.array(id).max(50).default([]),
+  displayedAssetId: id.optional(),
+  status: z.enum(['idle', 'queued', 'running', 'failed']).default('idle'),
+  errorMessage: z.string().max(1000).optional(),
+}
 export const boardItemSchema = z.discriminatedUnion('kind', [
   z.object({ ...common, kind: z.literal('page'), pageId: id }),
-  z.object({ ...common, kind: z.literal('image'), assetId: id, viewId: id.optional() }),
+  z.object({ ...common, kind: z.literal('image'), assetId: id.optional(), viewId: id.optional() }),
   z.object({ ...common, kind: z.literal('text'), text: boardText }),
   z.object({
     ...common,
     kind: z.literal('nai-v5'),
     recipe: naiV5RecipeSchema,
-    runAssetIds: z.array(id).max(50).default([]),
-    displayedAssetId: id.optional(),
-    status: z.enum(['idle', 'queued', 'running', 'failed']).default('idle'),
-    errorMessage: z.string().max(1000).optional(),
+    ...runFields,
   }),
+  z.object({ ...common, kind: z.literal('gpt-image'), recipe: gptImageRecipeSchema, ...runFields }),
 ])
 export const boardItemPatchSchema = z
   .strictObject({
     ...editable,
     recipe: naiV5RecipeSchema,
+    gptRecipe: z.strictObject(gptRecipeFields).partial(),
     displayedAssetId: id,
+    assetId: id,
     viewId: id,
     text: boardText,
   })
@@ -76,27 +106,62 @@ export const boardItemPatchSchema = z
 export const boardNameSchema = z.string().trim().min(1).max(100)
 export const boardSchema = z.object({
   name: boardNameSchema.optional(),
+  group: z.string().trim().min(1).max(60).optional(),
   items: z.array(boardItemSchema).max(300).default([]),
 })
 export const namedBoardSchema = boardSchema.extend({ id, name: boardNameSchema })
 export type Board = z.infer<typeof boardSchema>
-export type BoardItem = z.infer<typeof boardItemSchema>
-export type NaiV5Card = Extract<BoardItem, { kind: 'nai-v5' }>
+export type BoardElement = z.infer<typeof boardItemSchema>
+export type NaiV5Card = Extract<BoardElement, { kind: 'nai-v5' }>
 
+export type GptImageCard = Extract<BoardElement, { kind: 'gpt-image' }>
+export type GenerationCard = NaiV5Card | GptImageCard
+export function isGenerationCard(item: BoardElement): item is GenerationCard {
+  return item.kind === 'nai-v5' || item.kind === 'gpt-image'
+}
+export function findGptImageCard(project: Project, id: string) {
+  return allBoardItems(project).find(
+    (item): item is GptImageCard => item.kind === 'gpt-image' && item.id === id,
+  )
+}
 export function estimateNaiV5Anlas(recipe: NaiV5Recipe) {
   const referenceCount = recipe.references.length
   return { referenceCost: referenceCount * 5, referenceCount }
 }
 
-export function findBoard(project: Project, boardId?: string): Board | undefined {
+export function findCanvasBoard(project: Project, boardId?: string): Board | undefined {
   return boardId ? project.boards?.find((board) => board.id === boardId) : project.board
+}
+
+// Preserve the original workspace-agent contract. Editing and persistence use
+// findCanvasBoard, which returns the live board with every supported node.
+export type BoardItem = Extract<BoardElement, { kind: 'page' | 'image' | 'text' | 'nai-v5' }>
+type LegacyItem =
+  | Exclude<BoardItem, { kind: 'image' }>
+  | (Extract<BoardItem, { kind: 'image' }> & { assetId: string })
+type LegacyBoard = Omit<Board, 'items'> & { items: LegacyItem[] }
+function isLegacyItem(item: BoardElement): item is LegacyItem {
+  return item.kind !== 'gpt-image' && (item.kind !== 'image' || !!item.assetId)
+}
+function supportsOriginalItems(board: Board): board is LegacyBoard {
+  return board.items.every(isLegacyItem)
+}
+export function findBoard(project: Project, boardId?: string): LegacyBoard | undefined {
+  const board = findCanvasBoard(project, boardId)
+  if (!board || supportsOriginalItems(board)) {
+    return board
+  }
+  return {
+    ...board,
+    items: board.items.filter(isLegacyItem),
+  }
 }
 
 export function allBoards(project: Project): Board[] {
   return [...(project.board ? [project.board] : []), ...(project.boards ?? [])]
 }
 
-export function allBoardItems(project: Project): BoardItem[] {
+export function allBoardItems(project: Project): BoardElement[] {
   return allBoards(project).flatMap((board) => board.items)
 }
 
@@ -106,30 +171,128 @@ export function findNaiV5Card(project: Project, id: string) {
   )
 }
 
+export function boardAssetIds(project: Project, boardId?: string) {
+  const ids = new Set<string>()
+  const add = (...values: (string | null | undefined)[]) => {
+    for (const value of values) {
+      if (value) {
+        ids.add(value)
+      }
+    }
+  }
+  for (const item of findCanvasBoard(project, boardId)?.items ?? []) {
+    if (item.kind === 'image') {
+      add(item.assetId)
+    }
+    if (isGenerationCard(item)) {
+      add(
+        item.displayedAssetId,
+        item.kind === 'nai-v5' ? item.recipe.img2img?.assetId : undefined,
+        ...item.runAssetIds,
+        ...item.recipe.references.map((ref) => ref.assetId),
+      )
+    }
+    if (item.kind === 'page') {
+      const page = project.pages.find((page) => page.id === item.pageId)
+      if (!page) {
+        continue
+      }
+      add(page.approvedDraft?.assetId, page.approvedDraft?.styleId)
+      for (const layer of page.layers) {
+        add(
+          layer.assetId,
+          layer.sceneCamera?.assetId,
+          layer.screenPhoto?.assetId,
+          layer.speakerDesignId,
+          ...layer.referenceIds,
+          ...(layer.imageVersions ?? []),
+          ...(layer.editBrief?.referenceIds ?? []),
+        )
+        for (const region of layer.regions ?? []) {
+          add(...region.referenceIds)
+        }
+        for (const tail of layer.tails ?? []) {
+          add(tail.anchor?.assetId)
+        }
+      }
+      for (const proof of page.proofs ?? []) {
+        add(proof.referenceId)
+      }
+      for (const annotation of page.annotations ?? []) {
+        add(
+          annotation.adoptedAssetId,
+          ...annotation.candidateAssetIds,
+          ...annotation.references.map((ref) => ref.assetId),
+        )
+      }
+    }
+  }
+  return ids
+}
+
 export function validateBoard(project: Project) {
   const boards = project.boards ?? []
   if (new Set(boards.map((board) => board.id)).size !== boards.length) {
     throw new Error('画布编号重复')
   }
   const items = allBoardItems(project)
-  if (!items.length) return
+  if (!items.length) {
+    return
+  }
   const ids = new Set<string>()
   const assets = new Map(project.assets.map((asset) => [asset.id, asset]))
   function checkAsset(id: string, viewId?: string) {
     const asset = assets.get(id)
-    if (!asset || (viewId && !asset.referenceViews?.some((view) => view.id === viewId)))
+    if (!asset || (viewId && !asset.referenceViews?.some((view) => view.id === viewId))) {
       throw new Error('工作板引用的素材或局部取景不存在')
-  }
-  for (const item of items) {
-    if (ids.has(item.id)) throw new Error('工作板卡片编号重复')
-    ids.add(item.id)
-    if (item.kind === 'page' && !project.pages.some((p) => p.id === item.pageId))
-      throw new Error('工作板引用的页面不存在')
-    if (item.kind === 'image') checkAsset(item.assetId, item.viewId)
-    if (item.kind === 'nai-v5') {
-      for (const ref of item.recipe.references) checkAsset(ref.assetId, ref.viewId)
-      for (const id of item.runAssetIds) checkAsset(id)
-      if (item.displayedAssetId) checkAsset(item.displayedAssetId)
     }
   }
+  for (const item of items) {
+    if (ids.has(item.id)) {
+      throw new Error('工作板卡片编号重复')
+    }
+    ids.add(item.id)
+    if (item.kind === 'page' && !project.pages.some((p) => p.id === item.pageId)) {
+      throw new Error('工作板引用的页面不存在')
+    }
+    if (item.kind === 'image') {
+      if (item.assetId) {
+        checkAsset(item.assetId, item.viewId)
+      } else if (item.viewId) {
+        throw new Error('空图片容器不能引用局部取景')
+      }
+    }
+    if (isGenerationCard(item)) {
+      if (item.kind === 'nai-v5' && item.recipe.img2img) {
+        checkAsset(item.recipe.img2img.assetId, item.recipe.img2img.viewId)
+      }
+      for (const ref of item.recipe.references) {
+        checkAsset(ref.assetId, ref.viewId)
+      }
+      for (const id of item.runAssetIds) {
+        checkAsset(id)
+      }
+      if (item.displayedAssetId) {
+        checkAsset(item.displayedAssetId)
+        if (item.kind === 'gpt-image' && !item.runAssetIds.includes(item.displayedAssetId)) {
+          throw new Error('显示的图片不属于此节点的生成版本')
+        }
+      }
+    }
+  }
+}
+
+export function boardImageFillPatch(
+  item: Extract<BoardElement, { kind: 'image' }>,
+  asset: { id: string; name: string; width: number; height: number },
+) {
+  return {
+    assetId: asset.id,
+    title: !item.title || item.title === '图片' ? asset.name : item.title,
+    height: generatedCardHeight(item.width, asset),
+  }
+}
+
+export function generatedCardHeight(width: number, image: { width: number; height: number }) {
+  return Math.min(8000, Math.max(80, Math.round((width * image.height) / image.width)))
 }

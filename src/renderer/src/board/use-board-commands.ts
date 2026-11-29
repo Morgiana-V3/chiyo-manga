@@ -1,5 +1,16 @@
+import { toRaw } from 'vue'
+import { duplicateVariant } from '../../../shared/page-variants'
+import {
+  boardImageFillPatch,
+  gptImageRecipeSchema,
+  type GptImageCard,
+  type GptImageReference,
+  naiV5RecipeSchema,
+  type NaiV5Card,
+} from '../../../shared/board'
+import { nodeSize, defaultReference } from './nai-v5'
 import { makeLayer, type Asset, type Page } from '../../../shared/model'
-import { execute, state, error, run, notice } from '../editor'
+import { execute, state, error, run, notice, notifyUndo } from '../editor'
 import {
   compositionSize,
   imageSize,
@@ -10,6 +21,7 @@ import {
 } from './geometry'
 import {
   defaultCompositionSize,
+  emptyImageSize,
   textSize,
   type CanvasItem,
   type BoardItems,
@@ -18,7 +30,7 @@ import {
 } from './board-items'
 import type { BoardSelection } from './use-board-selection'
 import type { BoardCamera } from './use-board-camera'
-type ClipboardItem = Exclude<CanvasItem, { kind: 'page' }>
+type ClipboardItem = CanvasItem & { pageSnapshot?: Page }
 export function useBoardCommands(
   model: BoardItems,
   selection: BoardSelection,
@@ -26,6 +38,7 @@ export function useBoardCommands(
   displayBounds: (item: CanvasItem, bounds?: BoardBox) => BoardBox,
   openItem: (item: CanvasItem, focus: boolean) => Promise<void>,
   beginText: (item: Extract<CanvasItem, { kind: 'text' }>) => void,
+  rememberSource: (target: string, reference: GptImageReference, source: string) => void,
 ) {
   const { items, board, boardId, project, nextZ, assetById } = model
   const { selectedItems, setSelection } = selection
@@ -72,6 +85,49 @@ export function useBoardCommands(
     }
   }
 
+  async function addEmptyImage(point = insertionPoint()) {
+    const id = crypto.randomUUID()
+    await execute({
+      type: 'board.item.add',
+      boardId,
+      item: {
+        id,
+        kind: 'image',
+        title: '图片',
+        x: limitCoordinate(point[0]),
+        y: limitCoordinate(point[1]),
+        ...emptyImageSize,
+        z: nextZ(),
+      },
+    })
+    if (items.value.some((item) => item.id === id)) {
+      setSelection([id])
+    }
+  }
+
+  async function fillImage(id: string, file?: File) {
+    await run(async () => {
+      state.value = await window.chiyo.fillBoardImage(id, boardId, file)
+    })
+  }
+
+  async function fillFromAsset(id: string, assetId: string) {
+    const item = items.value.find((entry) => entry.id === id)
+    const asset = assetById(assetId)
+    if (item?.kind !== 'image' || item.assetId || !asset) {
+      return
+    }
+    await execute({
+      type: 'board.item.update',
+      boardId,
+      id,
+      patch: boardImageFillPatch(item, asset),
+    })
+    if (!error.value) {
+      setSelection([id])
+    }
+  }
+
   async function addText(point = insertionPoint()): Promise<void> {
     const id = crypto.randomUUID()
     await execute({
@@ -95,11 +151,14 @@ export function useBoardCommands(
   }
 
   function clipboardItems(entries = selectedItems.value): ClipboardItem[] {
-    return entries.filter((item): item is ClipboardItem => item.kind !== 'page')
+    return entries.map((item) => {
+      const page = item.kind === 'page' ? model.pageById(item.pageId) : undefined
+      return { ...item, pageSnapshot: page ? structuredClone(toRaw(page)) : undefined }
+    })
   }
 
   function copyItems(): void {
-    clipboard = clipboardItems().map((item) => ({ ...item }))
+    clipboard = clipboardItems()
   }
 
   function viewportCenter(): Point {
@@ -115,7 +174,7 @@ export function useBoardCommands(
 
   async function pasteItems(point?: Point): Promise<void> {
     const available = clipboard.filter((item) => {
-      if (item.kind === 'text') {
+      if (item.kind !== 'image' || !item.assetId) {
         return true
       }
       const asset = assetById(item.assetId)
@@ -147,6 +206,11 @@ export function useBoardCommands(
     if (!entries.length || state.value?.busy) {
       return
     }
+    const pageCount = entries.filter((entry) => entry.kind === 'page').length
+    if ((project.value?.pages.length ?? 0) + pageCount > 100) {
+      notice.value = '工程最多容纳 100 页'
+      return
+    }
     if ((board.value?.items.length ?? 0) + entries.length > 300) {
       notice.value = '画布最多可容纳 300 项'
       return
@@ -173,11 +237,43 @@ export function useBoardCommands(
       y: item.y + offsetY,
       z: Math.min(z + index, 100000),
     }))
-    await execute({
-      type: 'board.edit',
-      boardId,
-      actions: copies.map((item) => ({ type: 'board.item.add', item })),
-    })
+    const elements = copies.filter((item) => item.kind !== 'page')
+    if (elements.length) {
+      await execute({
+        type: 'board.edit',
+        boardId,
+        actions: elements.map((item) => ({ type: 'board.item.add', item })),
+      })
+      if (error.value) {
+        return
+      }
+    }
+    for (const item of copies) {
+      if (!item.pageSnapshot || !project.value) {
+        continue
+      }
+      const source = structuredClone(toRaw(item.pageSnapshot))
+      const current = toRaw(project.value)
+      const pages = [...current.pages.filter((entry) => entry.id !== source.id), source]
+      // Reuse the page cloner to remap layer, annotation, and anchor IDs.
+      const page = duplicateVariant(
+        { ...current, pages },
+        source,
+        crypto.randomUUID(),
+        source.name.slice(0, 195) + ' 副本',
+      )
+      delete page.variantGroupId
+      delete page.adopted
+      const { id, x, y, width, height, z, title } = item
+      await execute({
+        type: 'page.add',
+        page,
+        boardPlacement: { boardId, id, x, y, width, height, z, title },
+      })
+      if (error.value) {
+        break
+      }
+    }
     const placed = new Set(items.value.map((item) => item.id))
     const ids = copies.map((item) => item.id).filter((id) => placed.has(id))
     if (ids.length) {
@@ -207,30 +303,119 @@ export function useBoardCommands(
       await addText(point)
     } else if (kind === 'composition') {
       await addComposition(point, undefined, false)
+    } else if (kind === 'gpt-image') {
+      await addGpt(point)
+    } else if (kind === 'nai-v5') {
+      await addV5(point)
     } else if (assetId) {
       await addAsset(assetId, point)
     } else {
-      await importImages(point)
+      await addEmptyImage(point)
     }
   }
 
-  async function addPageItem(page: Page, point: Point): Promise<void> {
-    const id = crypto.randomUUID()
-    await execute({
-      type: 'board.item.add',
-      boardId,
-      item: {
-        id,
-        kind: 'page',
-        pageId: page.id,
+  async function addGpt(
+    point = insertionPoint(),
+    source?: Extract<CanvasItem, { kind: 'image' }>,
+    libraryAssetId?: string,
+  ) {
+    const settings = await window.chiyo.aiSettingsGet()
+    const card: GptImageCard = {
+      id: crypto.randomUUID(),
+      kind: 'gpt-image',
+      title: 'GPT 生图',
+      x: limitCoordinate(source ? source.x + displayBounds(source).width + 100 : point[0]),
+      y: limitCoordinate(source?.y ?? point[1]),
+      ...nodeSize,
+      z: nextZ(),
+      status: 'idle',
+      runAssetIds: [],
+      recipe: gptImageRecipeSchema.parse({
+        model: settings.gptImageModel,
+        references:
+          (source?.assetId ?? libraryAssetId)
+            ? [{ assetId: source?.assetId ?? libraryAssetId, viewId: source?.viewId }]
+            : [],
+      }),
+    }
+    await execute({ type: 'board.item.add', boardId, item: card })
+    if (items.value.some((item) => item.id === card.id)) {
+      setSelection([card.id])
+      if (source && card.recipe.references[0]) {
+        rememberSource(card.id, card.recipe.references[0], source.id)
+        camera.focusBox(enclosingBox([displayBounds(source), card])!, 0, zoom.value)
+      }
+    }
+  }
+  async function addV5(
+    point = insertionPoint(),
+    source?: Extract<CanvasItem, { kind: 'image' }>,
+    libraryAssetId?: string,
+  ): Promise<void> {
+    const assetId = source?.assetId ?? libraryAssetId
+    const asset = assetId ? assetById(assetId) : undefined
+    let image = source
+    const includeImage = !source && !!asset
+    if (!image && asset) {
+      image = {
+        id: crypto.randomUUID(),
+        kind: 'image',
+        assetId: asset.id,
+        title: asset.name,
         x: limitCoordinate(point[0]),
         y: limitCoordinate(point[1]),
-        ...compositionSize(page.width, page.height),
+        ...imageSize(asset),
         z: nextZ(),
-      },
+      }
+    }
+    const card: NaiV5Card = {
+      id: crypto.randomUUID(),
+      kind: 'nai-v5',
+      title: 'V5 生图',
+      x: limitCoordinate(image ? image.x + displayBounds(image).width + 100 : point[0]),
+      y: limitCoordinate(image?.y ?? point[1]),
+      ...nodeSize,
+      z: Math.min(100000, nextZ() + Number(includeImage)),
+      recipe: naiV5RecipeSchema.parse({
+        prompt: '',
+        references: asset ? [defaultReference(asset, image?.viewId)] : [],
+      }),
+      runAssetIds: [],
+      status: 'idle',
+    }
+    const nodes = includeImage && image ? [image, card] : [card]
+    await execute({
+      type: 'board.edit',
+      boardId,
+      actions: nodes.map((item) => ({ type: 'board.item.add', item })),
     })
-    if (items.value.some((item) => item.id === id)) {
-      setSelection([id])
+    if (items.value.some((item) => item.id === card.id)) {
+      setSelection([card.id])
+      if (image && card.recipe.references[0]) {
+        rememberSource(card.id, card.recipe.references[0], image.id)
+        const preview = camera.projectBounds(card)
+        const view = visibleSize()
+        if (view && (preview.x + preview.width > view.left + view.width || preview.x < view.left)) {
+          camera.focusBox(enclosingBox([displayBounds(image), card])!, 0, zoom.value)
+        }
+      }
+    }
+  }
+
+  async function reorder(front: boolean) {
+    const selected = new Set(selectedItems.value.map((item) => item.id))
+    const rest = items.value.filter((item) => !selected.has(item.id))
+    const ordered = front ? [...rest, ...selectedItems.value] : [...selectedItems.value, ...rest]
+    const updates = ordered.flatMap((item, index) =>
+      item.z === index + 1
+        ? []
+        : [{ type: 'board.item.update' as const, id: item.id, patch: { z: index + 1 } }],
+    )
+    for (let index = 0; index < updates.length; index += 30) {
+      await execute({ type: 'board.edit', boardId, actions: updates.slice(index, index + 30) })
+      if (error.value) {
+        break
+      }
     }
   }
 
@@ -292,11 +477,11 @@ export function useBoardCommands(
           : [],
       },
     })
-    if (items.value.some((item) => item.id === itemId)) {
-      const item = items.value.find((item) => item.id === itemId)
-      if (item) {
-        await openItem(item, focus)
-      }
+    const item = items.value.find((entry) => entry.id === itemId)
+    if (item && focus) {
+      await openItem(item, true)
+    } else if (item) {
+      selection.selectElement(item.id)
     }
   }
 
@@ -309,6 +494,9 @@ export function useBoardCommands(
   }
 
   function saveAsReference(item: Extract<CanvasItem, { kind: 'image' }>): void {
+    if (!item.assetId) {
+      return
+    }
     void execute({
       type: 'asset.update',
       id: item.assetId,
@@ -320,19 +508,29 @@ export function useBoardCommands(
     removeItems([item.id])
   }
 
-  function removeItems(ids: string[]): void {
+  async function removeItems(ids: string[]) {
     if (ids.length) {
-      void execute({
+      const composition =
+        ids.length === 1 && items.value.find((item) => item.id === ids[0])?.kind === 'page'
+      await execute({
         type: 'board.edit',
         boardId,
         actions: ids.map((id) => ({ type: 'board.item.remove', id })),
       })
+      if (!error.value) {
+        notifyUndo(composition ? '已删除构图' : '已删除 ' + ids.length + ' 个画布元素')
+      }
     }
   }
 
   return {
+    addEmptyImage,
+    fillImage,
+    fillFromAsset,
     addAsset,
-    addPageItem,
+    addV5,
+    addGpt,
+    reorder,
     addComposition,
     addText,
     placeElement,
@@ -340,7 +538,6 @@ export function useBoardCommands(
     copyItems,
     pasteItems,
     duplicateItems,
-    clipboardItems,
     hasClipboard: () => !!clipboard.length,
     removeItems,
     removeItem,

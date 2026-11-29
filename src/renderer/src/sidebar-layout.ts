@@ -1,35 +1,73 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
-export function useSidebarLayout() {
-  const left = ref(244)
-  const right = ref(284)
+type Side = 'left' | 'right'
+type DockVisibility = (side: Side) => boolean
+
+export function useSidebarLayout(isOpen?: DockVisibility) {
+  const windowWidth = ref(innerWidth)
+  const defaults = isOpen ? { left: 280, right: 356 } : { left: 244, right: 284 }
+  const preferred = ref({ ...defaults })
+  const minimum = isOpen ? { left: 240, right: 300 } : { left: 190, right: 230 }
+  const maximum = computed(() =>
+    isOpen
+      ? {
+          left: Math.min(460, Math.floor(windowWidth.value * 0.36)),
+          right: Math.min(560, Math.floor(windowWidth.value * 0.44)),
+        }
+      : { left: 420, right: 480 },
+  )
+  function clamp(side: Side, desired: number, available: number) {
+    return Math.max(0, Math.min(available, maximum.value[side], Math.max(minimum[side], desired)))
+  }
+  const widths = computed(() => {
+    const available = windowWidth.value - (isOpen ? 360 : 470)
+    const rightMinimum = !isOpen || isOpen('right') ? minimum.right : 0
+    const left = clamp('left', preferred.value.left, available - rightMinimum)
+    return {
+      left,
+      right: clamp(
+        'right',
+        preferred.value.right,
+        available - (!isOpen || isOpen('left') ? left : 0),
+      ),
+    }
+  })
+  const left = computed(() => widths.value.left)
+  const right = computed(() => widths.value.right)
   const resizing = ref(false)
   let drag:
     | { side: 'left' | 'right'; x: number; width: number; element: HTMLElement; id: number }
     | undefined
   function constrain(side: 'left' | 'right', width: number): void {
     const other = side === 'left' ? right.value : left.value
-    const minimum = side === 'left' ? 190 : 230
-    const next = Math.max(
-      minimum,
-      Math.min(side === 'left' ? 420 : 480, innerWidth - other - 470, width),
-    )
-    if (side === 'left') left.value = next
-    else right.value = next
+    const otherSide = side === 'left' ? 'right' : 'left'
+    const remaining =
+      windowWidth.value - (isOpen ? 360 : 470) - (!isOpen || isOpen(otherSide) ? other : 0)
+    preferred.value[side] = clamp(side, Math.round(width), remaining)
+  }
+  function storageKey(side: Side) {
+    return 'chiyo.workspace.' + side + 'DockWidth'
   }
   function save(): void {
     try {
-      localStorage.setItem('chiyo.sidebar-widths', JSON.stringify([left.value, right.value]))
+      if (isOpen) {
+        for (const side of ['left', 'right'] as const) {
+          localStorage.setItem(storageKey(side), String(preferred.value[side]))
+        }
+      } else {
+        localStorage.setItem('chiyo.sidebar-widths', JSON.stringify([left.value, right.value]))
+      }
     } catch {
-      /* Layout preferences are optional. */
+      // Layout preferences are optional.
     }
   }
-  function resizeWindow(): void {
-    constrain('left', left.value)
-    constrain('right', right.value)
+  function resizeWindow() {
+    windowWidth.value = innerWidth
   }
   function start(event: PointerEvent, side: 'left' | 'right'): void {
-    if (event.button !== 0) return
+    if (event.button !== 0 || drag) {
+      return
+    }
     event.preventDefault()
     const element = event.currentTarget as HTMLElement
     drag = {
@@ -43,23 +81,31 @@ export function useSidebarLayout() {
     resizing.value = true
   }
   function move(event: PointerEvent): void {
-    if (!drag) return
+    if (!drag || drag.id !== event.pointerId) {
+      return
+    }
     constrain(drag.side, drag.width + (event.clientX - drag.x) * (drag.side === 'left' ? 1 : -1))
   }
   function end(): void {
+    if (!drag) {
+      return
+    }
     const previous = drag
     drag = undefined
     resizing.value = false
-    if (previous?.element.hasPointerCapture(previous.id))
+    if (previous.element.hasPointerCapture(previous.id)) {
       previous.element.releasePointerCapture(previous.id)
+    }
     save()
   }
   function reset(side: 'left' | 'right'): void {
-    constrain(side, side === 'left' ? 244 : 284)
+    constrain(side, defaults[side])
     save()
   }
   function key(event: KeyboardEvent, side: 'left' | 'right'): void {
-    if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return
+    if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) {
+      return
+    }
     event.preventDefault()
     if (event.key === 'Home') {
       reset(side)
@@ -71,14 +117,18 @@ export function useSidebarLayout() {
   }
   onMounted(() => {
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem('chiyo.sidebar-widths') ?? 'null')
-      if (
-        Array.isArray(saved) &&
-        saved.length === 2 &&
-        saved.every((value) => typeof value === 'number' && Number.isFinite(value))
-      ) {
-        left.value = saved[0]
-        right.value = saved[1]
+      if (isOpen) {
+        for (const side of ['left', 'right'] as const) {
+          const saved = Number(localStorage.getItem(storageKey(side)))
+          if (Number.isFinite(saved) && saved > 0) {
+            preferred.value[side] = saved
+          }
+        }
+      } else {
+        const saved: unknown = JSON.parse(localStorage.getItem('chiyo.sidebar-widths') ?? 'null')
+        if (Array.isArray(saved) && saved.length === 2 && saved.every(Number.isFinite)) {
+          preferred.value = { left: saved[0], right: saved[1] }
+        }
       }
     } catch {
       /* Ignore invalid layout preferences. */

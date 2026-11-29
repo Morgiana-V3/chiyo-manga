@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch, provide } from 'vue'
 import { BotMessageSquare, Crop, PanelLeft, Frame, ImagePlus, Type } from 'lucide-vue-next'
-import { state } from '../editor'
+import GptBlossom from '../board/GptBlossom.vue'
+import NovelAiQuill from '../board/NovelAiQuill.vue'
+import { useSidebarLayout } from '../sidebar-layout'
+import { assetUrl, execute, state } from '../editor'
+import { boardPromptQuote } from '../board/use-composer-field'
+import { isGenerating, outputAsset, statusLabel } from '../board/nai-v5'
 import { usePlacementDrag } from '../board/use-placement-drag'
 import { useBoardItems, type PlacementKind, type EditingComposition } from '../board/board-items'
 import WorkspaceLeftDock, { type WorkspacePanel as Panel } from './WorkspaceLeftDock.vue'
@@ -10,39 +15,74 @@ import WorkspaceAgent from './WorkspaceAgent.vue'
 
 const props = defineProps<{ boardId?: string; name: string }>()
 const board = ref<InstanceType<typeof InfiniteBoard>>()
+provide('board-create-gpt', (id: string) => board.value?.createGptFromAsset(id))
 const agentRef = ref<InstanceType<typeof WorkspaceAgent>>()
 const surface = ref<HTMLElement>()
 const lastPanel = ref<Panel>('layers')
 const panel = ref<Panel>()
-const editingComposition = ref<EditingComposition>()
-const assetPoint = ref<[number, number]>()
+
+const assetDestination = ref<{ point: [number, number]; itemId?: string }>()
 const selectedId = ref<string>()
 const selectedIds = ref<string[]>([])
 const armedTool = ref<PlacementKind>()
 const creationTools = [
   { kind: 'text', label: '添加文字', icon: Type },
   { kind: 'image', label: '添加图片', icon: ImagePlus },
+  { kind: 'gpt-image', label: 'GPT 生图', icon: GptBlossom },
+  { kind: 'nai-v5', label: 'V5 生图', icon: NovelAiQuill },
   { kind: 'composition', label: '添加构图', icon: Frame },
 ] as const
 const agentOpen = ref(true)
+const promptQuote = ref('')
+provide(boardPromptQuote, promptQuote)
+function quotePrompt(text: string) {
+  agentOpen.value = true
+  promptQuote.value = text
+}
+const docks = useSidebarLayout((side) => (side === 'left' ? !!panel.value : agentOpen.value))
+const leftDock = ref<HTMLElement>()
 const { startElementDrag, startAssetDrag, suppressDragClick, cancelElementDrag } = usePlacementDrag(
   board,
   () => {
-    assetPoint.value = undefined
+    assetDestination.value = undefined
   },
 )
-const { project, items, itemTitle } = useBoardItems(() => props.boardId)
+const { project, items, itemTitle, itemMeta, pageById } = useBoardItems(() => props.boardId)
 const canvasKey = computed(() => `${project.value?.id}:${props.boardId ?? 'default'}`)
 const hasElements = computed(() => !!items.value.length)
-const compositions = computed(() =>
-  items.value
-    .filter((item) => item.kind === 'page')
-    .map((item) => ({ id: item.id, title: itemTitle(item) })),
+const outline = computed(() =>
+  [...items.value].reverse().map((item) => {
+    let meta = itemMeta(item) ?? ''
+    if (item.kind === 'page') {
+      meta = (pageById(item.pageId)?.layers.length ?? 0) + ' 层'
+    }
+    if (item.kind === 'text') {
+      meta = Math.round(item.width) + '×' + Math.round(item.height)
+    }
+    if (item.kind === 'nai-v5') {
+      meta = item.recipe.width + '×' + item.recipe.height
+      if (isGenerating(item) || item.status === 'failed') {
+        meta = statusLabel(item)
+      } else if (outputAsset(item)) {
+        meta = 'v' + (item.runAssetIds.indexOf(outputAsset(item)!) + 1)
+      } else if (item.recipe.img2img) {
+        meta = '图生图'
+      }
+    }
+    const asset = outputAsset(item)
+    return {
+      id: item.id,
+      title: itemTitle(item),
+      kind: item.kind,
+      meta,
+      thumbnail: asset && assetUrl(asset),
+    }
+  }),
 )
 watch(canvasKey, () => {
   cancelElementDrag()
-  assetPoint.value = undefined
-  editingComposition.value = undefined
+  assetDestination.value = undefined
+
   selectedId.value = undefined
   selectedIds.value = []
   armedTool.value = undefined
@@ -66,6 +106,9 @@ watch(
     }
     const observer = new ResizeObserver(compensate)
     observer.observe(element)
+    if (leftDock.value) {
+      observer.observe(leftDock.value)
+    }
     const stop = watch(panel, compensate, { flush: 'post' })
     cleanup(() => {
       observer.disconnect()
@@ -76,7 +119,7 @@ watch(
 )
 
 function switchPanel(next: Panel) {
-  assetPoint.value = undefined
+  assetDestination.value = undefined
   panel.value = next
 }
 
@@ -86,26 +129,68 @@ watch(panel, (next) => {
   }
 })
 function togglePanel(next: Panel): void {
-  assetPoint.value = undefined
+  assetDestination.value = undefined
   panel.value = panel.value === next ? undefined : next
 }
 
-function updateEditingComposition(composition?: EditingComposition): void {
-  const previousId = editingComposition.value?.itemId
-  editingComposition.value = composition
-  if (composition && composition.itemId !== previousId) {
-    assetPoint.value = undefined
-    panel.value = 'layers'
+const compositions = computed(() =>
+  items.value
+    .filter((item) => item.kind === 'page')
+    .map((item) => ({ itemId: item.id, pageId: item.pageId, title: itemTitle(item) })),
+)
+const compositionOptions = computed(() =>
+  compositions.value.map((item) => ({ value: item.itemId, label: item.title })),
+)
+const layerCompositionId = ref('')
+const memoryKey = computed(() => 'chiyo.layers.' + canvasKey.value)
+watch(
+  [memoryKey, compositions],
+  ([key, list]) => {
+    const remembered = localStorage.getItem(key)
+    layerCompositionId.value =
+      list.find((item) => item.itemId === remembered)?.itemId ?? list[0]?.itemId ?? ''
+  },
+  { immediate: true },
+)
+const layerComposition = computed(() =>
+  compositions.value.find((item) => item.itemId === layerCompositionId.value),
+)
+function chooseComposition(id: string) {
+  layerCompositionId.value = id
+  localStorage.setItem(memoryKey.value, id)
+}
+function updateEditingComposition(composition?: EditingComposition) {
+  if (composition) {
+    chooseComposition(composition.itemId)
   }
 }
-
-function browseAssets(point: [number, number]): void {
-  assetPoint.value = point
+function selectItem(id?: string) {
+  selectedId.value = id
+  if (id && compositions.value.some((item) => item.itemId === id)) {
+    chooseComposition(id)
+  }
+}
+watch(
+  [
+    () => layerComposition.value?.pageId,
+    panel,
+    () => state.value?.busy,
+    () => project.value?.activePageId,
+  ],
+  ([id, current, busy, active]) => {
+    if (id && current === 'layers' && !busy && active !== id) {
+      void execute({ type: 'page.select', id })
+    }
+  },
+  { immediate: true },
+)
+function browseAssets(point: [number, number], itemId?: string): void {
+  assetDestination.value = { point, itemId }
   panel.value = 'assets'
 }
 
 function closePanel(): void {
-  assetPoint.value = undefined
+  assetDestination.value = undefined
   panel.value = undefined
 }
 
@@ -123,8 +208,13 @@ async function quoteToAi(ids: string[]): Promise<void> {
 }
 
 function insertAsset(assetId: string): void {
-  if (assetPoint.value) {
-    void board.value?.addAsset(assetId, assetPoint.value)
+  const destination = assetDestination.value
+  if (destination) {
+    if (destination.itemId) {
+      void board.value?.fillFromAsset(destination.itemId, assetId)
+    } else {
+      void board.value?.addAsset(assetId, destination.point)
+    }
     closePanel()
   } else {
     void board.value?.addAsset(assetId)
@@ -145,21 +235,54 @@ defineExpose({ fit, setZoom })
 <template>
   <div
     class="workspace-shell"
+    :class="{ 'is-resizing': docks.resizing.value }"
+    :style="{ '--left-width': docks.left.value + 'px', '--agent-width': docks.right.value + 'px' }"
     @click.capture="suppressDragClick"
   >
-    <WorkspaceLeftDock
-      v-if="panel"
-      :panel="panel"
-      :editing="editingComposition"
-      :compositions="compositions"
-      :placement-selection="!!assetPoint"
-      @switch="switchPanel"
-      @close="closePanel"
-      @insert="insertAsset"
-      @asset-pointer="startAssetDrag"
-      @edit="board?.editComposition($event)"
-      @finish="board?.stopComposition()"
-    />
+    <div
+      ref="leftDock"
+      class="left-dock"
+      :class="{ 'is-open': !!panel }"
+      :inert="!panel"
+      :aria-hidden="!panel"
+    >
+      <WorkspaceLeftDock
+        :panel="panel ?? lastPanel"
+        :editing="layerComposition"
+        :compositions="compositionOptions"
+        :outline="outline"
+        :selected-ids="selectedIds"
+        :board-id="boardId"
+        :placement-selection="!!assetDestination"
+        @choose="chooseComposition"
+        @focus="focusElement"
+        @row-menu="(event, id) => board?.outlineMenu(event, id)"
+        @switch="switchPanel"
+        @close="closePanel"
+        @insert="insertAsset"
+        @asset-pointer="startAssetDrag"
+        @edit="board?.editComposition($event)"
+        @finish="board?.stopComposition()"
+        @create="board?.addComposition()"
+        @generate="board?.createFromAsset($event)"
+      />
+      <div
+        v-if="panel"
+        class="dock-resizer left-resizer"
+        role="separator"
+        tabindex="0"
+        aria-label="调整左侧栏宽度"
+        aria-orientation="vertical"
+        :aria-valuenow="docks.left.value"
+        @pointerdown="docks.start($event, 'left')"
+        @pointermove="docks.move"
+        @pointerup="docks.end"
+        @pointercancel="docks.end"
+        @lostpointercapture="docks.end"
+        @dblclick="docks.reset('left')"
+        @keydown="docks.key($event, 'left')"
+      />
+    </div>
     <div
       ref="surface"
       class="canvas-surface"
@@ -175,6 +298,7 @@ defineExpose({ fit, setZoom })
             type="button"
             class="rail-button"
             :aria-label="tool.label"
+            :data-tooltip="tool.label"
             :aria-pressed="armedTool === tool.kind"
             :disabled="state?.busy"
             @pointerdown="startElementDrag($event, tool.kind)"
@@ -183,25 +307,17 @@ defineExpose({ fit, setZoom })
             <component
               :is="tool.icon"
               :size="18"
-            /><span
-              class="rail-tip"
-              aria-hidden="true"
-              >{{ tool.label }}</span
-            >
+            />
           </button>
           <button
             type="button"
             class="rail-button"
             aria-label="框选导出"
+            data-tooltip="框选导出"
             :disabled="!hasElements || state?.busy"
             @click="board?.toggleArea()"
           >
             <Crop :size="18" />
-            <span
-              class="rail-tip"
-              aria-hidden="true"
-              >框选导出</span
-            >
           </button>
         </div>
         <div class="rail-group">
@@ -210,13 +326,10 @@ defineExpose({ fit, setZoom })
             class="rail-button"
             :aria-expanded="!!panel"
             :aria-label="panel ? '收起左侧栏' : '展开左侧栏'"
+            :data-tooltip="panel ? '收起左侧栏' : '展开左侧栏'"
             @click="togglePanel(panel ?? lastPanel)"
           >
-            <PanelLeft :size="18" /><span
-              class="rail-tip"
-              aria-hidden="true"
-              >{{ panel ? '收起左侧栏' : '展开左侧栏' }}</span
-            >
+            <PanelLeft :size="18" />
           </button>
         </div>
       </nav>
@@ -226,23 +339,28 @@ defineExpose({ fit, setZoom })
         ref="board"
         :board-id="boardId"
         :workspace-name="name"
+        :right-inset="agentOpen ? docks.right.value + 24 : 0"
         :layers-open="panel === 'layers'"
-        @select="selectedId = $event"
+        @asset-pointer="startAssetDrag"
+        @select="selectItem"
         @select-many="selectedIds = $event"
         @quote-to-ai="quoteToAi"
+        @quote-prompt="quotePrompt"
         @placement="armedTool = $event"
         @browse-assets="browseAssets"
         @editing-composition="updateEditingComposition"
         @toggle-layers="togglePanel('layers')"
       />
-      <button
-        v-if="!agentOpen"
-        type="button"
-        class="canvas-agent-toggle"
-        @click="agentOpen = true"
+      <Transition name="dialog-popup"
+        ><button
+          v-if="!agentOpen"
+          type="button"
+          class="canvas-agent-toggle"
+          @click="agentOpen = true"
+        >
+          <BotMessageSquare :size="16" /> 画布 AI
+        </button></Transition
       >
-        <BotMessageSquare :size="16" /> 画布 AI
-      </button>
     </div>
     <div
       :class="{ 'is-open': agentOpen }"
@@ -250,6 +368,22 @@ defineExpose({ fit, setZoom })
       :aria-hidden="!agentOpen"
       class="agent-dock"
     >
+      <div
+        v-if="agentOpen"
+        class="dock-resizer right-resizer"
+        role="separator"
+        tabindex="0"
+        aria-label="调整AI 侧栏宽度"
+        aria-orientation="vertical"
+        :aria-valuenow="docks.right.value"
+        @pointerdown="docks.start($event, 'right')"
+        @pointermove="docks.move"
+        @pointerup="docks.end"
+        @pointercancel="docks.end"
+        @lostpointercapture="docks.end"
+        @dblclick="docks.reset('right')"
+        @keydown="docks.key($event, 'right')"
+      />
       <WorkspaceAgent
         :key="canvasKey"
         ref="agentRef"
@@ -333,69 +467,115 @@ defineExpose({ fit, setZoom })
   scale: 0.94;
 }
 
-.rail-tip {
-  position: absolute;
-  top: 50%;
-  left: calc(100% + 10px);
-  padding: 4px 7px;
-  color: var(--text);
-  white-space: nowrap;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-4px, -50%);
-  transition:
-    opacity var(--motion-fast) var(--ease-out),
-    transform var(--motion-panel) var(--ease-out);
-}
-
-.rail-button:hover .rail-tip {
-  opacity: 1;
-  transform: translate(0, -50%);
-}
-
 .canvas-surface {
   position: relative;
   display: flex;
   flex: 1;
-  min-width: 0;
+  min-width: min(360px, 100%);
   min-height: 0;
   isolation: isolate;
 }
 
-.agent-dock {
-  --agent-width: clamp(308px, 27vw, 376px);
-
+.agent-dock,
+.left-dock {
+  position: relative;
   width: 0;
   min-width: 0;
   height: 100%;
-  flex: none;
+  flex: 0 1 auto;
   overflow: clip;
-  transition: width var(--motion-panel) var(--ease-out);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    width var(--motion-panel) var(--ease-out),
+    opacity var(--motion-fast) ease;
+}
+
+.agent-dock.is-open,
+.left-dock.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.agent-dock {
+  position: absolute;
+  z-index: 20;
+  inset: 12px 12px 12px auto;
+  width: var(--agent-width);
+  height: auto;
+  background: var(--surface);
+  border: 1px solid rgb(255 255 255 / 9%);
+  border-radius: 14px;
+  box-shadow:
+    0 14px 40px rgb(0 0 0 / 44%),
+    0 2px 10px rgb(0 0 0 / 24%);
+  transform: translateX(18px) scale(0.985);
+  transition:
+    transform var(--motion-panel) var(--ease-out),
+    opacity var(--motion-panel) ease;
 }
 
 .agent-dock.is-open {
-  width: var(--agent-width);
+  transform: none;
+}
+
+.left-dock.is-open {
+  width: var(--left-width);
+}
+
+.dock-resizer {
+  position: absolute;
+  z-index: 8;
+  inset-block: 0;
+  width: 6px;
+  touch-action: none;
+  cursor: col-resize;
+}
+
+.left-resizer {
+  right: 0;
+}
+
+.right-resizer {
+  left: 0;
+}
+
+.dock-resizer::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: var(--text-muted);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.dock-resizer:hover::after,
+.dock-resizer:active::after {
+  opacity: 0.65;
+}
+
+.is-resizing .left-dock,
+.is-resizing .agent-dock {
+  transition: none;
 }
 
 .canvas-agent-toggle {
   position: absolute;
-  z-index: 8;
+  z-index: 100002;
   right: var(--workspace-edge);
   bottom: var(--workspace-edge);
-  min-height: 32px;
+  height: 36px;
   padding: 5px 11px;
-  border-color: var(--workspace-line);
+  border: 1px solid var(--workspace-line);
   color: #f1c8d7;
   background: var(--surface);
-  border-radius: 999px;
+  border-radius: var(--workspace-radius);
+  box-shadow: 0 6px 18px #0004;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .rail-button,
-  .rail-tip,
+  .left-dock,
   .agent-dock {
     transition: none;
   }

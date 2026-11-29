@@ -118,6 +118,27 @@ test('画布对话仅传当前元素与缩略图，只读模式不会写入操�
   assert.deepEqual(store.project, original)
 })
 
+test('画布助手能描述选中的空图片容器，无需读取图片', async (t) => {
+  const store = await workspace(t)
+  const id = randomUUID()
+  execute(store, {
+    type: 'board.item.add',
+    item: { ...bounds, id, kind: 'image', title: '待补分镜' },
+  })
+  const agent = new WorkspaceAgent(store, {
+    settings,
+    fetchImpl: async (_url, options) => {
+      const body = String(options?.body)
+      assert.match(body, /空图片容器/)
+      assert.match(body, /待补分镜/)
+      assert.doesNotMatch(body, /data:image/)
+      return completion({ reply: '当前分镜尚未上传图片。' })
+    },
+  })
+  const response = await agent.send(message(store, { selectedId: id }))
+  assert.equal(response.applied, 0)
+})
+
 test('协助编辑可以改便签与构图图层，一次撤销整批操作', async (t) => {
   const store = await workspace(t)
   const boardId = randomUUID()
@@ -235,4 +256,34 @@ test('跨画布修改和后台请求期间的过期结果均不会写入', async
   await assert.rejects(staleAgent.send(message(store, { boardId, mode: 'edit' })), /已变化/)
   assert.equal(store.project.board?.items[0].id, outsideId)
   assert.deepEqual(findBoard(store.project, boardId)?.items, [])
+})
+
+test('思考强度按模型协议发送，自动模式保留服务端默认', async (t) => {
+  const store = await workspace(t)
+  for (const model of ['gpt-4.1', 'deepseek-reasoner', 'relay-model']) {
+    for (const effort of ['auto', 'none', 'low', 'medium', 'high'] as const) {
+      const deepSeek = model.includes('deepseek') || model === 'relay-model'
+      const agent = new WorkspaceAgent(store, {
+        settings: () => ({
+          ...settings(),
+          reasoningEffort: effort,
+          baseUrl: model === 'relay-model' ? 'https://api.deepseek.example/v1' : settings().baseUrl,
+        }),
+        fetchImpl: async (_url, init) => {
+          const body = JSON.parse(String(init?.body))
+          const sendEffort = effort !== 'auto' && !(deepSeek && effort === 'none')
+          assert.equal(body.reasoning_effort, sendEffort ? effort : undefined)
+          assert.deepEqual(
+            body.thinking,
+            deepSeek && effort !== 'auto'
+              ? { type: effort === 'none' ? 'disabled' : 'enabled' }
+              : undefined,
+          )
+          assert.equal(body.temperature, undefined)
+          return completion({ reply: '完成' })
+        },
+      })
+      await agent.send(message(store, { model }))
+    }
+  }
 })

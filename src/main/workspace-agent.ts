@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { z } from 'zod'
-import { boardCoordinate, findBoard, type BoardItem } from '../shared/board'
+import { boardCoordinate, findCanvasBoard, type BoardItem } from '../shared/board'
 import { makeLayer, type Action, type Project } from '../shared/model'
 import {
   workspaceAgentRequest,
@@ -9,6 +9,7 @@ import {
   type WorkspaceAgentRequest,
 } from '../shared/workspace-agent'
 import type { AiSettings } from '../shared/annotations'
+import { mainFetch } from './http'
 import { loadAiSettings } from './ai-settings'
 import type { ProjectStore } from './project-store'
 
@@ -106,11 +107,13 @@ interface WorkspaceAgentOptions {
 }
 
 function boardItems(project: Project, boardId?: string): CanvasItem[] {
-  const board = findBoard(project, boardId)
+  const board = findCanvasBoard(project, boardId)
   if (boardId && !board) {
     throw new Error('当前画布不存在')
   }
-  return (board?.items ?? []).filter((item): item is CanvasItem => item.kind !== 'nai-v5')
+  return (board?.items ?? []).filter(
+    (item): item is CanvasItem => item.kind !== 'nai-v5' && item.kind !== 'gpt-image',
+  )
 }
 
 function summarize(item: CanvasItem, project: Project) {
@@ -128,6 +131,9 @@ function summarize(item: CanvasItem, project: Project) {
     return { ...common, text: item.text }
   }
   if (item.kind === 'image') {
+    if (!item.assetId) {
+      return { ...common, title: item.title ?? '图片', description: '空图片容器' }
+    }
     const asset = project.assets.find((asset) => asset.id === item.assetId)
     const view = asset?.referenceViews?.find((view) => view.id === item.viewId)
     return { ...common, title: item.title ?? asset?.name, crop: view?.name }
@@ -174,6 +180,9 @@ async function renderPreview(
   }
   let image: ReturnType<typeof sharp>
   if (item.kind === 'image') {
+    if (!item.assetId) {
+      return undefined
+    }
     image = sharp(store.assetPath(item.assetId))
     const asset = store.project.assets.find((asset) => asset.id === item.assetId)
     const crop = asset?.referenceViews?.find((view) => view.id === item.viewId)
@@ -276,13 +285,24 @@ async function askModel(
   signal: AbortSignal,
   fetchImpl: typeof fetch,
 ) {
+  const effort = settings.reasoningEffort
+  const body: Record<string, unknown> = { model, messages }
+  if (effort !== 'auto') {
+    const deepSeek = /deepseek/i.test(settings.baseUrl + ' ' + model)
+    if (deepSeek) {
+      body.thinking = { type: effort === 'none' ? 'disabled' : 'enabled' }
+    }
+    if (!deepSeek || effort !== 'none') {
+      body.reasoning_effort = effort
+    }
+  }
   let response: Response
   try {
     response = await fetchImpl(endpoint(settings.baseUrl), {
       method: 'POST',
       redirect: 'error',
       headers: { Authorization: 'Bearer ' + settings.apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages }),
+      body: JSON.stringify(body),
       signal,
     })
   } catch {
@@ -374,7 +394,7 @@ function canvasActions(
       }
       if (command.type === 'layer-add') {
         const source = command.imageId ? byId.get(command.imageId) : undefined
-        if (command.kind === 'image' && source?.kind !== 'image') {
+        if (command.kind === 'image' && (source?.kind !== 'image' || !source.assetId)) {
           throw new Error('只能使用当前画布上的图片添加图片图层')
         }
         const layer = makeLayer(command.kind, {
@@ -449,7 +469,10 @@ export class WorkspaceAgent {
     }
     const controller = new AbortController()
     this.calls.set(request.requestId, controller)
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90000)])
+    const timeoutMs = { auto: 120000, none: 120000, low: 180000, medium: 240000, high: 240000 }[
+      settings.reasoningEffort
+    ]
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)])
     try {
       return await this.complete(request, settings, signal)
     } catch (error) {
@@ -515,7 +538,7 @@ export class WorkspaceAgent {
         content:
           '当前画布清单：' +
           JSON.stringify({
-            name: findBoard(project, boardId)?.name ?? '画布 1',
+            name: findCanvasBoard(project, boardId)?.name ?? '画布 1',
             selection: selected?.id,
             context: referenced.map((item) => item.id),
             items: items.map((item) => summarize(item, project)),
@@ -531,7 +554,7 @@ export class WorkspaceAgent {
         model,
         messages,
         signal,
-        this.options.fetchImpl ?? fetch,
+        this.options.fetchImpl ?? mainFetch,
       )
       verify()
       const inspectIds = new Set(answer.inspect?.filter((id) => !seen.has(id)))

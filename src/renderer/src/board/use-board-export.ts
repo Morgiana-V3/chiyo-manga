@@ -1,3 +1,4 @@
+import { outputAsset } from './nai-v5'
 import { ref } from 'vue'
 import { assetUrl, notice, run, state } from '../editor'
 import { inlineAsset, renderPrintPage } from '../print-page'
@@ -40,7 +41,11 @@ export function useBoardExport(
       }
       return canvas.toDataURL('image/png')
     }
-    return inlineAsset(assetUrl(item.assetId))
+    const asset = outputAsset(item)
+    if (!asset) {
+      throw new Error('此节点尚无生成结果')
+    }
+    return inlineAsset(assetUrl(asset))
   }
 
   function makeCanvas(width: number, height: number): HTMLCanvasElement {
@@ -109,6 +114,7 @@ export function useBoardExport(
   async function exportArea(bounds: Bounds): Promise<void> {
     await runExport(async () => {
       const matches = items.value
+        .filter((item) => item.kind === 'page' || item.kind === 'text' || outputAsset(item))
         .map((item) => ({ item, box: displayBounds(item) }))
         .filter(({ box }) => intersects(box, bounds))
       if (!matches.length) {

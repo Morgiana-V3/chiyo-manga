@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import GptBlossom from './GptBlossom.vue'
+import NovelAiQuill from './NovelAiQuill.vue'
 import { computed } from 'vue'
-import { Image as ImageIcon, PanelsTopLeft, Type } from 'lucide-vue-next'
+import { ImageUp, Image as ImageIcon, PanelsTopLeft, Type } from 'lucide-vue-next'
 import type { Asset } from '../../../shared/model'
 import { assetUrl } from '../editor'
-import { textSize, defaultCompositionSize, type Placement } from './board-items'
+import { emptyImageSize, textSize, defaultCompositionSize, type Placement } from './board-items'
+import { nodeSize } from './nai-v5'
 import { imageSize, compositionSize } from './geometry'
 const props = defineProps<{
   ghost?: Placement & { clientX: number; clientY: number }
@@ -17,12 +20,26 @@ const preview = computed(() => {
   }
   const asset = props.asset
   const sizes = {
+    'gpt-image': nodeSize,
+    'nai-v5': nodeSize,
     text: textSize,
-    image: asset ? imageSize(asset) : { width: 240, height: 150 },
+    image: asset ? imageSize(asset) : emptyImageSize,
     composition: compositionSize(defaultCompositionSize.width, defaultCompositionSize.height),
   }
-  const titles = { text: '文字', image: asset?.name ?? '图片', composition: '未命名构图' }
-  const icons = { text: Type, image: ImageIcon, composition: PanelsTopLeft }
+  const titles = {
+    'gpt-image': 'GPT 生图',
+    'nai-v5': 'V5 生图',
+    text: '文字',
+    image: asset?.name ?? '图片',
+    composition: '未命名构图',
+  }
+  const icons = {
+    'gpt-image': GptBlossom,
+    'nai-v5': NovelAiQuill,
+    text: Type,
+    image: ImageIcon,
+    composition: PanelsTopLeft,
+  }
   const { width, height } = sizes[ghost.kind]
   return {
     kind: ghost.kind,
@@ -71,11 +88,23 @@ const preview = computed(() => {
           v-else-if="preview.kind === 'composition'"
           class="board-preview-paper"
         />
+        <div
+          v-else-if="preview.kind === 'image'"
+          class="board-empty-image"
+        >
+          <span class="board-image-upload"
+            ><ImageUp
+              :size="26"
+              :stroke-width="1.5"
+            />点击上传图片</span
+          >
+          <small>或拖入本地文件 / 素材</small>
+        </div>
         <p
           v-else
           class="board-text"
         >
-          选择图片…
+          编辑提示词
         </p>
       </div>
     </article>

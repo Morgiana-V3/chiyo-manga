@@ -1,6 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { adoptedPages, isAdoptedPage, type Page } from '../../shared/model'
-import { execute, page, state } from './editor'
+import { error, execute, page, state, notifyUndo } from './editor'
 
 export type ViewTab =
   | { id: 'overview'; kind: 'overview' }
@@ -35,9 +35,36 @@ export const tabs = computed<ViewTab[]>(() => {
 export const viewports = ref<Record<string, ViewportSnapshot>>({})
 export const pinnedReference = ref<{ assetId: string; viewId?: string } | null>(null)
 
-export const activeTab = computed(
-  () => tabs.value.find((tab) => tab.id === activeTabId.value) ?? tabs.value[0],
-)
+export const activeTab = computed(() => {
+  if (activeTabId.value === 'boards-overview') {
+    return { kind: 'boards-overview' as const, id: 'boards-overview' }
+  }
+  return tabs.value.find((tab) => tab.id === activeTabId.value) ?? tabs.value[0]
+})
+export function openBoardsOverview() {
+  pendingPageId = null
+  activeTabId.value = 'boards-overview'
+}
+export async function createBoard() {
+  const project = state.value?.project
+  if (!project || state.value?.busy) {
+    return
+  }
+  const names = new Set(tabs.value.filter((tab) => tab.kind === 'board').map((tab) => tab.name))
+  let index = (project.boards?.length ?? 0) + 2
+  while (names.has('画布 ' + index)) {
+    index++
+  }
+  const id = crypto.randomUUID()
+  await execute({ type: 'board.add', id, name: '画布 ' + index })
+  return tabs.value.find((tab) => tab.kind === 'board' && tab.boardId === id)
+}
+export async function deleteBoard(id: string, name: string) {
+  await execute({ type: 'board.remove', boardId: id })
+  if (!error.value && !state.value?.project.boards?.some((board) => board.id === id)) {
+    notifyUndo('已删除画布「' + name + '」')
+  }
+}
 
 export function tabIdForPage(pageId: string): string {
   return `page:${pageId}`
@@ -175,6 +202,30 @@ watch(
 )
 
 watch(
+  () => state.value?.project.boards?.map((board) => `board:${board.id}`) ?? [],
+  (current, previous) => {
+    for (const id of previous) {
+      if (!current.includes(id)) {
+        delete viewports.value[id]
+      }
+    }
+    const index = previous.indexOf(lastBoardTabId)
+    if (index >= 0 && !current.includes(lastBoardTabId)) {
+      const neighbor =
+        previous
+          .slice(0, index)
+          .reverse()
+          .find((id) => current.includes(id)) ?? defaultBoardId
+      if (activeTabId.value === lastBoardTabId) {
+        selectBoardTab(neighbor)
+      } else {
+        lastBoardTabId = neighbor
+      }
+    }
+  },
+)
+
+watch(
   () => {
     const project = state.value?.project
     if (!project) {
@@ -206,7 +257,10 @@ watch(
       }
     }
     openedTabs.value = keptTabs
-    if (!tabs.value.some((tab) => tab.id === activeTabId.value)) {
+    if (
+      activeTabId.value !== 'boards-overview' &&
+      !tabs.value.some((tab) => tab.id === activeTabId.value)
+    ) {
       returnToBoard()
     }
     if (pinnedReference.value) {

@@ -1,14 +1,14 @@
 <script setup lang="ts">
+import AppSelect from './AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import {
   ArrowDown,
   ArrowUp,
-  ChevronRight,
+  LocateFixed,
   Copy,
   Eye,
   EyeOff,
   FolderPlus,
-  Frame,
   LockKeyhole,
   Search,
   Trash2,
@@ -16,17 +16,26 @@ import {
 } from 'lucide-vue-next'
 import { childrenOf, isLayerLocked, isLayerVisible, subtreeIds } from '../../../shared/layers'
 import type { Layer } from '../../../shared/model'
-import { renameRequest } from '../context-menu'
-import { addFolder, execute, page, selected, selectedAnnotation, state } from '../editor'
-import { copyLayer, duplicateLayer, pasteLayers } from '../layer-clipboard'
+import { openMenu, pasteMenuItem, renameRequest, type MenuItem } from '../context-menu'
+import { addFolder, addLayer, execute, page, selected, selectedAnnotation, state } from '../editor'
+import { canPasteLayers, copyLayer, duplicateLayer, pasteLayers } from '../layer-clipboard'
 import AnnotationInspector from './AnnotationInspector.vue'
 import LayerTree from './LayerTree.vue'
 
 const props = defineProps<{
   editing?: { itemId: string; pageId: string; title: string }
-  compositions: { id: string; title: string }[]
+  boardId?: string
+  compositions: { value: string; label: string }[]
 }>()
-const emit = defineEmits<{ close: []; finish: []; edit: [id: string] }>()
+const emit = defineEmits<{
+  focus: [id: string]
+  choose: [id: string]
+  close: []
+  finish: []
+  edit: [id: string]
+  create: []
+  assets: []
+}>()
 const query = ref('')
 const searchOpen = ref(false)
 const searchField = ref<HTMLInputElement>()
@@ -139,6 +148,37 @@ function changeFont(event: Event): void {
   }
 }
 
+function blankMenu(event: MouseEvent) {
+  const busy = !!state.value?.busy
+  const entries: MenuItem[] = []
+  if (activePage.value) {
+    entries.push({
+      label: '新建图层',
+      children: [
+        { label: '文件夹', disabled: folderDisabled.value, run: addFolder },
+        { label: '画格', disabled: busy, run: () => addLayer('panel') },
+        { label: '气泡', disabled: busy, run: () => addLayer('balloon') },
+        { label: '文字', disabled: busy, run: () => addLayer('text') },
+      ],
+    })
+    if (canPasteLayers.value) {
+      entries.push(pasteMenuItem())
+    }
+    entries.push({ label: '完成构图编辑', run: () => emit('finish') })
+  } else {
+    entries.push(
+      { label: '新建空白构图', disabled: busy, run: () => emit('create') },
+      { label: '切换到素材库', run: () => emit('assets') },
+    )
+  }
+  entries.push({ label: '收起左侧栏', dividerBefore: true, run: () => emit('close') })
+  openMenu(event, entries)
+}
+function treeMenu(event: MouseEvent) {
+  if (!(event.target as Element).closest('.layer-row')) {
+    blankMenu(event)
+  }
+}
 function shortcuts(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
     return
@@ -183,20 +223,26 @@ function shortcuts(event: KeyboardEvent): void {
   <section
     class="composition-sidebar"
     aria-label="构图图层"
+    @contextmenu.stop="blankMenu"
     @keydown="shortcuts"
   >
     <header
       v-if="editing"
       class="composition-sidebar-header"
     >
-      <Frame :size="16" />
-      <h2 :title="editing.title">{{ editing.title }}</h2>
+      <AppSelect
+        :model-value="editing.itemId"
+        aria-label="当前构图"
+        :options="compositions"
+        @update:model-value="emit('choose', $event)"
+      />
       <button
-        type="button"
-        class="sidebar-finish"
-        @click="emit('finish')"
+        class="icon-button"
+        aria-label="定位到画布"
+        data-tooltip="定位到画布"
+        @click="emit('focus', editing.itemId)"
       >
-        完成编辑
+        <LocateFixed :size="15" />
       </button>
     </header>
 
@@ -283,7 +329,10 @@ function shortcuts(event: KeyboardEvent): void {
           />
         </label>
       </div>
-      <div class="composition-layer-tree sidebar-scroll">
+      <div
+        class="composition-layer-tree sidebar-scroll"
+        @contextmenu.capture="treeMenu"
+      >
         <LayerTree
           :key="activePage.id"
           embedded
@@ -393,21 +442,13 @@ function shortcuts(event: KeyboardEvent): void {
       </div>
     </template>
 
-    <div
-      v-else
-      class="composition-empty"
+    <button
+      v-else-if="!editing"
+      class="new-composition"
+      @click="emit('create')"
     >
-      <p>在画布中选择构图并进入编辑后，即可在此管理全部图层。</p>
-      <button
-        v-for="composition in compositions"
-        :key="composition.id"
-        type="button"
-        @click="emit('edit', composition.id)"
-      >
-        <Frame :size="15" /><span>{{ composition.title }}</span
-        ><ChevronRight :size="15" />
-      </button>
-    </div>
+      新建构图
+    </button>
   </section>
 </template>
 
@@ -434,8 +475,7 @@ function shortcuts(event: KeyboardEvent): void {
 }
 
 .composition-sidebar-header h2,
-.composition-property-heading strong,
-.composition-empty button span {
+.composition-property-heading strong {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -559,28 +599,7 @@ function shortcuts(event: KeyboardEvent): void {
   flex: 1;
 }
 
-.composition-empty {
-  display: grid;
-  align-content: start;
-  gap: 4px;
-  padding: 10px;
-  overflow: auto;
-}
-
-.composition-empty p {
-  margin: 0 2px 6px;
-  color: var(--text-muted);
-}
-
-.composition-empty button {
-  min-width: 0;
-  justify-content: flex-start;
-  text-align: left;
-  background: transparent;
-  border: 0;
-}
-
-.composition-empty button:hover {
-  background: var(--surface-raised);
+.new-composition {
+  margin: 12px;
 }
 </style>

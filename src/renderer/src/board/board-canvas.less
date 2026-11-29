@@ -5,17 +5,17 @@
   min-width: 0;
   min-height: 0;
   isolation: isolate;
-  background: #1b1a20;
+  background: #141519;
 }
 
 .board-stage {
-  --board-grid-color: #47404d;
+  --board-grid-color: #36383e;
 
   position: relative;
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  background-color: #1b1a20;
+  background-color: #141519;
   background-image: radial-gradient(var(--board-grid-dot) 0.8px, transparent 1px);
   background-size: 24px 24px;
   cursor: grab;
@@ -160,6 +160,32 @@
     box-shadow var(--motion-fast) var(--ease-out);
 }
 
+.board-empty-image {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.board-image-upload {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--text);
+  border: 0;
+  background: transparent;
+}
+
+.board-image-upload svg {
+  color: var(--text-muted);
+}
+
 .board-card:hover .board-artwork {
   border-color: #626262;
 }
@@ -169,8 +195,16 @@
   box-shadow: 0 0 18px 2px rgb(255 255 255 / 7%);
 }
 
+.board-card.is-drop-target .board-artwork {
+  border-color: var(--accent);
+}
+
+.board-card.is-drop-target .board-empty-image {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+
 .board-card.is-editing .board-artwork {
-  overflow: visible;
+  overflow: hidden;
   cursor: default;
   border-color: #a8a8b2;
   box-shadow: 0 0 22px 2px rgb(255 255 255 / 9%);
@@ -211,10 +245,10 @@
     sans-serif;
   color: #e3e3e7;
   white-space: pre-wrap;
+  background: var(--surface);
 }
 
 .board-text-editor {
-  background: var(--surface);
   border: 0;
   resize: none;
   user-select: text;
@@ -245,10 +279,20 @@
 }
 
 .board-element-tools button {
+  gap: 5px;
   flex: none;
   min-height: 26px;
   background: transparent;
   border-color: transparent;
+}
+
+.board-element-tools button svg {
+  flex: none;
+  opacity: 0.82;
+}
+
+.board-element-tools button:hover svg {
+  opacity: 1;
 }
 
 .board-element-tools button:hover {
@@ -262,14 +306,14 @@
 .board-tools-enter-active,
 .board-tools-leave-active {
   transition:
-    opacity var(--motion-fast) var(--ease-out),
+    opacity var(--motion-panel) var(--ease-out),
     transform var(--motion-panel) var(--ease-out);
 }
 
 .board-tools-enter-from,
 .board-tools-leave-to {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(3px) scale(0.98);
 }
 
 .board-tools-leave-active {
@@ -348,6 +392,7 @@
   overflow: visible;
   stroke: var(--accent);
   stroke-width: 1px;
+  stroke-dasharray: 4 3;
 }
 
 .board-selection-bounds {
@@ -393,7 +438,7 @@
 
 .board-drop-enter-active,
 .board-drop-leave-active {
-  transition: opacity var(--motion-fast) var(--ease-out);
+  transition: opacity var(--motion-panel) var(--ease-out);
 }
 
 .board-drop-enter-from,
@@ -407,9 +452,9 @@
   top: var(--workspace-edge, 12px);
   display: flex;
   justify-content: center;
-  left: 50%;
+  left: calc((100% - var(--board-right-inset, 0px)) / 2);
   width: max-content;
-  max-width: calc(100% - 24px);
+  max-width: calc(100% - 24px - var(--board-right-inset, 0px));
   transform: translateX(-50%);
   pointer-events: none;
 }
@@ -418,13 +463,14 @@
   position: absolute;
   bottom: 12px;
   left: 12px;
-  max-width: calc(100% - 24px);
+  max-width: calc(100% - 24px - var(--board-right-inset, 0px));
   z-index: 100002;
   display: flex;
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
-  padding: 4px 6px;
+  min-height: 36px;
+  padding: 2px 6px;
   background: var(--surface);
   border: 1px solid var(--workspace-line, var(--line));
   border-radius: var(--workspace-radius);
@@ -478,4 +524,62 @@
     animation: none;
     border-color: #c2c2c2;
   }
+}
+
+.wire-port {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  background: #393b45;
+  border: 2px solid #acaeb7;
+  border-radius: 50%;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(var(--board-tool-scale));
+  pointer-events: none;
+  cursor: crosshair;
+}
+
+.input-port {
+  left: 0;
+}
+
+.output-port {
+  left: 100%;
+}
+
+.is-wiring .wire-port,
+.board-card:hover .wire-port,
+.board-card.is-selected .wire-port {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.vfive-busy-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  background: var(--accent);
+  border-radius: 50%;
+  animation: vfive-pulse 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes vfive-pulse {
+  to {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vfive-busy-dot {
+    animation: none;
+  }
+}
+
+.board-element-tools .stop-button {
+  background: #43323c;
+  color: #f2c7d6;
 }

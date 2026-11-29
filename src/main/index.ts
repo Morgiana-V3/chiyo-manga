@@ -1,12 +1,15 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, net } from 'electron'
 import { registerReprint } from './reprint-dialog'
 import { AnnotationQueue } from './annotation-queue'
+import { GptImageQueue } from './gpt-image'
 import { NaiV5Queue } from './nai-v5'
 import { WorkspaceAgent } from './workspace-agent'
 import { deleteWorkspaceSkill, listWorkspaceSkills, saveWorkspaceSkill } from './workspace-skills'
 import { parseImportedSkillDocument, workspaceSkillFileLimit } from '../shared/workspace-skills'
 import { boardCoordinate } from '../shared/board'
-import { loadAiSettings, saveAiSettings, publicAiSettings } from './ai-settings'
+import { mainFetch } from './http'
+import { testAiConnection } from './ai-connection-test'
+import { localAiSecrets, loadAiSettings, saveAiSettings, publicAiSettings } from './ai-settings'
 
 import { isReference } from '../shared/draft-studio'
 import { registerDraftStudio } from './draft-studio'
@@ -124,6 +127,7 @@ async function boot(): Promise<void> {
     return picked.canceled ? null : picked.filePaths[0]
   }
   const queue = new AnnotationQueue(store, {
+    fetchImpl: mainFetch,
     renderPanelInk: async (pageId, panelId) => {
       const url = await window.webContents.executeJavaScript(
         'window.chiyoRenderPage(' +
@@ -147,10 +151,34 @@ async function boot(): Promise<void> {
     chooseResultPath: () => chooseImage('导入批注返图'),
   })
   const naiQueue = new NaiV5Queue(store)
+  const gptQueue = new GptImageQueue(store)
+  gptQueue.recover()
+  ipcMain.handle('board:run-gpt-image', (_event, id) => gptQueue.runCard(uuid.parse(id)))
+  ipcMain.handle('board:cancel-gpt-image', (_event, id) =>
+    gptQueue.cancel(uuid.optional().parse(id)),
+  )
   naiQueue.recover()
   ipcMain.handle('board:run-nai-v5', (_event, id) => naiQueue.runCard(uuid.parse(id)))
   ipcMain.handle('board:cancel-nai-v5', (_event, id) => naiQueue.cancel(uuid.optional().parse(id)))
-  ipcMain.handle('assets:prune-unused', () => store.pruneUnusedWorkAssets())
+  ipcMain.handle('assets:prune-unused', () => store.pruneUnusedWorkAssets(true))
+  ipcMain.handle('board:fill-image', async (_event, rawId, rawBoardId, rawPath) => {
+    const id = uuid.parse(rawId)
+    const boardId = uuid.optional().parse(rawBoardId)
+    if (rawPath !== undefined) {
+      const path = z.string().max(32767).refine(isAbsolute).parse(rawPath)
+      return store.fillBoardImageFile(id, path, boardId)
+    }
+    const session = store.projectSession
+    const result = await dialog.showOpenDialog(window, {
+      title: '上传图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+    })
+    if (result.canceled || !result.filePaths.length) {
+      return store.state()
+    }
+    return store.fillBoardImageFile(id, result.filePaths[0], boardId, session)
+  })
   ipcMain.handle('board:import-image', async (_event, rawX, rawY, rawBoardId) => {
     const x = boardCoordinate.parse(rawX)
     const y = boardCoordinate.parse(rawY)
@@ -173,6 +201,14 @@ async function boot(): Promise<void> {
       uuid.optional().parse(boardId),
     ),
   )
+  ipcMain.handle('ai-settings:secrets', (event) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) {
+      throw new Error('仅本机设置窗口可读取密钥')
+    }
+    return localAiSecrets(directory)
+  })
+  ipcMain.handle('ai-settings:models', (_event, input) => testAiConnection(directory, input))
+  ipcMain.handle('ai-settings:test', (_event, input) => testAiConnection(directory, input))
   ipcMain.handle('ai-settings:get', () => publicAiSettings(loadAiSettings(directory)))
   ipcMain.handle('ai-settings:save', (_event, patch) =>
     publicAiSettings(saveAiSettings(directory, patch)),
@@ -375,7 +411,18 @@ async function boot(): Promise<void> {
   ipcMain.handle('assets:foreground', (_event, recipe, revision, save) =>
     foreground(recipe, z.number().int().parse(revision), z.boolean().parse(save)),
   )
-  ipcMain.handle('assets:import', async (_event, kind, familyId, role) => {
+  ipcMain.handle('assets:import', async (_event, kind, familyId, role, rawOrigin) => {
+    const originBoardId = z
+      .union([z.literal('default'), uuid])
+      .optional()
+      .parse(rawOrigin)
+    if (
+      originBoardId &&
+      originBoardId !== 'default' &&
+      !store.project.boards?.some((board) => board.id === originBoardId)
+    ) {
+      throw new Error('画布不存在')
+    }
     const parsed = z.enum(assetKinds).parse(kind)
     const family = z.string().uuid().optional().parse(familyId)
     const requestedRole = z.enum(['reference', 'work']).optional().parse(role) ?? 'reference'
@@ -398,7 +445,7 @@ async function boot(): Promise<void> {
       })
       if (!result.canceled) {
         for (const path of result.filePaths) {
-          await store.importImage(path, parsed, { familyId: family, libraryRole })
+          await store.importImage(path, parsed, { familyId: family, libraryRole, originBoardId })
         }
       }
     } finally {

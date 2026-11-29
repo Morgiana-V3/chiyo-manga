@@ -204,6 +204,7 @@ export function fitsImage(rect: PixelRect, image: { width: number; height: numbe
   return rect.left + rect.width <= image.width && rect.top + rect.height <= image.height
 }
 export const assetSchema = z.object({
+  originBoardId: z.string().max(64).optional(),
   annotationResult: z.object({ pageId: identifier, annotationId: identifier }).optional(),
   draftRejected: z.boolean().optional(),
   libraryRole: z.enum(['reference', 'work']).optional(),
@@ -468,9 +469,11 @@ const compositionLayerActions = [
   z.object({ type: z.literal('layer.remove'), pageId: identifier.optional(), id: identifier }),
 ] as const
 export const actionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('board.remove'), boardId: identifier }),
   z.object({ type: z.literal('board.add'), id: identifier, name: boardNameSchema }),
   z.object({
     type: z.literal('board.rename'),
+    group: boardSchema.shape.group.nullable(),
     boardId: identifier.optional(),
     name: boardNameSchema,
   }),
@@ -674,6 +677,7 @@ export const actionSchema = z.discriminatedUnion('type', [
         notes: true,
         adopted: true,
         libraryRole: true,
+        originBoardId: true,
         draftRejected: true,
       }).shape,
     ),
@@ -682,6 +686,22 @@ export const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('history.redo') }),
 ])
 export type Action = z.infer<typeof actionSchema>
+export interface AiConnectionInput {
+  service: 'nai' | 'openai' | 'gpt-image'
+  naiToken?: string
+  apiKey?: string
+  baseUrl?: string
+  model?: string
+  chatModel?: string
+}
+
+export interface AiConnectionResult {
+  models?: string[]
+  ok: boolean
+  message: string
+  latencyMs: number
+}
+
 export interface Activity {
   id: string
   time: string
@@ -716,11 +736,17 @@ export interface CommandRequest {
   operationId: string
 }
 export interface ChiyoApi {
+  boardRunGptImage(cardId: string): Promise<HostState>
+  boardCancelGptImage(cardId?: string): Promise<HostState>
   boardRunNaiV5(cardId: string): Promise<HostState>
   boardCancelNaiV5(cardId?: string): Promise<HostState>
+  fillBoardImage(itemId: string, boardId?: string, file?: File): Promise<HostState>
   importBoardImage(x: number, y: number, boardId?: string): Promise<HostState>
   importBoardFiles(files: File[], x: number, y: number, boardId?: string): Promise<HostState>
   pruneUnusedAssets(): Promise<{ removed: number; state: HostState }>
+  aiSettingsSecrets(): Promise<Pick<AiSettings, 'naiToken' | 'apiKey' | 'gptImageApiKey'>>
+  aiSettingsModels(input: AiConnectionInput): Promise<AiConnectionResult>
+  aiSettingsTest(input: AiConnectionInput): Promise<AiConnectionResult>
   aiSettingsGet(): Promise<AiSettingsPublic>
   aiSettingsSave(patch: Partial<AiSettings>): Promise<AiSettingsPublic>
   workspaceAgentSend(
@@ -762,6 +788,7 @@ export interface ChiyoApi {
     kind: Asset['kind'],
     familyId?: string,
     role?: Asset['libraryRole'],
+    originBoardId?: string,
   ): Promise<HostState>
   exportMask(layerId: string, regionId: string): Promise<string | null>
   exportPng(dataUrl: string): Promise<string | null>

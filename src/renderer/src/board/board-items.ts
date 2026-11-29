@@ -1,38 +1,45 @@
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
-import { findBoard, type BoardItem } from '../../../shared/board'
+import { findCanvasBoard, type BoardElement } from '../../../shared/board'
 import type { Asset, Page } from '../../../shared/model'
+import { outputAsset, statusLabel } from './nai-v5'
 import { assetUrl, state } from '../editor'
-export type CanvasItem = Exclude<BoardItem, { kind: 'nai-v5' }>
+export type CanvasItem = BoardElement
 export type Point = [number, number]
-export type PlacementKind = 'text' | 'image' | 'composition'
+export type PlacementKind = 'text' | 'image' | 'composition' | 'nai-v5' | 'gpt-image'
 export type Placement = { kind: PlacementKind; assetId?: string }
+export interface OutlineEntry {
+  id: string
+  title: string
+  kind: BoardElement['kind']
+  meta: string
+  thumbnail?: string
+}
 export type EditingComposition = { itemId: string; pageId: string; title: string }
 export const captionHeight = 28
+export const emptyImageSize = { width: 320, height: 240 }
 export const textSize = { width: 240, height: 102 }
 export const defaultCompositionSize = { width: 1200, height: 1800 }
 export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   const project = computed(() => state.value?.project)
   const board = computed(() => {
     if (project.value) {
-      return findBoard(project.value, toValue(id))
+      return findCanvasBoard(project.value, toValue(id))
     }
     return undefined
   })
   const items = computed(() =>
-    (board.value?.items ?? [])
-      .filter((item): item is CanvasItem => item.kind !== 'nai-v5')
-      .sort((left, right) => left.z - right.z),
+    [...(board.value?.items ?? [])].sort((left, right) => left.z - right.z),
   )
   const elementList = computed(() =>
     items.value.map((item) => ({
       id: item.id,
-      kind: item.kind,
+      kind: 'recipe' in item ? ('image' as const) : item.kind,
       name: itemTitle(item),
-      thumbnailUrl: item.kind === 'image' ? assetUrl(item.assetId) : undefined,
+      thumbnailUrl: outputAsset(item) ? assetUrl(outputAsset(item)!) : undefined,
       meta: itemMeta(item),
     })),
   )
-  function assetById(id: string): Asset | undefined {
+  function assetById(id?: string): Asset | undefined {
     return project.value?.assets.find((asset) => asset.id === id)
   }
 
@@ -57,10 +64,25 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
     if (item.kind === 'text') {
       return '文字'
     }
+    if (item.kind === 'nai-v5') {
+      return 'V5 生图'
+    }
+    if (item.kind === 'gpt-image') {
+      return 'GPT 生图'
+    }
     return pageById(item.pageId)?.name ?? '构图'
   }
 
   function mediaSource(item: CanvasItem) {
+    if ('recipe' in item) {
+      const id = outputAsset(item)
+      if (id) {
+        return assetById(id)
+      }
+      if (item.kind === 'nai-v5') {
+        return item.recipe
+      }
+    }
     if (item.kind === 'page') {
       return pageById(item.pageId)
     }
@@ -70,6 +92,12 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   }
 
   function itemMeta(item: CanvasItem) {
+    if (item.kind === 'nai-v5') {
+      return `${item.recipe.width}×${item.recipe.height} · ${statusLabel(item)}`
+    }
+    if (item.kind === 'gpt-image') {
+      return statusLabel(item)
+    }
     const source = mediaSource(item)
     return source ? `${source.width}×${source.height}` : undefined
   }
@@ -96,6 +124,7 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
     itemTitle,
     itemMeta,
     itemCrop,
+    mediaSource,
     mediaRatio,
     nextZ,
   }

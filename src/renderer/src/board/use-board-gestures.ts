@@ -30,6 +30,12 @@ type DragGesture = {
   activate: boolean
 }
 
+export function emptyImageTarget(target: EventTarget | null) {
+  if (target instanceof Element) {
+    return target.closest<HTMLElement>('[data-empty-image]')?.dataset.elementId
+  }
+}
+
 export function inputTarget(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
@@ -48,6 +54,7 @@ export function useBoardGestures(
     placeElement: (kind: PlacementKind, point: Point, assetId?: string) => Promise<void>
     openItem: (item: CanvasItem, focus: boolean) => Promise<void>
     exportArea: (bounds: Bounds) => Promise<void>
+    fillImage: (id: string, file: File) => Promise<void>
     importImages: (point: Point, files: File[]) => Promise<void>
   },
 ) {
@@ -58,6 +65,7 @@ export function useBoardGestures(
   const { placeElement, openItem, exportArea, importImages } = actions
   const panReady = ref(false)
   const dropDepth = ref(0)
+  const dropTargetId = ref<string>()
   const areaMode = ref(false)
   let dragFrame = 0
   let dragPointer: PointerPosition | undefined
@@ -182,8 +190,8 @@ export function useBoardGestures(
         starts.set(entry.id, {
           x: bounds.x,
           y: bounds.y,
-          width: bounds.width,
-          height: bounds.height,
+          width: mode === 'resize' ? displayed.width : bounds.width,
+          height: mode === 'resize' ? displayed.height : bounds.height,
         })
         boxes.push(displayed)
       } else {
@@ -367,7 +375,7 @@ export function useBoardGestures(
           : [...selectedIds.value, id],
       )
     } else if (gesture.mode === 'move') {
-      if (gesture.activate && gesture.item.kind !== 'image' && selectedIds.value.length < 2) {
+      if (gesture.activate && gesture.item.kind === 'text' && selectedIds.value.length < 2) {
         await openItem(gesture.item, false)
       } else {
         selectElement(gesture.item.id)
@@ -407,6 +415,7 @@ export function useBoardGestures(
   function onWindowBlur(): void {
     panReady.value = false
     dropDepth.value = 0
+    dropTargetId.value = undefined
     cancelStageInteraction()
   }
 
@@ -422,24 +431,35 @@ export function useBoardGestures(
 
   function onDragLeave(): void {
     dropDepth.value = Math.max(0, dropDepth.value - 1)
+    if (!dropDepth.value) {
+      dropTargetId.value = undefined
+    }
   }
 
   function onDragOver(event: DragEvent): void {
     if (event.dataTransfer) {
-      event.dataTransfer.dropEffect =
-        event.dataTransfer.types.includes('Files') && !state.value?.busy ? 'copy' : 'none'
+      const canDrop = isFileDrag(event) && !state.value?.busy
+      event.dataTransfer.dropEffect = canDrop ? 'copy' : 'none'
+      dropTargetId.value = canDrop ? emptyImageTarget(event.target) : undefined
     }
   }
 
   async function onDrop(event: DragEvent): Promise<void> {
     dropDepth.value = 0
+    dropTargetId.value = undefined
     if (!event.dataTransfer?.files.length || state.value?.busy) {
       return
     }
     stopCameraMotion()
     placement.value = undefined
     const point = screenPoint(event.clientX, event.clientY)
-    await importImages(point, Array.from(event.dataTransfer.files))
+    const id = emptyImageTarget(event.target)
+    if (id) {
+      selectElement(id)
+      await actions.fillImage(id, event.dataTransfer.files[0])
+    } else {
+      await importImages(point, Array.from(event.dataTransfer.files))
+    }
   }
 
   function onWindowKeyDown(event: KeyboardEvent): void {
@@ -509,6 +529,7 @@ export function useBoardGestures(
     panReady,
     guides,
     dropDepth,
+    dropTargetId,
     onStageDown,
     captureItem,
     onStageMove,

@@ -1,9 +1,10 @@
-import { h, render, ref, toRaw, onMounted, watch } from 'vue'
+import { h, render, ref, toRaw, onMounted, watch, inject, type InjectionKey, type Ref } from 'vue'
 import { Image, Frame, Type, X } from 'lucide-vue-next'
 import type {
   WorkspaceAgentSegment,
   WorkspaceAgentReference,
 } from '../../../shared/workspace-agent'
+export const boardPromptQuote: InjectionKey<Ref<string>> = Symbol('boardPromptQuote')
 export const caretMarker = '\u200b'
 export function useComposerField(
   getDraft: () => WorkspaceAgentSegment[],
@@ -204,6 +205,19 @@ export function useComposerField(
     return false
   }
 
+  const promptQuote = inject(boardPromptQuote)
+  if (promptQuote) {
+    watch(
+      promptQuote,
+      (text) => {
+        if (text && !isBusy()) {
+          insert([document.createTextNode(text)])
+        }
+        promptQuote.value = ''
+      },
+      { flush: 'post' },
+    )
+  }
   onMounted(restoreDraft)
   watch(getDraft, (draft) => {
     if (toRaw(draft) !== emittedDraft) {

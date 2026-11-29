@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { provide, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import {
   AtSign,
   Check,
@@ -20,7 +20,9 @@ import type {
   WorkspaceAgentSegment,
 } from '../../../shared/workspace-agent'
 import { builtinWorkspaceSkills, type WorkspaceSkill } from '../../../shared/workspace-skills'
-import { aiSettingsOpen, assetUrl, execute, state } from '../editor'
+import { openMenu, type MenuItem } from '../context-menu'
+import { chatModel as model } from '../board/workspace-chat-model'
+import { run, aiSettingsTab, aiSettingsOpen, assetUrl, execute, state } from '../editor'
 import { contextIds, serializeSegments } from '../board/agent-segments'
 import AgentComposer from './AgentComposer.vue'
 import AgentMarkdown from './AgentMarkdown.vue'
@@ -49,8 +51,6 @@ type Conversation = {
   scrollTop: number
 }
 
-const modelKey = 'chiyo:workspace-chat-model'
-const model = ref(localStorage.getItem(modelKey) || 'gpt-4.1-mini')
 const conversations = ref<Conversation[]>([createConversation()])
 const activeId = ref(conversations.value[0].id)
 const conversation = computed(() =>
@@ -58,15 +58,12 @@ const conversation = computed(() =>
 )
 const pending = ref<{ id: string; conversationId: string; line: ChatLine }>()
 const historyOpen = ref(false)
-const settingsOpen = ref(false)
 const skills = ref<WorkspaceSkill[]>([...builtinWorkspaceSkills])
 const heading = ref<HTMLElement>()
 const historyButton = ref<HTMLButtonElement>()
 const historyList = ref<HTMLElement>()
 const transcript = ref<HTMLElement>()
 const composer = ref<InstanceType<typeof AgentComposer>>()
-const modelField = ref<HTMLInputElement>()
-const settings = ref<HTMLElement>()
 const historyId = 'agent-history-' + useId()
 
 const canvas = computed(() => {
@@ -110,7 +107,6 @@ const turns = computed(() => {
   }))
 })
 
-watch(model, (value) => localStorage.setItem(modelKey, value))
 watch(
   [() => state.value?.project.id, () => props.boardId],
   () => {
@@ -119,7 +115,6 @@ watch(
     conversations.value = [entry]
     activeId.value = entry.id
     historyOpen.value = false
-    settingsOpen.value = false
   },
   { flush: 'sync' },
 )
@@ -181,7 +176,6 @@ function newConversation(): void {
 async function toggleHistory(): Promise<void> {
   historyOpen.value = !historyOpen.value
   if (historyOpen.value) {
-    settingsOpen.value = false
     await nextTick()
     historyList.value?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus()
   }
@@ -211,22 +205,6 @@ function historyKeys(event: KeyboardEvent): void {
 function onOutsidePointer(event: PointerEvent): void {
   if (historyOpen.value && !heading.value?.contains(event.target as Node)) {
     historyOpen.value = false
-  }
-  if (
-    settingsOpen.value &&
-    !settings.value?.contains(event.target as Node) &&
-    !(event.target as Element).closest('.agent-composer')
-  ) {
-    settingsOpen.value = false
-  }
-}
-
-async function toggleSettings(): Promise<void> {
-  historyOpen.value = false
-  settingsOpen.value = !settingsOpen.value
-  if (settingsOpen.value) {
-    await nextTick()
-    modelField.value?.focus()
   }
 }
 
@@ -258,14 +236,62 @@ function escape(event: KeyboardEvent): void {
   if (historyOpen.value) {
     historyOpen.value = false
     historyButton.value?.focus({ preventScroll: true })
-  } else if (settingsOpen.value) {
-    settingsOpen.value = false
-    composer.value?.focus()
   } else {
     close()
   }
 }
 
+const manageSkills = ref(0)
+provide('workspace-manage-skills', manageSkills)
+function chatMenu(event: MouseEvent, line?: ChatLine) {
+  const selectedText = window.getSelection()?.toString()
+  if (selectedText) {
+    openMenu(event, [
+      {
+        label: '复制所选文字',
+        run: () => run(() => navigator.clipboard.writeText(selectedText)),
+      },
+    ])
+    return
+  }
+  const entries: MenuItem[] = [{ label: '新建对话', run: newConversation }]
+  if (line?.role === 'assistant') {
+    entries.unshift({
+      label: '复制 Markdown 原文',
+      run: () => run(() => navigator.clipboard.writeText(line.text)),
+    })
+  } else {
+    entries.push(
+      {
+        label: '管理技能',
+        dividerBefore: true,
+        run: () => {
+          manageSkills.value++
+        },
+      },
+      {
+        label: '模型与 API 设置',
+        run: openSettings,
+      },
+    )
+    if (conversation.value.lines.length) {
+      entries.push({
+        label: '清空当前对话',
+        dividerBefore: true,
+        danger: true,
+        run: () => {
+          if (window.confirm('清空当前对话中的全部消息？')) {
+            stop()
+            conversation.value.lines = []
+            conversation.value.error = ''
+          }
+        },
+      })
+    }
+    entries.push({ label: '收起 AI 侧栏', run: close })
+  }
+  openMenu(event, entries)
+}
 function addReferences(ids: string[]): void {
   composer.value?.addReferences(ids)
 }
@@ -336,7 +362,8 @@ async function send(): Promise<void> {
       projectId: project.id,
       revision: project.revision,
       boardId: props.boardId,
-      selectedId: props.selectedId,
+      selectedId:
+        props.selectedId && byId.value.has(props.selectedId) ? props.selectedId : undefined,
       contextIds: context,
       model: model.value.trim(),
       mode: 'edit',
@@ -384,6 +411,11 @@ onBeforeUnmount(() => {
   stop()
 })
 defineExpose({ addReferences })
+function openSettings() {
+  historyOpen.value = false
+  aiSettingsTab.value = 'ai'
+  aiSettingsOpen.value = true
+}
 </script>
 
 <template>
@@ -440,6 +472,7 @@ defineExpose({ addReferences })
           class="agent-history-list"
           role="group"
           aria-label="对话历史"
+          @contextmenu.stop="chatMenu($event)"
           @keydown="historyKeys"
         >
           <button
@@ -468,6 +501,7 @@ defineExpose({ addReferences })
       :class="{ 'is-empty': !turns.length && !conversation.error }"
       role="log"
       aria-label="对话消息"
+      @contextmenu.stop="chatMenu($event)"
       @scroll="onScroll"
     >
       <p
@@ -481,6 +515,7 @@ defineExpose({ addReferences })
         :key="`${activeId}-${index}`"
         class="agent-turn"
         :class="{ 'is-user': line.role === 'user' }"
+        @contextmenu.stop="chatMenu($event, line)"
       >
         <template v-if="line.role === 'user'">
           <div
@@ -601,30 +636,6 @@ defineExpose({ addReferences })
       </p>
     </div>
 
-    <div
-      v-if="settingsOpen"
-      ref="settings"
-      class="agent-settings"
-    >
-      <label>
-        对话模型
-        <input
-          ref="modelField"
-          v-model="model"
-          placeholder="如 gpt-4.1-mini"
-          maxlength="150"
-          spellcheck="false"
-          :disabled="isPendingHere"
-        />
-      </label>
-      <button
-        type="button"
-        @click="aiSettingsOpen = true"
-      >
-        配置 API 地址和密钥
-      </button>
-    </div>
-
     <AgentComposer
       :key="activeId"
       ref="composer"
@@ -635,11 +646,11 @@ defineExpose({ addReferences })
       :model="model"
       :busy="isPendingHere"
       :disabled="!state?.project"
-      :settings-open="settingsOpen"
+      :settings-open="aiSettingsOpen && aiSettingsTab === 'ai'"
       @draft="conversation.draft = $event"
       @skills="conversation.skillIds = $event"
       @catalog="updateCatalog"
-      @settings="toggleSettings"
+      @settings="openSettings"
       @send="send"
       @stop="stopAndFocus"
     />
@@ -649,8 +660,7 @@ defineExpose({ addReferences })
 <style scoped lang="less">
 .canvas-agent {
   display: flex;
-  width: var(--agent-width);
-  border-left: 1px solid var(--line);
+  width: 100%;
   min-width: 0;
   height: 100%;
   min-height: 0;
@@ -729,29 +739,6 @@ defineExpose({ addReferences })
   background: var(--surface-raised);
 }
 
-.agent-settings {
-  display: flex;
-  flex: none;
-  align-items: end;
-  gap: 7px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--line);
-}
-
-.agent-settings label {
-  display: grid;
-  min-width: 0;
-  flex: 1;
-  gap: 3px;
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.agent-settings input {
-  min-width: 0;
-}
-
 .agent-transcript {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -780,9 +767,7 @@ defineExpose({ addReferences })
 .agent-turn {
   width: min(100%, 68ch);
   min-width: 0;
-  padding: 7px 10px;
-  background: var(--surface-raised);
-  border-radius: 8px;
+  line-height: 1.65;
 }
 
 .agent-empty {
@@ -795,6 +780,8 @@ defineExpose({ addReferences })
   width: fit-content;
   max-width: 92%;
   justify-self: end;
+  padding: 8px 12px;
+  border-radius: 14px 14px 5px;
   background: color-mix(in srgb, var(--accent) 15%, var(--surface-raised));
 }
 

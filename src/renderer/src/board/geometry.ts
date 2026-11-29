@@ -15,6 +15,13 @@ export interface SnapGuide {
   to: number
 }
 
+export function guideCoordinates(guide: SnapGuide) {
+  if (guide.axis === 'x') {
+    return { x1: guide.at, x2: guide.at, y1: guide.from, y2: guide.to }
+  }
+  return { x1: guide.from, x2: guide.to, y1: guide.at, y2: guide.at }
+}
+
 interface Alignment {
   offset: number
   at: number
@@ -286,7 +293,8 @@ export function boxStyle({ x, y, width, height }: BoardBox) {
 }
 
 export function imageSize(source: { width: number; height: number }) {
-  const scale = Math.min(1, 440 / source.width, 458 / source.height)
+  const preferredScale = Math.min(1, 440 / source.width, 458 / source.height)
+  const scale = Math.max(preferredScale, minSize / Math.min(source.width, source.height))
   return {
     width: limitSize(source.width * scale),
     height: limitSize(source.height * scale),

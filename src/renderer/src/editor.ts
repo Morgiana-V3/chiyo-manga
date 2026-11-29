@@ -16,6 +16,48 @@ import {
 export const state = ref<HostState>()
 export const error = ref('')
 export const notice = ref('')
+const undoTarget = ref<{ id: string; revision: number; message: string }>()
+export const canUndoNotice = computed(
+  () =>
+    !!undoTarget.value &&
+    state.value?.canUndo &&
+    state.value.project.id === undoTarget.value.id &&
+    state.value.project.revision === undoTarget.value.revision &&
+    notice.value === undoTarget.value.message,
+)
+export function notifyUndo(message: string) {
+  const project = state.value?.project
+  if (project) {
+    notice.value = message
+    undoTarget.value = { id: project.id, revision: project.revision, message }
+  }
+}
+export async function undoNotice() {
+  if (canUndoNotice.value) {
+    const revision = undoTarget.value?.revision
+    notice.value = ''
+    await execute({ type: 'history.undo' }, revision)
+  }
+}
+watch(
+  error,
+  (value) => {
+    if (value) {
+      notice.value = ''
+    }
+  },
+  { flush: 'sync' },
+)
+watch(
+  notice,
+  (value) => {
+    undoTarget.value = undefined
+    if (value) {
+      error.value = ''
+    }
+  },
+  { flush: 'sync' },
+)
 
 export const page = computed(() => (state.value ? activePage(state.value.project) : undefined))
 export const selected = computed(() =>
@@ -32,6 +74,7 @@ export const selectedAnnotation = computed(() =>
 )
 export const reviewingAnnotationId = ref<string>()
 export const showAnnotations = ref(true)
+export const aiSettingsTab = ref<'nai' | 'ai' | 'gpt' | 'storage'>('ai')
 export const aiSettingsOpen = ref(false)
 export const mcpDialogOpen = ref(false)
 
@@ -78,7 +121,7 @@ export async function run(task: () => Promise<unknown>): Promise<void> {
   }
 }
 
-export function execute(action: Action): Promise<void> {
+export function execute(action: Action, expectedRevision?: number): Promise<void> {
   queue = queue.then(() =>
     run(async () => {
       if (!state.value) {
@@ -86,7 +129,7 @@ export function execute(action: Action): Promise<void> {
       }
       state.value = await window.chiyo.execute({
         action: JSON.parse(JSON.stringify(action)),
-        expectedRevision: state.value.project.revision,
+        expectedRevision: expectedRevision ?? state.value.project.revision,
         operationId: crypto.randomUUID(),
       })
     }),
@@ -117,7 +160,6 @@ export async function duplicatePageVariant(sourcePageId: string): Promise<string
     name: `${baseName} · 方案 ${existingCount + 1}`,
   })
   if (!error.value) {
-    notice.value = '已基于当前页新建备选方案，可自由修改对比并随时设为采用版'
     return newPageId
   }
   return undefined
@@ -125,9 +167,6 @@ export async function duplicatePageVariant(sourcePageId: string): Promise<string
 
 export async function adoptPageVariant(pageId: string): Promise<void> {
   await execute({ type: 'page.adopt-variant', pageId })
-  if (!error.value) {
-    notice.value = '已切换该方案为正式采用版本（仅采用版参与成册导出）'
-  }
 }
 
 export async function removePageVariant(pageId: string): Promise<void> {
@@ -185,9 +224,10 @@ export async function importAssets(
   kind: Asset['kind'],
   familyId?: string,
   role?: Asset['libraryRole'],
+  originBoardId?: string,
 ): Promise<void> {
   await run(async () => {
-    state.value = await window.chiyo.importAssets(kind, familyId, role)
+    state.value = await window.chiyo.importAssets(kind, familyId, role, originBoardId)
   })
 }
 
@@ -403,6 +443,7 @@ export async function enqueueAnnotations(
   await run(async () => {
     const settings = await window.chiyo.aiSettingsGet()
     if (!settings.hasApiKey) {
+      aiSettingsTab.value = 'ai'
       aiSettingsOpen.value = true
       throw new Error('请先在 AI 设置中填写 API Key')
     }

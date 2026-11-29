@@ -715,7 +715,7 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
       :style="{
         width: `${svgWidth}px`,
         height: `${svgHeight}px`,
-        transform: navigation.paperTransform.value,
+        transform: embedded ? 'translate(-50%, -50%)' : navigation.paperTransform.value,
       }"
     >
       <svg
@@ -884,6 +884,7 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
 
 <style scoped lang="less">
 .embedded-viewport {
+  overflow: clip;
   width: 100%;
   height: 100%;
   background: transparent;

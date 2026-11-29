@@ -9,6 +9,8 @@ import { zipSync, unzipSync, strFromU8 } from 'fflate'
 import sharp from 'sharp'
 import { createProject, makeLayer, validateProject, projectSchema } from '../src/shared/model'
 import {
+  boardAssetIds,
+  boardImageFillPatch,
   boardItemSchema,
   boardSchema,
   estimateNaiV5Anlas,
@@ -27,7 +29,7 @@ async function workspace(t: TestContext) {
   return new ProjectStore(dir, { root: dir, dataDirectory: dir, mode: 'test', mcpConfig: '' })
 }
 const frame = { x: 20, y: -10, width: 180, height: 220 }
-const settings = () => aiSettingsSchema.parse({ naiToken: 'test-token' })
+const settings = () => aiSettingsSchema.parse({ naiToken: ' Bearer test-token ' })
 function command(store: ProjectStore, input: unknown) {
   return store.execute(input, store.project.revision, randomUUID())
 }
@@ -214,6 +216,15 @@ test('多张画布独立保存素材、名称与布局，原工程画布的入�
   assert.equal(findBoard(store.project)?.items[0].id, legacyId)
   assert.equal(findBoard(store.project)?.name, '工作画布')
   assert.equal(findBoard(store.project, boardId)?.name, '试稿')
+  assert.equal(
+    store.project.assets.find((asset) => asset.id === image.assetId)?.originBoardId,
+    boardId,
+  )
+  command(store, { type: 'board.rename', boardId, name: '试稿', group: ' 第一话 ' })
+  assert.equal(findBoard(store.project, boardId)?.group, '第一话')
+  command(store, { type: 'history.undo' })
+  assert.equal(findBoard(store.project, boardId)?.group, undefined)
+  command(store, { type: 'history.redo' })
   assert.throws(
     () =>
       command(store, {
@@ -298,7 +309,7 @@ test('三种参考、裁切像素、强度、服装偏好与 22 个角色坐标'
   const p = payload.parameters
   assert.deepEqual(
     [p.params_version, p.seed, p.sampler, p.noise_schedule],
-    [4, 0, 'k_euler_ancestral', 'karras'],
+    [3, 0, 'k_euler_ancestral', 'karras'],
   )
   assert.deepEqual(
     p.director_reference_descriptions?.map((d) => d.caption.base_caption),
@@ -324,6 +335,24 @@ test('三种参考、裁切像素、强度、服装偏好与 22 个角色坐标'
   const stats = await sharp(Buffer.from(images[0], 'base64')).stats()
   assert.equal(stats.channels[0].max, 0)
   assert.equal(stats.channels[2].min, 255)
+  const bucket = await sharp(Buffer.from(images[1], 'base64')).metadata()
+  assert.deepEqual([bucket.width, bucket.height], [1408, 704])
+  const base = await buildNaiV5Payload(
+    store.project,
+    { ...recipe, img2img: { assetId: asset.id, viewId: view.id, strength: 0.33, noise: 0.12 } },
+    (id) => store.assetPath(id),
+  )
+  assert.equal(base.action, 'img2img')
+  assert.equal(base.model, recipe.model)
+  assert.deepEqual(
+    [base.parameters.strength, base.parameters.noise, base.parameters.extra_noise_seed],
+    [0.33, 0.12, 0xffffffff],
+  )
+  assert.deepEqual(base.parameters.director_reference_images, images)
+  const prepared = sharp(Buffer.from(base.parameters.image!, 'base64'))
+  const meta = await prepared.metadata()
+  assert.deepEqual([meta.width, meta.height, meta.hasAlpha], [recipe.width, recipe.height, false])
+  assert.equal((await prepared.stats()).channels[2].min, 255)
   assert.deepEqual(estimateNaiV5Anlas(recipe), { referenceCount: 3, referenceCost: 15 })
   const bare = await buildNaiV5Payload(store.project, naiV5RecipeSchema.parse({}), () => {
     throw Error()
@@ -331,6 +360,8 @@ test('三种参考、裁切像素、强度、服装偏好与 22 个角色坐标'
   assert.equal('director_reference_images' in bare.parameters, false)
   const missing = randomUUID()
   for (const item of [
+    { kind: 'nai-v5', recipe: { img2img: { assetId: missing } } },
+    { kind: 'nai-v5', recipe: { img2img: { assetId: asset.id, viewId: missing } } },
     { kind: 'image', assetId: missing },
     { kind: 'image', assetId: asset.id, viewId: missing },
     { kind: 'nai-v5', recipe: { references: [{ assetId: missing, role: 'style' }] } },
@@ -359,12 +390,15 @@ test('双并发队列在排版和撤销期间入库，单卡去重、排队取�
   const zip = zipSync({ 'image.png': await png() })
   const first = http.calls[0]
   assert.equal(first.url, 'https://image.novelai.net/ai/generate-image')
+  assert.equal(new Headers(first.init?.headers).get('Accept'), 'application/zip')
   assert.equal(new Headers(first.init?.headers).get('Authorization'), 'Bearer test-token')
   queue.cancel(d)
   first.finish(new Response(Buffer.from(zip)))
   await until(() => card(store, a).status === 'idle' && http.calls.length === 3)
+  assert.deepEqual([card(store, a).width, card(store, a).height], [180, 90])
   const result = card(store, a).displayedAssetId!
   assert.deepEqual(card(store, a).runAssetIds, [result])
+  assert.equal(store.project.assets.find((a) => a.id === result)?.originBoardId, 'default')
   assert.equal(store.project.assets.find((a) => a.id === result)?.libraryRole, 'work')
   command(store, { type: 'history.undo' })
   assert.equal(card(store, a).x, 20)
@@ -442,9 +476,12 @@ test('删除运行卡、切换工程、故障和重启恢复均不会追加旧�
   assert.equal(store.project.assets.length, 0)
   queue.runCard(id)
   await until(() => http.calls.length === 2)
-  http.calls[1].finish(new Response(null, { status: 429 }))
+  http.calls[1].finish(
+    Response.json({ error: { message: 'rate limit for test-token' } }, { status: 429 }),
+  )
   await until(() => card(store, id).status === 'failed')
-  assert.match(card(store, id).errorMessage!, /429/)
+  assert.match(card(store, id).errorMessage!, /429.*请求过于频繁.*rate limit/)
+  assert.ok(!card(store, id).errorMessage?.includes('test-token'))
   queue.runCard(id)
   await until(() => http.calls.length === 3)
   const saved = structuredClone(store.project)
@@ -604,6 +641,63 @@ test('清理跨页、工作板、批注、正式库及双向历史引用，只�
   assert.equal(store.pruneUnusedWorkAssets().removed, 0)
 })
 
+test('空图片允许独立保存，取景需要素材，填入素材可单步撤销', async (t) => {
+  const store = await workspace(t)
+  const asset = await store.importImage(await png(), 'artwork')
+  const id = add(store, { kind: 'image', title: '分镜 A' })
+  const empty = store.project.board!.items[0]
+  assert.ok(empty.kind === 'image' && !empty.assetId)
+  validateProject(store.project)
+  assert.equal(boardAssetIds(store.project).size, 0)
+  assert.throws(
+    () => command(store, { type: 'board.item.update', id, patch: { viewId: randomUUID() } }),
+    /取景/,
+  )
+  assert.throws(
+    () => command(store, { type: 'board.item.update', id, patch: { assetId: randomUUID() } }),
+    /素材/,
+  )
+  const textId = add(store, { kind: 'text', text: '' })
+  assert.throws(
+    () => command(store, { type: 'board.item.update', id: textId, patch: { assetId: asset.id } }),
+    /不支持/,
+  )
+  command(store, { type: 'board.item.update', id, patch: boardImageFillPatch(empty, asset) })
+  assert.deepEqual(store.project.board!.items[0], { ...empty, assetId: asset.id, height: 90 })
+  assert.deepEqual([...boardAssetIds(store.project)], [asset.id])
+  command(store, { type: 'history.undo' })
+  assert.deepEqual(store.project.board!.items[0], empty)
+})
+
+test('本地文件填入指定画布容器，单次撤销恢复尺寸标题与素材记录', async (t) => {
+  const store = await workspace(t)
+  const boardId = randomUUID()
+  const id = randomUUID()
+  const file = join(store.directory, '站台.png')
+  await writeFile(file, await png())
+  command(store, { type: 'board.add', id: boardId, name: '草图' })
+  command(store, {
+    type: 'board.item.add',
+    boardId,
+    item: { ...frame, id, kind: 'image', title: '图片' },
+  })
+  const before = structuredClone(store.project.boards)
+  await assert.rejects(store.fillBoardImageFile(id, file), /空图片容器/)
+  await store.fillBoardImageFile(id, file, boardId)
+  const [asset] = store.project.assets
+  assert.deepEqual([asset.originBoardId, asset.libraryRole], [boardId, 'work'])
+  const filled = store.project.boards![0].items[0]
+  assert.deepEqual(filled, { ...before![0].items[0], title: '站台', height: 90, assetId: asset.id })
+  await assert.rejects(store.fillBoardImageFile(id, file, boardId), /空图片容器/)
+  command(store, { type: 'history.undo' })
+  assert.deepEqual(store.project.boards, before)
+  assert.equal(store.project.assets.length, 0)
+  store.pruneUnusedWorkAssets()
+  command(store, { type: 'history.redo' })
+  assert.deepEqual(store.project.boards![0].items[0], filled)
+  assert.ok((await readFile(store.assetPath(asset.id))).length)
+})
+
 test('多图导入作为一步撤销，失败回滚；令牌仅保存于本机设置', async (t) => {
   const store = await workspace(t)
   const path = join(store.directory, 'image.png')
@@ -632,4 +726,44 @@ test('多图导入作为一步撤销，失败回滚；令牌仅保存于本机�
   assert.ok(!manifest.includes('local-nai-secret'))
   store.open(archive)
   assert.deepEqual(store.state().project.board?.items, items)
+})
+
+test('删除命名画布后一次撤销完整恢复，主画布和相邻画布不受影响', async (t) => {
+  const store = await workspace(t)
+  add(store, { kind: 'text', text: '主画布' })
+  const boardId = randomUUID()
+  command(store, { type: 'board.add', id: boardId, name: '分镜草案' })
+  command(store, {
+    type: 'board.item.add',
+    boardId,
+    item: { ...frame, id: randomUUID(), kind: 'text', text: '保留这个镜头' },
+  })
+  command(store, { type: 'board.add', id: randomUUID(), name: '跨页' })
+  const before = structuredClone(store.project)
+  command(store, { type: 'board.remove', boardId })
+  assert.deepEqual(store.project.boards, before.boards?.slice(1))
+  assert.deepEqual(store.project.board, before.board)
+  assert.throws(() => command(store, { type: 'board.remove', boardId }), /画布不存在/)
+  assert.throws(() => command(store, { type: 'board.remove' }))
+  command(store, { type: 'history.undo' })
+  assert.deepEqual(store.project.boards, before.boards)
+  assert.deepEqual(store.project.board, before.board)
+  command(store, { type: 'history.redo' })
+  assert.deepEqual(store.project.boards, before.boards?.slice(1))
+})
+
+test('图生图及历史底图均保留，工作区清理可撤销', async (t) => {
+  const store = await workspace(t)
+  const source = await png()
+  const base = await store.importImage(source, 'artwork', { libraryRole: 'work' })
+  const garbage = await store.importImage(source, 'artwork', { libraryRole: 'work' })
+  const id = add(store, { kind: 'nai-v5', recipe: { img2img: { assetId: base.id } } })
+  assert.equal(store.pruneUnusedWorkAssets(true).removed, 1)
+  command(store, { type: 'history.undo' })
+  assert.ok(store.project.assets.some((asset) => asset.id === garbage.id))
+  command(store, { type: 'board.item.remove', id })
+  assert.equal(store.pruneUnusedWorkAssets().removed, 1)
+  assert.ok(store.project.assets.some((asset) => asset.id === base.id))
+  command(store, { type: 'history.undo' })
+  assert.equal(card(store, id).recipe.img2img?.assetId, base.id)
 })

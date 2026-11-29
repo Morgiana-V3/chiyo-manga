@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { inject, type Ref, computed, nextTick, ref, watch } from 'vue'
 import { Check, ChevronRight, Plus, Search, Settings2, WandSparkles, X } from 'lucide-vue-next'
 import { fuzzySearch } from '../board/agent-segments'
 import type { WorkspaceSkill } from '../../../shared/workspace-skills'
@@ -38,6 +38,10 @@ const groups = computed(() => [
   { label: '自定义', entries: props.skills.filter((skill) => !skill.builtin) },
 ])
 
+const managementRequest = inject<Ref<number>>('workspace-manage-skills')
+if (managementRequest) {
+  watch(managementRequest, () => openDialog(true))
+}
 watch(options, () => {
   index.value = 0
 })
@@ -202,6 +206,7 @@ defineExpose({ handleKey })
         v-else
         ref="field"
         v-model="search"
+        spellcheck="false"
         type="search"
         placeholder="搜索技能"
         aria-label="搜索技能"
@@ -353,6 +358,7 @@ defineExpose({ handleKey })
           <label
             >技能名称<input
               v-model="draft.name"
+              spellcheck="false"
               maxlength="100"
               required
               :readonly="editing?.builtin"
@@ -360,12 +366,14 @@ defineExpose({ handleKey })
           <label
             >一句话简介<input
               v-model="draft.description"
+              spellcheck="false"
               maxlength="240"
               :readonly="editing?.builtin"
           /></label>
           <label
             >技能指令<textarea
               v-model="draft.prompt"
+              spellcheck="false"
               rows="8"
               maxlength="262144"
               required
@@ -628,7 +636,6 @@ defineExpose({ handleKey })
 
 .skill-fields textarea {
   width: 100%;
-  resize: vertical;
 }
 
 .skill-dialog-actions {

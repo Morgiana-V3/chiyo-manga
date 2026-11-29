@@ -15,13 +15,20 @@ export function usePlacementDrag(board: Ref<PlacementTarget | undefined>, onDrop
         pointerId: number
         startX: number
         startY: number
+        onStart?: () => void
+        capture: HTMLElement
         active: boolean
         listeners: AbortController
       }
     | undefined
   let toolDragFrame = 0
   let suppressSourceClick: HTMLElement | undefined
-  function startElementDrag(event: PointerEvent, kind: PlacementKind, assetId?: string): void {
+  function startElementDrag(
+    event: PointerEvent,
+    kind: PlacementKind,
+    assetId?: string,
+    onStart?: () => void,
+  ): void {
     const source = event.currentTarget
     if (
       !event.isPrimary ||
@@ -38,6 +45,8 @@ export function usePlacementDrag(board: Ref<PlacementTarget | undefined>, onDrop
       kind,
       assetId,
       source,
+      onStart,
+      capture: onStart ? document.documentElement : source,
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
@@ -48,7 +57,7 @@ export function usePlacementDrag(board: Ref<PlacementTarget | undefined>, onDrop
     window.addEventListener('pointermove', moveElementDrag, options)
     window.addEventListener('pointerup', finishElementDrag, options)
     window.addEventListener('pointercancel', abortElementPointer, options)
-    source.addEventListener('lostpointercapture', abortElementPointer, options)
+    toolDrag.capture.addEventListener('lostpointercapture', abortElementPointer, options)
     window.addEventListener('blur', cancelElementDrag, { signal: listeners.signal })
     window.addEventListener('keydown', cancelDragOnEscape, options)
   }
@@ -58,16 +67,23 @@ export function usePlacementDrag(board: Ref<PlacementTarget | undefined>, onDrop
     if (!drag || event.pointerId !== drag.pointerId) {
       return
     }
-    if (!drag.source.isConnected) {
+    if (!drag.active && !drag.source.isConnected) {
       cancelElementDrag()
       return
     }
     if (!drag.active) {
-      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) {
+      if (
+        Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) <
+        (drag.onStart ? 5 : 4)
+      ) {
         return
       }
       drag.active = true
-      drag.source.setPointerCapture(event.pointerId)
+      drag.capture.setPointerCapture(event.pointerId)
+      if (drag.onStart) {
+        drag.capture.classList.add('dragging-version')
+        drag.onStart()
+      }
       suppressSourceClick = drag.source
     }
     event.preventDefault()
@@ -111,8 +127,11 @@ export function usePlacementDrag(board: Ref<PlacementTarget | undefined>, onDrop
     }
     toolDrag = undefined
     drag.listeners.abort()
-    if (drag.source.hasPointerCapture(drag.pointerId)) {
-      drag.source.releasePointerCapture(drag.pointerId)
+    if (drag.onStart) {
+      drag.capture.classList.remove('dragging-version')
+    }
+    if (drag.capture.hasPointerCapture(drag.pointerId)) {
+      drag.capture.releasePointerCapture(drag.pointerId)
     }
     cancelAnimationFrame(toolDragFrame)
     toolDragFrame = 0
@@ -133,8 +152,8 @@ export function usePlacementDrag(board: Ref<PlacementTarget | undefined>, onDrop
     }
   }
 
-  function startAssetDrag(event: PointerEvent, assetId: string): void {
-    startElementDrag(event, 'image', assetId)
+  function startAssetDrag(event: PointerEvent, assetId: string, onStart?: () => void): void {
+    startElementDrag(event, 'image', assetId, onStart)
   }
 
   onBeforeUnmount(cancelElementDrag)

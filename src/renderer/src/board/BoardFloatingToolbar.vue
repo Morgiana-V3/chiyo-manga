@@ -1,9 +1,15 @@
 <script setup lang="ts">
+import { FolderOpen, ImageUp } from 'lucide-vue-next'
+import { generatedCardHeight } from '../../../shared/board'
+import BoardPopover from './BoardPopover.vue'
+import { assetUrl, execute, state } from '../editor'
+import { isGenerating, outputAsset, type V5ConfigTab } from './nai-v5'
 import { ref, computed, watch } from 'vue'
-import { PanelsTopLeft, Pencil, Type, Copy, Download, AtSign, Trash2 } from 'lucide-vue-next'
+import BoardToolIcons from './BoardToolIcons.vue'
 import { railSafeLeft, computeFloatingBarStyle, type BoardBox } from './geometry'
 import { captionHeight, type CanvasItem } from './board-items'
 const props = defineProps<{
+  boardId?: string
   item: CanvasItem
   title: string
   anchor: BoardBox
@@ -13,6 +19,14 @@ const props = defineProps<{
   exporting: boolean
 }>()
 const emit = defineEmits<{
+  assetPointer: [event: PointerEvent, id: string, onStart: () => void]
+  configure: [tab: V5ConfigTab]
+  generate: []
+  fromGpt: []
+  fromImage: []
+  extract: [id: string]
+  upload: []
+  browse: []
   primary: []
   rename: []
   duplicate: []
@@ -20,6 +34,32 @@ const emit = defineEmits<{
   quote: []
   remove: []
 }>()
+const emptyImage = computed(() => props.item.kind === 'image' && !props.item.assetId)
+const versionMenu = ref<{ x: number; y: number }>()
+function versions(event: MouseEvent) {
+  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  versionMenu.value = { x: bounds.left, y: bounds.bottom }
+}
+function startVersionDrag(event: PointerEvent, id: string) {
+  emit('assetPointer', event, id, () => {
+    versionMenu.value = undefined
+  })
+}
+function showVersion(id: string) {
+  const image = state.value?.project.assets.find((asset) => asset.id === id)
+  if (!image) {
+    return
+  }
+  void execute({
+    type: 'board.item.update',
+    boardId: props.boardId,
+    id: props.item.id,
+    patch: { displayedAssetId: id, height: generatedCardHeight(props.item.width, image) },
+  })
+}
+function collect(id: string) {
+  void execute({ type: 'asset.update', id, patch: { libraryRole: 'reference' } })
+}
 const toolBar = ref<HTMLElement>()
 const toolSize = ref({ width: 0, height: 0 })
 watch(
@@ -58,13 +98,112 @@ const toolStyle = computed(() =>
     @dblclick.stop
     @wheel.stop
   >
+    <template v-if="'recipe' in item">
+      <button
+        v-if="item.kind === 'gpt-image'"
+        :disabled="busy || isGenerating(item)"
+        @click="emit('configure', 'prompt')"
+      >
+        <BoardToolIcons name="prompt" />编辑提示词
+      </button>
+      <template v-else
+        ><button
+          v-for="(label, tab) in { prompt: '提示词', params: '参数', references: '参考图' }"
+          :key="tab"
+          :disabled="busy || isGenerating(item)"
+          @click="emit('configure', tab)"
+        >
+          <BoardToolIcons :name="tab" />{{ label }}
+        </button></template
+      >
+      <button
+        v-if="item.runAssetIds.length"
+        @click="versions"
+      >
+        <BoardToolIcons name="versions" />版本
+      </button>
+      <BoardPopover
+        v-if="versionMenu"
+        v-bind="versionMenu"
+        label="生成版本"
+        @close="versionMenu = undefined"
+      >
+        <header class="version-heading">
+          <strong>生成版本</strong><span>{{ item.runAssetIds.length }} 版</span>
+        </header>
+        <div
+          v-for="(id, index) in [...item.runAssetIds].reverse()"
+          :key="id"
+          class="version-row"
+        >
+          <button
+            :aria-pressed="id === outputAsset(item)"
+            :disabled="busy"
+            @pointerdown="startVersionDrag($event, id)"
+            @click="showVersion(id)"
+          >
+            <img
+              draggable="false"
+              :src="assetUrl(id)"
+              alt=""
+            />v{{ item.runAssetIds.length - index }}
+          </button>
+          <button
+            :disabled="busy"
+            title="提取为画布图片"
+            aria-label="提取为画布图片"
+            @click="emit('extract', id)"
+          >
+            <BoardToolIcons name="duplicate" />
+          </button>
+          <button
+            :disabled="
+              busy ||
+              state?.project.assets.find((asset) => asset.id === id)?.libraryRole === 'reference'
+            "
+            @click="collect(id)"
+          >
+            加入参考设定
+          </button>
+        </div>
+      </BoardPopover>
+      <span
+        class="board-bar-divider"
+        aria-hidden="true"
+      />
+      <button
+        :class="{ 'stop-button': isGenerating(item) }"
+        :disabled="busy"
+        @click="emit('generate')"
+      >
+        <BoardToolIcons :name="isGenerating(item) ? 'stop' : 'generate'" />{{
+          isGenerating(item) ? '停止' : '生成'
+        }}
+      </button>
+    </template>
+    <template v-else-if="emptyImage">
+      <button
+        type="button"
+        :disabled="busy"
+        @click="emit('upload')"
+      >
+        <ImageUp :size="14" />上传图片
+      </button>
+      <button
+        type="button"
+        :disabled="busy"
+        @click="emit('browse')"
+      >
+        <FolderOpen :size="14" />从素材库选择
+      </button>
+    </template>
     <button
-      v-if="item.kind === 'image'"
+      v-else-if="item.kind === 'image'"
       type="button"
       :disabled="busy"
       @click="emit('primary')"
     >
-      <PanelsTopLeft :size="14" />用图片构图
+      <BoardToolIcons name="composition" />用图片构图
     </button>
     <button
       v-else
@@ -72,20 +211,35 @@ const toolStyle = computed(() =>
       :disabled="busy"
       @click="emit('primary')"
     >
-      <Pencil :size="14" />{{ item.kind === 'text' ? '编辑文字' : '编辑构图' }}
+      <BoardToolIcons :name="item.kind === 'text' ? 'text' : 'composition'" />{{
+        item.kind === 'text' ? '编辑文字' : '编辑构图'
+      }}
+    </button>
+    <button
+      v-if="item.kind === 'image' && item.assetId"
+      :disabled="busy"
+      @click="emit('fromImage')"
+    >
+      <BoardToolIcons name="vfive" />新建 V5 生图</button
+    ><button
+      v-if="item.kind === 'image' && item.assetId"
+      :disabled="busy"
+      @click="emit('fromGpt')"
+    >
+      <BoardToolIcons name="gpt" />新建 GPT 生图
     </button>
     <button
       type="button"
       class="icon-button"
-      aria-label="重命名元素"
+      aria-label="重命名"
       title="重命名元素"
       :disabled="busy"
       @click="emit('rename')"
     >
-      <Type :size="15" />
+      <BoardToolIcons name="rename" /><template v-if="'recipe' in item">重命名</template>
     </button>
     <button
-      v-if="item.kind !== 'page'"
+      v-if="!emptyImage && item.kind !== 'page' && !('recipe' in item)"
       type="button"
       class="icon-button"
       aria-label="创建副本"
@@ -93,9 +247,10 @@ const toolStyle = computed(() =>
       :disabled="busy"
       @click="emit('duplicate')"
     >
-      <Copy :size="14" />
+      <BoardToolIcons name="duplicate" />
     </button>
     <button
+      v-if="!emptyImage && !('recipe' in item)"
       type="button"
       class="icon-button"
       aria-label="导出元素 PNG"
@@ -103,16 +258,17 @@ const toolStyle = computed(() =>
       :disabled="busy || exporting"
       @click="emit('export')"
     >
-      <Download :size="15" />
+      <BoardToolIcons name="export" />
     </button>
     <button
+      v-if="!emptyImage && !('recipe' in item)"
       type="button"
       class="icon-button"
       aria-label="引用到 AI"
       title="引用到 AI"
       @click="emit('quote')"
     >
-      <AtSign :size="15" />
+      <BoardToolIcons name="quote" />
     </button>
     <span
       class="board-bar-divider"
@@ -121,12 +277,61 @@ const toolStyle = computed(() =>
     <button
       type="button"
       class="icon-button board-tool-danger"
-      aria-label="从画布移除"
+      aria-label="删除"
       title="从画布移除"
       :disabled="busy"
       @click="emit('remove')"
     >
-      <Trash2 :size="15" />
+      <BoardToolIcons name="remove" /><template v-if="'recipe' in item">删除</template>
     </button>
   </div>
 </template>
+<style scoped lang="less">
+.version-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.version-heading span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.version-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.version-row button {
+  padding: 3px 5px;
+}
+
+.version-row button:first-child {
+  flex: 1;
+  cursor: grab;
+  touch-action: none;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.version-row button:first-child:active {
+  cursor: grabbing;
+}
+
+.version-row img {
+  width: 32px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.version-row [aria-pressed='true'] {
+  border-color: var(--accent);
+}
+</style>

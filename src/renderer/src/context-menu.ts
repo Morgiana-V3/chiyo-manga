@@ -11,7 +11,8 @@ export interface MenuItem {
   disabled?: boolean
   danger?: boolean
   dividerBefore?: boolean
-  run: () => unknown
+  children?: MenuItem[]
+  run?: () => unknown
 }
 export const contextMenu = shallowRef<{ x: number; y: number; items: MenuItem[] }>()
 export const renameRequest = ref<string>()

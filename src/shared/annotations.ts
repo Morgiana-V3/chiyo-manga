@@ -42,7 +42,12 @@ export const pageAnnotationSchema = z.object({
   updatedAt: z.string(),
 })
 export const aiSettingsSchema = z.object({
+  reasoningEffort: z.enum(['auto', 'none', 'low', 'medium', 'high']).default('auto'),
   naiToken: z.string().trim().default(''),
+  agentModel: z.string().trim().min(1).max(150).optional(),
+  gptImageApiKey: z.string().trim().default(''),
+  gptImageBaseUrl: z.string().default('https://api.openai.com/v1'),
+  gptImageModel: z.string().trim().min(1).max(120).default('image2.6'),
   apiKey: z.string().trim().default(''),
   baseUrl: z.string().default('https://api.openai.com/v1'),
   model: z.string().default('gpt-image-1.5'),
@@ -58,7 +63,8 @@ export type AnnotationReference = z.infer<typeof annotationReferenceSchema>
 export type AnnotationRegion = z.infer<typeof annotationRegionSchema>
 export type PageAnnotation = z.infer<typeof pageAnnotationSchema>
 export type AiSettings = z.infer<typeof aiSettingsSchema>
-export type AiSettingsPublic = Omit<AiSettings, 'apiKey' | 'naiToken'> & {
+export type AiSettingsPublic = Omit<AiSettings, 'apiKey' | 'naiToken' | 'gptImageApiKey'> & {
+  hasGptImageApiKey: boolean
   hasApiKey: boolean
   hasNaiToken: boolean
 }

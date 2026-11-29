@@ -1,4 +1,4 @@
-import { allBoards, boardItemPatchSchema, findBoard } from './board'
+import { allBoards, boardItemPatchSchema, findCanvasBoard } from './board'
 import { panelLayers, editContext, isReference } from './draft-studio'
 import { storyLinkIssue } from './story-links'
 import { featureIssue, featureTargets, featureKey, visiblePrintLayers } from './design-features'
@@ -33,7 +33,7 @@ function editBoard(
 ): Project {
   let result = input
   for (const edit of action.actions) {
-    const board = findBoard(result, action.boardId)
+    const board = findCanvasBoard(result, action.boardId)
     if (action.boardId && !board) {
       throw new Error('画布不存在')
     }
@@ -41,15 +41,14 @@ function editBoard(
     if (edit.type === 'board.item.add') {
       const item = edit.item
       if (
-        item.kind === 'nai-v5' ||
-        (item.kind === 'page' &&
-          !items.some((entry) => entry.kind === 'page' && entry.pageId === item.pageId))
+        item.kind === 'page' &&
+        !items.some((entry) => entry.kind === 'page' && entry.pageId === item.pageId)
       ) {
         throw new Error('无法在当前画布添加此元素')
       }
       result = applyAction(result, { ...edit, boardId: action.boardId }, updatedAt)
     } else if (edit.type === 'board.item.update' || edit.type === 'board.item.remove') {
-      if (!items.some((item) => item.id === edit.id && item.kind !== 'nai-v5')) {
+      if (!items.some((item) => item.id === edit.id)) {
         throw new Error('只能修改当前画布的元素')
       }
       result = applyAction(result, { ...edit, boardId: action.boardId }, updatedAt)
@@ -99,17 +98,29 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
   } else if (action.type === 'board.add') {
     project.boards ??= []
     project.boards.push({ id: action.id, name: action.name, items: [] })
+  } else if (action.type === 'board.remove') {
+    const boards = project.boards
+    const index = boards?.findIndex((board) => board.id === action.boardId) ?? -1
+    if (!boards || index < 0) {
+      throw new Error('画布不存在')
+    }
+    boards.splice(index, 1)
   } else if (action.type === 'board.rename' || action.type === 'board.item.add') {
     if (!action.boardId) {
       project.board ??= { items: [] }
     }
-    const board = findBoard(project, action.boardId)
+    const board = findCanvasBoard(project, action.boardId)
     if (!board) throw new Error('画布不存在')
     if (action.type === 'board.rename') {
       board.name = action.name
+      if (action.group === null) {
+        delete board.group
+      } else if (action.group !== undefined) {
+        board.group = action.group
+      }
     } else {
       const item = structuredClone(action.item)
-      if (item.kind === 'nai-v5') {
+      if (item.kind === 'nai-v5' || item.kind === 'gpt-image') {
         item.status = 'idle'
         delete item.errorMessage
       }
@@ -117,7 +128,7 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
     }
   } else if (action.type === 'board.item.update' || action.type === 'board.item.remove') {
     const owner = action.boardId
-      ? findBoard(project, action.boardId)
+      ? findCanvasBoard(project, action.boardId)
       : allBoards(project).find((board) => board.items.some((item) => item.id === action.id))
     const items = owner?.items
     const index = items?.findIndex((item) => item.id === action.id) ?? -1
@@ -127,12 +138,19 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
       const item = items[index]
       const patch = boardItemPatchSchema.parse(action.patch)
       if (
-        (('recipe' in patch || 'displayedAssetId' in patch) && item.kind !== 'nai-v5') ||
-        ('viewId' in patch && item.kind !== 'image') ||
+        ('recipe' in patch && item.kind !== 'nai-v5') ||
+        ('gptRecipe' in patch && item.kind !== 'gpt-image') ||
+        ('displayedAssetId' in patch && item.kind !== 'nai-v5' && item.kind !== 'gpt-image') ||
+        (('assetId' in patch || 'viewId' in patch) && item.kind !== 'image') ||
         ('text' in patch && item.kind !== 'text')
-      )
+      ) {
         throw new Error('此工作板卡片不支持该属性')
-      Object.assign(item, structuredClone(patch))
+      }
+      const { gptRecipe, ...fields } = structuredClone(patch)
+      if (gptRecipe && item.kind === 'gpt-image') {
+        Object.assign(item.recipe, gptRecipe)
+      }
+      Object.assign(item, fields)
     }
   } else if (action.type === 'annotation.add') {
     page.annotations ??= []
@@ -471,7 +489,7 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
       if (!boardId) {
         project.board ??= { items: [] }
       }
-      const board = findBoard(project, boardId)
+      const board = findCanvasBoard(project, boardId)
       if (!board) throw new Error('画布不存在')
       board.items.push({ ...placement, kind: 'page', pageId: action.page.id })
     }

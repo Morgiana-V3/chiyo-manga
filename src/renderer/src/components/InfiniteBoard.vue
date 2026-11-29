@@ -9,7 +9,12 @@ import {
   type ComponentPublicInstance,
 } from 'vue'
 import { Maximize2, ZoomIn, ZoomOut } from 'lucide-vue-next'
-import { execute, state } from '../editor'
+import BoardWires from '../board/BoardWires.vue'
+import NaiV5ConfigModal from './NaiV5ConfigModal.vue'
+import { isGenerating, outputAsset, type V5ConfigTab } from '../board/nai-v5'
+import GptImageConfigModal from './GptImageConfigModal.vue'
+import type { GenerationCard } from '../../../shared/board'
+import { aiSettingsOpen, aiSettingsTab, run, execute, state } from '../editor'
 import { contextMenu } from '../context-menu'
 import BoardCard from '../board/BoardCard.vue'
 import BoardFloatingToolbar from '../board/BoardFloatingToolbar.vue'
@@ -23,10 +28,10 @@ import {
   type Placement,
   type Point,
 } from '../board/board-items'
-import { boxStyle, enclosingBox, type BoardBox } from '../board/geometry'
+import { boxStyle, guideCoordinates, enclosingBox, type BoardBox } from '../board/geometry'
 import { useBoardCamera } from '../board/use-board-camera'
 import { useBoardLayout } from '../board/use-board-layout'
-import { useBoardGestures, inputTarget } from '../board/use-board-gestures'
+import { useBoardGestures, emptyImageTarget, inputTarget } from '../board/use-board-gestures'
 import { useBoardCommands } from '../board/use-board-commands'
 import { useBoardExport } from '../board/use-board-export'
 import { useBoardSelection } from '../board/use-board-selection'
@@ -34,18 +39,32 @@ import { useBoardMenus } from '../board/use-board-menus'
 const props = defineProps<{
   boardId?: string
   workspaceName?: string
+  rightInset?: number
   layersOpen?: boolean
 }>()
 const emit = defineEmits<{
   select: [elementId: string | undefined]
+  assetPointer: [event: PointerEvent, id: string, onStart: () => void]
   selectMany: [elementIds: string[]]
   quoteToAi: [elementIds: string[]]
+  quotePrompt: [text: string]
   placement: [kind: PlacementKind | undefined]
-  browseAssets: [point: Point]
+  browseAssets: [point: Point, itemId?: string]
   editingComposition: [composition: { itemId: string; pageId: string; title: string } | undefined]
   toggleLayers: []
 }>()
 
+const wires = ref<InstanceType<typeof BoardWires>>()
+const wiring = ref(false)
+const configuringId = ref<string>()
+const initialTab = ref<V5ConfigTab>('prompt')
+function configure(item: CanvasItem, tab: V5ConfigTab = 'prompt') {
+  if ('recipe' in item && !isGenerating(item)) {
+    initialTab.value = tab
+    configuringId.value = item.id
+  }
+}
+const pendingJobs = new Set<string>()
 const stage = ref<HTMLElement>()
 const compositionToolbar = ref<HTMLElement>()
 const nodesReady = ref(false)
@@ -58,6 +77,46 @@ const placementGhost = ref<Placement & { clientX: number; clientY: number }>()
 
 const model = useBoardItems(props.boardId)
 const { items, project, itemTitle, itemMeta, itemCrop, elementList, pageById, assetById } = model
+const configuring = computed(() =>
+  items.value.find(
+    (item): item is GenerationCard => 'recipe' in item && item.id === configuringId.value,
+  ),
+)
+async function generate(item: CanvasItem) {
+  if (!('recipe' in item) || pendingJobs.has(item.id)) {
+    return
+  }
+  pendingJobs.add(item.id)
+  try {
+    await run(async () => {
+      if (isGenerating(item)) {
+        state.value =
+          item.kind === 'gpt-image'
+            ? await window.chiyo.boardCancelGptImage(item.id)
+            : await window.chiyo.boardCancelNaiV5(item.id)
+      } else if (
+        !(await window.chiyo.aiSettingsGet())[
+          item.kind === 'gpt-image' ? 'hasGptImageApiKey' : 'hasNaiToken'
+        ]
+      ) {
+        aiSettingsTab.value = item.kind === 'gpt-image' ? 'gpt' : 'nai'
+        aiSettingsOpen.value = true
+      } else {
+        state.value =
+          item.kind === 'gpt-image'
+            ? await window.chiyo.boardRunGptImage(item.id)
+            : await window.chiyo.boardRunNaiV5(item.id)
+      }
+    })
+  } finally {
+    pendingJobs.delete(item.id)
+  }
+}
+function extract(item: CanvasItem, id = outputAsset(item)) {
+  if (id) {
+    return addAsset(id, [item.x + displayBounds(item).width + 48, item.y])
+  }
+}
 const selection = useBoardSelection(items, stage)
 const {
   selected,
@@ -70,8 +129,11 @@ const {
 } = selection
 const layout = useBoardLayout(model)
 const { displayBounds } = layout
-const camera = useBoardCamera(stage, props.boardId, (): BoardBox[] =>
-  items.value.map((item) => displayBounds(item)),
+const camera = useBoardCamera(
+  stage,
+  props.boardId,
+  (): BoardBox[] => items.value.map((item) => displayBounds(item)),
+  () => props.rightInset ?? 0,
 )
 const {
   zoom,
@@ -90,8 +152,17 @@ const { exporting, exportItem, exportArea } = useBoardExport(
   displayBounds,
   () => props.workspaceName,
 )
-const commands = useBoardCommands(model, selection, camera, displayBounds, openItem, beginText)
+const commands = useBoardCommands(
+  model,
+  selection,
+  camera,
+  displayBounds,
+  openItem,
+  beginText,
+  (target, reference, source) => wires.value?.remember(target, reference, source),
+)
 const {
+  addV5,
   addAsset,
   addComposition,
   addText,
@@ -100,7 +171,6 @@ const {
   copyItems,
   duplicateItems,
   pasteItems,
-  clipboardItems,
   hasClipboard,
   removeItems,
   removeItem,
@@ -110,6 +180,7 @@ const gestures = useBoardGestures(stage, model, layout, camera, selection, place
   openItem,
   placeElement,
   importImages,
+  fillImage: commands.fillImage,
   exportArea,
 })
 const {
@@ -120,6 +191,7 @@ const {
   panning,
   panReady,
   dropDepth,
+  dropTargetId,
   guides,
   onStageDown,
   captureItem,
@@ -134,6 +206,26 @@ const {
   onDrop,
 } = gestures
 const { openStageMenu, openItemMenu } = useBoardMenus(model, selection, camera, commands, {
+  async quoteV5(item) {
+    const assetId = outputAsset(item)
+    const existing = items.value.find(
+      (entry) => entry.kind === 'image' && entry.assetId === assetId && !entry.viewId,
+    )
+    if (assetId && existing) {
+      emit('quoteToAi', [existing.id])
+      return
+    }
+    if (assetId) {
+      await extract(item, assetId)
+      if (selected.value?.kind === 'image' && selected.value.assetId === assetId) {
+        emit('quoteToAi', [selected.value.id])
+      }
+    } else {
+      emit('quotePrompt', itemTitle(item) + ' · ' + item.recipe.prompt)
+    }
+  },
+  generate,
+  extract,
   prepareMenu() {
     placement.value = undefined
     stage.value?.focus({ preventScroll: true })
@@ -258,7 +350,7 @@ function focusElement(id: string): void {
   if (item) {
     cancelArea()
     placement.value = undefined
-    setSelection([item.id])
+    selectElement(item.id)
     focusItem(item)
   }
 }
@@ -269,6 +361,9 @@ function placementPreview(
   kind?: PlacementKind,
   assetId?: string,
 ): void {
+  dropTargetId.value = assetId
+    ? emptyImageTarget(document.elementFromPoint(clientX, clientY))
+    : undefined
   if (kind) {
     if (!placementGhost.value) {
       stopCameraMotion()
@@ -306,6 +401,11 @@ async function dropPlacement(
   stopCameraMotion()
   placement.value = undefined
   stopComposition()
+  const target = emptyImageTarget(element)
+  if (target && assetId) {
+    await commands.fillFromAsset(target, assetId)
+    return
+  }
   await placeElement(kind, screenPoint(clientX, clientY), assetId)
 }
 
@@ -353,10 +453,16 @@ async function openItem(item: CanvasItem, focus = true): Promise<void> {
         pendingCompositionId.value = undefined
       }
     }
+  } else if ('recipe' in item) {
+    configure(item)
   } else if (item.kind === 'text') {
     beginText(item)
   } else {
-    focusItem(item, 2)
+    if (item.assetId) {
+      focusItem(item, 2)
+    } else {
+      await commands.fillImage(item.id)
+    }
   }
 }
 
@@ -406,13 +512,13 @@ function onStageKey(event: KeyboardEvent): void {
   }
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
     const key = event.key.toLowerCase()
-    if (key === 'c' && clipboardItems().length) {
+    if (key === 'c' && selectedIds.value.length) {
       event.preventDefault()
       copyItems()
     } else if (key === 'v' && hasClipboard()) {
       event.preventDefault()
       void pasteItems()
-    } else if (key === 'd' && clipboardItems().length) {
+    } else if (key === 'd' && selectedIds.value.length) {
       event.preventDefault()
       void duplicateItems()
     }
@@ -459,8 +565,19 @@ onMounted(() => {
   nodesReady.value = true
 })
 onBeforeUnmount(() => clearTimeout(flashTimer))
+function outlineMenu(event: MouseEvent, id: string) {
+  const item = items.value.find((entry) => entry.id === id)
+  if (item) {
+    setSelection([id])
+    openItemMenu(event, item)
+  }
+}
 defineExpose({
+  outlineMenu,
+  fillFromAsset: commands.fillFromAsset,
   shiftViewport,
+  createGptFromAsset: (id: string) => commands.addGpt(undefined, undefined, id),
+  createFromAsset: (id: string) => addV5(undefined, undefined, id),
   addAsset,
   addComposition,
   addText,
@@ -488,6 +605,7 @@ defineExpose({
       ref="stage"
       class="board-stage"
       :class="{
+        'is-wiring': wiring,
         'is-panning': panning,
         'is-pan-ready': panReady,
         'is-selecting': areaMode || area || placement,
@@ -495,6 +613,7 @@ defineExpose({
       :style="{
         ...gridStyle,
         '--board-tool-scale': 1 / zoom,
+        '--board-right-inset': (rightInset ?? 0) + 'px',
       }"
       tabindex="0"
       @wheel.prevent="onWheel"
@@ -509,12 +628,19 @@ defineExpose({
       @dragover.prevent="onDragOver"
       @dragleave="onDragLeave"
       @drop.prevent="onDrop"
-      @contextmenu="openStageMenu"
+      @contextmenu.stop="openStageMenu"
     >
       <div
         class="board-camera"
         :style="{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }"
       >
+        <BoardWires
+          ref="wires"
+          :model="model"
+          :bounds="displayBounds"
+          :world="screenPoint"
+          @dragging="wiring = $event"
+        />
         <TransitionGroup
           name="board-node"
           :css="nodesReady"
@@ -526,6 +652,7 @@ defineExpose({
             :item="item"
             :board-id="boardId"
             :bounds="displayBounds(item)"
+            :class="{ 'is-drop-target': item.id === dropTargetId }"
             :title="itemTitle(item)"
             :meta="itemMeta(item)"
             :crop="itemCrop(item)"
@@ -539,6 +666,7 @@ defineExpose({
             :layers-open="layersOpen"
             :resizable="!areaMode && !placement"
             :resizing="drag?.item.id === item.id && drag.mode === 'resize'"
+            @wire="wires?.start($event, item)"
             @capture="(event, mode) => captureItem(event, item, mode)"
             @select="selectElement(item.id)"
             @open="openItem(item, $event)"
@@ -562,10 +690,7 @@ defineExpose({
           <line
             v-for="guide in guides"
             :key="guide.axis"
-            :x1="guide.axis === 'x' ? guide.at : guide.from"
-            :x2="guide.axis === 'x' ? guide.at : guide.to"
-            :y1="guide.axis === 'y' ? guide.from : guide.at"
-            :y2="guide.axis === 'y' ? guide.to : guide.at"
+            v-bind="guideCoordinates(guide)"
             vector-effect="non-scaling-stroke"
           />
         </svg>
@@ -583,13 +708,22 @@ defineExpose({
           <BoardFloatingToolbar
             v-if="toolItem"
             :key="toolItem.id"
+            :board-id="boardId"
             :item="toolItem"
             :title="itemTitle(toolItem)"
             :anchor="projectBounds(displayBounds(toolItem))"
-            :view="stageSize"
+            :view="{ width: stageSize.width - (rightInset ?? 0), height: stageSize.height }"
             :zoom="zoom"
             :exporting="exporting"
             :busy="state?.busy"
+            @asset-pointer="(event, id, onStart) => emit('assetPointer', event, id, onStart)"
+            @configure="configure(toolItem, $event)"
+            @generate="generate(toolItem)"
+            @from-gpt="toolItem.kind === 'image' && commands.addGpt(undefined, toolItem)"
+            @from-image="toolItem.kind === 'image' && addV5(undefined, toolItem)"
+            @extract="extract(toolItem, $event)"
+            @upload="commands.fillImage(toolItem.id)"
+            @browse="emit('browseAssets', [toolItem.x, toolItem.y], toolItem.id)"
             @primary="toolItem.kind === 'image' ? editImage(toolItem) : openItem(toolItem, false)"
             @rename="beginRename(toolItem)"
             @duplicate="duplicateItems([toolItem])"
@@ -602,7 +736,7 @@ defineExpose({
 
       <Transition name="board-drop">
         <div
-          v-if="dropDepth && !state?.busy"
+          v-if="dropDepth && !dropTargetId && !state?.busy"
           class="board-drop-zone"
         >
           <span role="status">松开以导入到画布</span>
@@ -678,8 +812,23 @@ defineExpose({
         </span>
       </div>
     </div>
+    <GptImageConfigModal
+      v-if="configuring?.kind === 'gpt-image'"
+      :key="configuring.id"
+      :board-id="boardId"
+      :card="configuring"
+      @close="configuringId = undefined"
+    />
+    <NaiV5ConfigModal
+      v-if="configuring?.kind === 'nai-v5'"
+      :key="configuring.id"
+      :board-id="boardId"
+      :card="configuring"
+      :initial-tab="initialTab"
+      @close="configuringId = undefined"
+    />
     <BoardPlacementPreview
-      :ghost="placementGhost"
+      :ghost="dropTargetId ? undefined : placementGhost"
       :zoom="zoom"
       :asset="placementGhost?.assetId ? assetById(placementGhost.assetId) : undefined"
     />

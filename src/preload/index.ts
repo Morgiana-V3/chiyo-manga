@@ -2,8 +2,12 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ChiyoApi, HostState } from '../shared/model'
 
 const api: ChiyoApi = {
+  boardRunGptImage: (id) => ipcRenderer.invoke('board:run-gpt-image', id),
+  boardCancelGptImage: (id) => ipcRenderer.invoke('board:cancel-gpt-image', id),
   boardRunNaiV5: (id) => ipcRenderer.invoke('board:run-nai-v5', id),
   boardCancelNaiV5: (id) => ipcRenderer.invoke('board:cancel-nai-v5', id),
+  fillBoardImage: (itemId, boardId, file) =>
+    ipcRenderer.invoke('board:fill-image', itemId, boardId, file && webUtils.getPathForFile(file)),
   importBoardImage: (x, y, boardId) => ipcRenderer.invoke('board:import-image', x, y, boardId),
   importBoardFiles: (files, x, y, boardId) =>
     ipcRenderer.invoke(
@@ -14,6 +18,9 @@ const api: ChiyoApi = {
       boardId,
     ),
   pruneUnusedAssets: () => ipcRenderer.invoke('assets:prune-unused'),
+  aiSettingsSecrets: () => ipcRenderer.invoke('ai-settings:secrets'),
+  aiSettingsModels: (input) => ipcRenderer.invoke('ai-settings:models', input),
+  aiSettingsTest: (input) => ipcRenderer.invoke('ai-settings:test', input),
   aiSettingsGet: () => ipcRenderer.invoke('ai-settings:get'),
   aiSettingsSave: (patch) => ipcRenderer.invoke('ai-settings:save', patch),
   workspaceAgentSend: (request) => ipcRenderer.invoke('workspace-agent:send', request),
@@ -40,7 +47,8 @@ const api: ChiyoApi = {
   file: (command) => ipcRenderer.invoke('project:file', command),
   foreground: (recipe, revision, save) =>
     ipcRenderer.invoke('assets:foreground', recipe, revision, save),
-  importAssets: (kind, familyId, role) => ipcRenderer.invoke('assets:import', kind, familyId, role),
+  importAssets: (kind, familyId, role, originBoardId) =>
+    ipcRenderer.invoke('assets:import', kind, familyId, role, originBoardId),
   exportMask: (layerId, regionId) => ipcRenderer.invoke('region:export', layerId, regionId),
   exportPng: (dataUrl) => ipcRenderer.invoke('page:export', dataUrl),
   captureComposition: (pageId, revision, panelId, view, sample) =>

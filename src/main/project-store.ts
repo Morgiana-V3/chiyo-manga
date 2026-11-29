@@ -31,9 +31,12 @@ import { retainedAssets } from './work-assets'
 import {
   allBoardItems,
   boardCoordinate,
-  findBoard,
+  boardImageFillPatch,
+  findCanvasBoard,
+  isGenerationCard,
+  findGptImageCard,
   findNaiV5Card,
-  type BoardItem,
+  type BoardElement,
   type NaiV5Card,
 } from '../shared/board'
 
@@ -41,6 +44,7 @@ interface ImageImportOptions {
   name?: string
   familyId?: string
   provenance?: string
+  originBoardId?: string
   libraryRole?: Asset['libraryRole']
   panelEdit?: Asset['panelEdit']
   matte?: Asset['matte']
@@ -71,6 +75,7 @@ export class ProjectStore {
   dirty = false
   operations = new Map<string, { fingerprint: string; revision: number }>()
   notify: () => void = () => {}
+  onBoardCardRemoved: (id: string) => void = () => {}
   onReplace: () => void = () => {}
   isAnnotationJobActive: (jobId?: string) => boolean = () => false
   pendingAnnotationOrder: string[] = []
@@ -202,7 +207,7 @@ export class ProjectStore {
         before.pages.flatMap((p) => p.annotations?.flatMap((a) => a.candidateAssetIds) ?? []),
       )
       for (const item of allBoardItems(before))
-        if (item.kind === 'nai-v5') for (const id of item.runAssetIds) candidates.add(id)
+        if (isGenerationCard(item)) for (const id of item.runAssetIds) candidates.add(id)
       const next = {
         ...restored,
         generations: before.generations,
@@ -250,7 +255,21 @@ export class ProjectStore {
       Object.assign(this, prior)
       throw error
     }
+    this.cancelRemovedCards(before)
     return this.state()
+  }
+  private cancelRemovedCards(before: Project) {
+    const remaining = new Set(allBoardItems(this.project).map((item) => item.id))
+    for (const item of allBoardItems(before)) {
+      if (
+        isGenerationCard(item) &&
+        !remaining.has(item.id) &&
+        (item.status === 'running' || item.status === 'queued')
+      ) {
+        this.onBoardCardRemoved(item.id)
+        this.syncBoardHistory(item.id, 'idle')
+      }
+    }
   }
   assetPath(id: string): string {
     if (!this.project.assets.some((asset) => asset.id === id)) {
@@ -279,7 +298,7 @@ export class ProjectStore {
     for (const snapshot of this.historySnapshots()) {
       // A paid result remains available even when undoing creation of its card.
       if (result && !snapshot.assets.some((a) => a.id === result.id)) snapshot.assets.push(result)
-      const card = findNaiV5Card(snapshot, cardId)
+      const card = findNaiV5Card(snapshot, cardId) ?? findGptImageCard(snapshot, cardId)
       if (!card) continue
       card.status = status
       if (message) card.errorMessage = message
@@ -290,18 +309,49 @@ export class ProjectStore {
       }
     }
   }
-  pruneUnusedWorkAssets(): { removed: number; state: HostState } {
+  pruneUnusedWorkAssets(undoable = false): { removed: number; state: HostState } {
     if (this.busy) throw new Error('当前操作尚未结束')
     const snapshots = this.historySnapshots()
-    const keep = retainedAssets(this.project, snapshots)
+    // Include base images as retention roots so the existing traversal also keeps their sources.
+    const bases: BoardElement[] = []
+    for (const snapshot of [this.project, ...snapshots]) {
+      for (const item of allBoardItems(snapshot)) {
+        if (item.kind === 'gpt-image') {
+          for (const assetId of [
+            ...item.recipe.references.map((ref) => ref.assetId),
+            ...item.runAssetIds,
+            item.displayedAssetId,
+          ]) {
+            if (assetId) {
+              bases.push({ ...item, kind: 'image', assetId })
+            }
+          }
+        }
+        if (item.kind === 'nai-v5' && item.recipe.img2img) {
+          bases.push({ ...item, kind: 'image', assetId: item.recipe.img2img.assetId })
+        }
+      }
+    }
+    const roots = {
+      ...this.project,
+      board: { items: bases },
+      boards: [],
+      assets: [],
+      pages: [],
+      generations: [],
+    }
+    const keep = retainedAssets(this.project, [...snapshots, roots])
     const removed = this.project.assets.filter((a) => !keep.has(a.id)).length
     if (removed) {
       this.updateCurrent((project) => {
         project.assets = project.assets.filter((a) => keep.has(a.id))
         return true
-      })
-      for (const snapshot of snapshots)
-        snapshot.assets = snapshot.assets.filter((a) => keep.has(a.id))
+      }, undoable)
+      if (!undoable) {
+        for (const snapshot of snapshots) {
+          snapshot.assets = snapshot.assets.filter((asset) => keep.has(asset.id))
+        }
+      }
     }
     return { removed, state: this.state() }
   }
@@ -472,12 +522,38 @@ export class ProjectStore {
       sourceName,
       createdAt: new Date().toISOString(),
       libraryRole: options.libraryRole,
+      originBoardId: options.originBoardId,
       panelEdit: options.panelEdit,
       matte: options.matte,
       panelSample: options.panelSample,
       annotationResult: options.annotationResult,
       provenance: options.provenance ?? '本地导入',
     })
+  }
+  async fillBoardImageFile(
+    itemId: string,
+    path: string,
+    boardId?: string,
+    session = this.projectSession,
+  ) {
+    await this.importImage(path, 'artwork', {
+      name: basename(path, extname(path)).slice(0, 200),
+      libraryRole: 'work',
+      originBoardId: boardId ?? 'default',
+      recordHistory: true,
+      commit: (project, asset) => {
+        if (session !== this.projectSession || this.busy) {
+          throw new Error('工程或编辑状态已变化，请重新上传')
+        }
+        const item = findCanvasBoard(project, boardId)?.items.find((entry) => entry.id === itemId)
+        if (item?.kind !== 'image' || item.assetId) {
+          throw new Error('目标已不是空图片容器')
+        }
+        Object.assign(item, boardImageFillPatch(item, asset))
+        return true
+      },
+    })
+    return this.state()
   }
   async importBoardImages(
     paths: string[],
@@ -491,7 +567,7 @@ export class ProjectStore {
     const check = () => {
       if (session !== this.projectSession || this.busy)
         throw new Error('工程或编辑状态已变化，请重新导入')
-      const board = findBoard(this.project, boardId)
+      const board = findCanvasBoard(this.project, boardId)
       if (boardId && !board) throw new Error('画布不存在')
       if (
         (board?.items.length ?? 0) + paths.length > 300 ||
@@ -502,7 +578,7 @@ export class ProjectStore {
     check()
     if (!paths.length) return this.state()
     const assets: Asset[] = []
-    const items: BoardItem[] = []
+    const items: BoardElement[] = []
     const files: string[] = []
     const columnsRight = Math.floor((50000 - x) / 264)
     try {
@@ -510,6 +586,7 @@ export class ProjectStore {
         const decoded = await this.decodeImage(path)
         const asset = this.imageAsset(decoded, 'artwork', {
           libraryRole: 'work',
+          originBoardId: boardId ?? 'default',
           name: basename(path, extname(path)).slice(0, 200),
         })
         check()
@@ -534,7 +611,7 @@ export class ProjectStore {
         if (!boardId) {
           project.board ??= { items: [] }
         }
-        const board = findBoard(project, boardId)
+        const board = findCanvasBoard(project, boardId)
         if (!board) throw new Error('画布不存在')
         const top = Math.max(0, ...board.items.map((item) => item.z))
         for (const [index, item] of items.entries()) {
@@ -677,7 +754,9 @@ export class ProjectStore {
     this.notify()
     try {
       for (const action of proposal.actions) {
-        this.project = applyAction(this.project, action, new Date().toISOString())
+        const previous = this.project
+        this.project = applyAction(previous, action, new Date().toISOString())
+        this.cancelRemovedCards(previous)
         activity.message = describeAction(action)
         this.notify()
         await new Promise((resolve) => setTimeout(resolve, delayMs))
@@ -706,7 +785,9 @@ export class ProjectStore {
 function describeAction(action: Action): string {
   const names: Record<Action['type'], string> = {
     'board.add': '新建画布',
-    'board.rename': '重命名画布',
+    'board.remove': '删除画布',
+    'board.rename':
+      action.type === 'board.rename' && action.group !== undefined ? '更新画布分组' : '重命名画布',
     'board.edit': '编辑画布元素',
     'board.item.add': '添加工作板卡片',
     'board.item.update': '修改工作板卡片',

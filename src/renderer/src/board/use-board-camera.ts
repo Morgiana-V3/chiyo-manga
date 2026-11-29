@@ -12,6 +12,7 @@ export function useBoardCamera(
   stage: Ref<HTMLElement | undefined>,
   boardId: string | undefined,
   getBoxes: () => Bounds[],
+  rightInset = () => 0,
 ) {
   let stageObserver: ResizeObserver | undefined
   const stageSize = ref({ width: 0, height: 0 })
@@ -83,7 +84,7 @@ export function useBoardCamera(
   }
 
   function visibleSize() {
-    const width = stage.value?.clientWidth ?? 0
+    const width = Math.max(0, (stage.value?.clientWidth ?? 0) - rightInset())
     const height = stage.value?.clientHeight ?? 0
     if (!width || !height) {
       return undefined
@@ -140,7 +141,7 @@ export function useBoardCamera(
     bounds: Bounds,
     topInset: number,
     maximumZoom: number,
-    onFinish: () => void,
+    onFinish?: () => void,
   ): void {
     const view = visibleSize()
     if (!view) {

@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { useAnimatedDialog } from '../backdrop-close'
 import { onMounted, ref } from 'vue'
 import { Check, Copy, X } from 'lucide-vue-next'
 import { notice, run, state } from '../editor'
 
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
+const closeDialog = useAnimatedDialog(dialog, () => emit('close'))
 
 async function adopt(id: string, accepted: boolean): Promise<void> {
   await run(async () => {
@@ -27,12 +29,12 @@ onMounted(() => dialog.value?.showModal())
     ref="dialog"
     class="mcp-dialog"
     aria-label="MCP 连接与外部 Agent"
-    @close.self="emit('close')"
+    @cancel.prevent="closeDialog()"
     @keydown.stop
   >
     <header class="section-heading">
       <h2>MCP 外部协作</h2>
-      <button @click="emit('close')">关闭</button>
+      <button @click="closeDialog()">关闭</button>
     </header>
     <p class="muted">
       前台 MCP 服务已就绪。外部 Agent 可通过 stdio 连接正在运行的 Chiyo，与人工共享撤销与画布状态。

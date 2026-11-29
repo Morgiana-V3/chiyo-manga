@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import {
   Plus,
   Search,
@@ -14,8 +14,13 @@ import {
 } from 'lucide-vue-next'
 import ReferenceViewPicker from './ReferenceViewPicker.vue'
 import { assetKinds, assetLabels, type Asset } from '../../../shared/model'
+import AppSelect from './AppSelect.vue'
+import { boardAssetIds } from '../../../shared/board'
 import { isReference } from '../../../shared/draft-studio'
 import {
+  notice,
+  notifyUndo,
+  run,
   assetUrl,
   bindReference,
   candidateReview,
@@ -26,14 +31,20 @@ import {
   selectedAnnotation,
   state,
 } from '../editor'
+import { inlineAsset } from '../print-page'
 import { openAssetTab, openBoardTab, pinReference } from '../session'
-import { openMenu } from '../context-menu'
+import GptBlossom from '../board/GptBlossom.vue'
+import NovelAiQuill from '../board/NovelAiQuill.vue'
+import { openMenu, type MenuItem } from '../context-menu'
 
-const props = defineProps<{ workspace?: boolean; placementSelection?: boolean }>()
+const props = defineProps<{ boardId?: string; workspace?: boolean; placementSelection?: boolean }>()
 const emit = defineEmits<{
+  close: []
+  generate: [id: string]
   insert: [assetId: string]
   assetPointer: [event: PointerEvent, assetId: string]
 }>()
+const createGpt = inject<(assetId: string) => void>('board-create-gpt')
 const scope = ref<'reference' | 'work'>('reference')
 const filter = ref<Asset['kind'] | 'all'>('all')
 const query = ref('')
@@ -57,11 +68,17 @@ const inspected = computed(() =>
   state.value?.project.assets.find((asset) => asset.id === inspectedId.value),
 )
 
+const localIds = computed(() => state.value && boardAssetIds(state.value.project, props.boardId))
+const categories = assetKinds.map((kind) => ({ value: kind, label: assetLabels[kind] }))
 const assets = computed(
   () =>
     state.value?.project.assets.filter(
       (asset) =>
         isReference(state.value!.project, asset) === (scope.value === 'reference') &&
+        (!props.workspace ||
+          scope.value === 'reference' ||
+          asset.originBoardId === (props.boardId ?? 'default') ||
+          localIds.value?.has(asset.id)) &&
         (filter.value === 'all' || asset.kind === filter.value) &&
         `${asset.name} ${asset.notes}`.toLowerCase().includes(query.value.toLowerCase()),
     ) ?? [],
@@ -101,14 +118,15 @@ async function sendToBoard(asset: Asset): Promise<void> {
 
 function menu(event: MouseEvent, asset: Asset): void {
   inspectedId.value = asset.id
-  const items = [
+  const items: MenuItem[] = [
     {
       label: '放入画布',
       disabled: state.value?.busy,
       run: () => void sendToBoard(asset),
     },
     {
-      label: '在新标签页大图查看',
+      label: '大图查看',
+      dividerBefore: true,
       run: () => openAssetTab(asset.id),
     },
     {
@@ -117,6 +135,35 @@ function menu(event: MouseEvent, asset: Asset): void {
     },
   ]
   if (props.workspace) {
+    items.splice(1, 0, {
+      label: '用此图生图',
+      disabled: state.value?.busy,
+      children: [
+        { label: 'V5 生图', icon: NovelAiQuill, run: () => emit('generate', asset.id) },
+        {
+          label: 'GPT 生图',
+          icon: GptBlossom,
+          disabled: !createGpt,
+          run: () => createGpt?.(asset.id),
+        },
+      ],
+    })
+    items.push(
+      {
+        label: scope.value === 'work' ? '加入全局素材' : '移至本画布',
+        disabled: state.value?.busy,
+        run: moveAsset,
+      },
+      { label: '导出 PNG', run: () => exportAsset(asset) },
+    )
+    if (cleanupCandidates().includes(asset.id)) {
+      items.push({
+        label: '清理未引用工作图…',
+        danger: true,
+        disabled: state.value?.busy,
+        run: prune,
+      })
+    }
     openMenu(event, items)
     return
   }
@@ -147,6 +194,69 @@ function menu(event: MouseEvent, asset: Asset): void {
   ])
 }
 
+function cleanupCandidates() {
+  const project = state.value?.project
+  if (!project) {
+    return []
+  }
+  // The host also checks undo/redo snapshots before removing anything.
+  const used = new Set<string>()
+  JSON.stringify(
+    [project.pages, project.board, project.boards, project.generations],
+    (_key, value) => {
+      if (typeof value === 'string') {
+        used.add(value)
+      }
+      return value
+    },
+  )
+  return project.assets
+    .filter((asset) => !used.has(asset.id) && !isReference(project, asset))
+    .map((asset) => asset.id)
+}
+async function prune() {
+  if (!window.confirm('清理整个工程中未引用的工作图？撤销历史所需的素材会保留。')) {
+    return
+  }
+  await run(async () => {
+    const result = await window.chiyo.pruneUnusedAssets()
+    state.value = result.state
+    if (result.removed) {
+      notifyUndo('已清理 ' + result.removed + ' 张工作图')
+    } else {
+      notice.value = '没有可清理的工作图'
+    }
+  })
+}
+async function exportAsset(asset: Asset) {
+  await run(async () => {
+    const png = await inlineAsset(assetUrl(asset.id))
+    await window.chiyo.exportPanelPng(png, asset.name)
+  })
+}
+function blankMenu(event: MouseEvent) {
+  const isWork = scope.value === 'work'
+  const entries: MenuItem[] = [
+    {
+      label: isWork ? '导入工作图' : '导入全局素材',
+      disabled: state.value?.busy,
+      run: importSelected,
+    },
+    {
+      label: isWork ? '切换到全局素材' : '切换到工作图',
+      run: () => {
+        scope.value = isWork ? 'reference' : 'work'
+      },
+    },
+  ]
+  if (cleanupCandidates().length) {
+    entries.push({ label: '清理未引用工作图…', disabled: state.value?.busy, run: prune })
+  }
+  if (props.workspace) {
+    entries.push({ label: '收起左侧栏', run: () => emit('close') })
+  }
+  openMenu(event, entries)
+}
 function beginAssetDrag(event: PointerEvent, asset: Asset): void {
   if (props.workspace) {
     emit('assetPointer', event, asset.id)
@@ -190,7 +300,12 @@ async function moveAsset(): Promise<void> {
   await execute({
     type: 'asset.update',
     id: inspected.value.id,
-    patch: { libraryRole: scope.value === 'work' ? 'reference' : 'work' },
+    patch: {
+      libraryRole: scope.value === 'work' ? 'reference' : 'work',
+      ...(props.workspace && scope.value === 'reference'
+        ? { originBoardId: props.boardId ?? 'default' }
+        : {}),
+    },
   })
   if (!state.value?.busy) {
     inspectedId.value = undefined
@@ -200,7 +315,8 @@ async function moveAsset(): Promise<void> {
 function importSelected(): void {
   if (scope.value === 'work') {
     filter.value = 'artwork'
-    void importAssets('artwork', undefined, 'work')
+    const origin = props.workspace ? (props.boardId ?? 'default') : undefined
+    void importAssets('artwork', undefined, 'work', origin)
   } else {
     const defaultKind = props.workspace ? 'artwork' : 'character'
     void importAssets(filter.value === 'all' ? defaultKind : filter.value, undefined, 'reference')
@@ -212,6 +328,7 @@ function importSelected(): void {
   <section
     class="asset-library"
     :class="{ 'is-workspace': workspace }"
+    @contextmenu.stop="blankMenu"
   >
     <div
       v-if="!workspace"
@@ -236,14 +353,14 @@ function importSelected(): void {
           :class="{ active: scope === 'reference' }"
           @click="scope = 'reference'"
         >
-          参考设定
+          {{ workspace ? '全局素材' : '参考设定' }}
         </button>
         <button
           type="button"
           :class="{ active: scope === 'work' }"
           @click="scope = 'work'"
         >
-          工作图
+          {{ workspace ? '本画布' : '工作图' }}
         </button>
       </div>
 
@@ -256,20 +373,13 @@ function importSelected(): void {
         />
       </div>
 
-      <select
-        v-model="filter"
-        aria-label="素材分类"
-        class="full-width"
-      >
-        <option value="all">全部分类</option>
-        <option
-          v-for="kind in assetKinds"
-          :key="kind"
-          :value="kind"
-        >
-          {{ assetLabels[kind] }}
-        </option>
-      </select>
+      <div class="asset-category">
+        <AppSelect
+          v-model="filter"
+          aria-label="素材分类"
+          :options="[{ value: 'all' as const, label: '全部分类' }, ...categories]"
+        />
+      </div>
       <button
         v-if="workspace"
         type="button"
@@ -317,7 +427,7 @@ function importSelected(): void {
             @click="inspectAsset(asset)"
             @dblclick="activateAsset(asset)"
             @pointerdown="beginAssetDrag($event, asset)"
-            @contextmenu="menu($event, asset)"
+            @contextmenu.stop="menu($event, asset)"
           >
             <img
               :src="assetUrl(asset.id)"
@@ -448,7 +558,7 @@ function importSelected(): void {
           :disabled="state?.busy"
           @click="moveAsset"
         >
-          {{ scope === 'work' ? '收录为设定' : '移入工作图' }}
+          {{ scope === 'work' ? '加入全局素材' : '移至本画布' }}
         </button>
       </div>
     </footer>
@@ -662,7 +772,7 @@ function importSelected(): void {
 
 .is-workspace .asset-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 5px;
   padding: 8px 9px 0;
@@ -689,20 +799,21 @@ function importSelected(): void {
   background: var(--surface-raised);
 }
 
-.is-workspace .asset-controls select {
-  grid-area: 1 / 2;
-  width: 76px;
+.is-workspace .asset-category {
+  grid-area: 2 / 2;
+  width: 96px;
   min-width: 0;
-  padding: 3px;
+  padding: 0;
   background: transparent;
 }
 
-.is-workspace .asset-controls > button {
-  grid-area: 1 / 3;
+.is-workspace .asset-controls > .icon-button {
+  grid-area: 1 / 2;
+  justify-self: end;
 }
 
 .is-workspace .search-field {
-  grid-column: 1 / -1;
+  grid-area: 2 / 1;
   margin: 0;
   background: var(--surface-raised);
   border: 0;

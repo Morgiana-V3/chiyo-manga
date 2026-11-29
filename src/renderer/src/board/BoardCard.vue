@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import BoardToolIcons from './BoardToolIcons.vue'
+import BoardV5Artwork from './BoardV5Artwork.vue'
+import { isGenerating, outputAsset } from './nai-v5'
 import { ref, nextTick } from 'vue'
-import { Image as ImageIcon, Type, PanelsTopLeft } from 'lucide-vue-next'
+import { ImageUp, Image as ImageIcon, Type, PanelsTopLeft } from 'lucide-vue-next'
 import type { CanvasItem } from './board-items'
 import { boxStyle, type BoardBox } from './geometry'
 import type { Asset, Page } from '../../../shared/model'
@@ -34,6 +37,7 @@ const emit = defineEmits<{
   open: [focus: boolean]
   select: []
   close: []
+  wire: [event: PointerEvent]
   toggleLayers: []
 }>()
 const editor = ref<InstanceType<typeof BoardCompositionEditor>>()
@@ -95,22 +99,29 @@ defineExpose({ startEditing, placeAsset })
       'is-flashing': flashing,
     }"
     :data-element-id="item.id"
+    :data-empty-image="item.kind === 'image' && !item.assetId ? '' : undefined"
     :style="{ ...boxStyle(bounds), zIndex: editing ? 100000 : item.z }"
     @pointerdown.left="emit('capture', $event, 'move')"
     @dragstart.prevent
-    @dblclick.stop="item.kind === 'image' && emit('open', true)"
+    @dblclick.stop="emit('open', true)"
     @contextmenu.stop="emit('menu', $event)"
   >
     <div class="board-item-label">
       <component
         :is="icons[item.kind]"
+        v-if="!('recipe' in item)"
         :size="14"
         aria-hidden="true"
+      />
+      <BoardToolIcons
+        v-else
+        :name="item.kind === 'gpt-image' ? 'gpt' : 'vfive'"
       />
       <input
         v-if="field === 'title'"
         ref="input"
         v-model="draft"
+        spellcheck="false"
         class="board-title-input"
         aria-label="元素名称"
         maxlength="200"
@@ -132,7 +143,12 @@ defineExpose({ startEditing, placeAsset })
         {{ title }}
       </button>
       <span
-        v-if="field !== 'title' && bounds.width * zoom >= 150 && meta"
+        v-if="'recipe' in item && isGenerating(item)"
+        class="vfive-busy-dot"
+        aria-hidden="true"
+      />
+      <span
+        v-if="!('recipe' in item) && field !== 'title' && bounds.width * zoom >= 150 && meta"
         class="board-item-meta"
         >{{ meta }}</span
       >
@@ -146,17 +162,37 @@ defineExpose({ startEditing, placeAsset })
           :label="title"
         />
         <img
-          v-else
+          v-else-if="item.assetId"
           :src="assetUrl(item.assetId)"
           :alt="title"
           draggable="false"
         />
+        <div
+          v-else
+          class="board-empty-image"
+        >
+          <button
+            type="button"
+            class="board-image-upload"
+            :disabled="state?.busy"
+            @click.stop="emit('open', false)"
+            @dblclick.stop
+          >
+            <ImageUp
+              :size="26"
+              :stroke-width="1.5"
+            />
+            点击上传图片
+          </button>
+          <small>或拖入本地文件 / 素材</small>
+        </div>
       </template>
       <template v-else-if="item.kind === 'text'">
         <textarea
           v-if="field === 'text'"
           ref="input"
           v-model="draft"
+          spellcheck="false"
           class="board-text-editor"
           aria-label="文字内容"
           maxlength="4000"
@@ -172,8 +208,12 @@ defineExpose({ startEditing, placeAsset })
           {{ item.text || '点击输入文字' }}
         </p>
       </template>
+      <BoardV5Artwork
+        v-else-if="'recipe' in item"
+        :card="item"
+      />
       <BoardCompositionEditor
-        v-else-if="editing && page"
+        v-else-if="item.kind === 'page' && editing && page"
         :key="item.pageId"
         ref="editor"
         :page-id="item.pageId"
@@ -204,6 +244,19 @@ defineExpose({ startEditing, placeAsset })
         />
       </svg>
     </div>
+    <span
+      v-if="'recipe' in item"
+      class="wire-port input-port"
+      data-tooltip="参考输入"
+    />
+    <button
+      v-if="outputAsset(item)"
+      class="wire-port output-port"
+      aria-label="拖出参考连线"
+      data-tooltip="拖到生图节点以添加参考"
+      @pointerdown.left.stop.prevent="emit('wire', $event)"
+      @dblclick.stop
+    />
     <div
       v-if="resizable && !editing"
       class="board-resizer"

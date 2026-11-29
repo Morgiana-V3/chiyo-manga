@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { LayoutGrid, Layers, FileText, Image, Plus, X, Star, Pencil } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { Plus, X, Star } from 'lucide-vue-next'
 import { isAdoptedPage, type Page } from '../../../shared/model'
+import { openMenu, type MenuItem } from '../context-menu'
 import { execute, state } from '../editor'
 import {
   activeTabId,
   adoptedPageNumber,
   closeTab,
+  openBoardsOverview,
+  createBoard,
+  deleteBoard,
   openBoardTab,
   openOverviewTab,
   openPageTab,
@@ -15,6 +19,7 @@ import {
 } from '../session'
 
 const project = computed(() => state.value?.project)
+const newBoardId = ref<string>()
 const renamingId = ref<string>()
 const draftName = ref('')
 const vFocus = {
@@ -62,43 +67,117 @@ function hasVariants(tab: ViewTab): boolean {
   return !!entry?.variantGroupId && isAdoptedPage(entry)
 }
 
+let requestedPageId: string | undefined
+watch(activeTabId, () => {
+  requestedPageId = undefined
+})
+watch(
+  () => project.value?.activePageId,
+  (id) => {
+    // The host can publish page.select before its IPC promise resolves.
+    // Activate the open document once that selection has reached the renderer.
+    const shouldActivate = requestedPageId === id || activeTabId.value === 'overview'
+    if (
+      id &&
+      shouldActivate &&
+      tabs.value.some((tab) => tab.kind === 'page' && tab.pageId === id)
+    ) {
+      requestedPageId = undefined
+      openPageTab(id)
+    }
+  },
+  { flush: 'post' },
+)
 function activate(tab: ViewTab): void {
+  requestedPageId = undefined
   if (tab.kind === 'overview') {
     openOverviewTab()
   } else if (tab.kind === 'board') {
     openBoardTab(tab.boardId)
-  } else if (tab.kind === 'page') {
+  } else if (tab.kind === 'page' && !state.value?.busy) {
+    requestedPageId = tab.pageId
     openPageTab(tab.pageId)
-  } else {
+  } else if (tab.kind === 'asset') {
     activeTabId.value = tab.id
   }
 }
 
 async function addBoard(): Promise<void> {
-  if (!project.value || state.value?.busy) {
-    return
-  }
-  const names = new Set(tabs.value.filter((tab) => tab.kind === 'board').map((tab) => tab.name))
-  let index = (project.value.boards?.length ?? 0) + 2
-  while (names.has(`画布 ${index}`)) {
-    index += 1
-  }
-  const id = crypto.randomUUID()
-  await execute({ type: 'board.add', id, name: `画布 ${index}` })
-  const board = tabs.value.find((tab) => tab.kind === 'board' && tab.boardId === id)
-  if (board) {
-    openBoardTab(id)
+  const board = await createBoard()
+  if (board?.kind === 'board') {
+    openBoardTab(board.boardId)
     beginRename(board)
+    newBoardId.value = board.boardId
   }
 }
 
+async function removeTab(tab: ViewTab) {
+  if (tab.kind !== 'board') {
+    closeTab(tab.id)
+    return
+  }
+  if (!tab.boardId || state.value?.busy) {
+    return
+  }
+  if (renamingId.value === tab.id) {
+    renamingId.value = undefined
+    newBoardId.value = undefined
+  }
+  await deleteBoard(tab.boardId, tab.name)
+}
+
+function scrollTabs(event: WheelEvent) {
+  const container = event.currentTarget as HTMLElement
+  container.scrollLeft +=
+    Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+}
+
+function tabMenu(event: MouseEvent, tab?: ViewTab) {
+  const entries: MenuItem[] = [{ label: '新建画布', disabled: state.value?.busy, run: addBoard }]
+  if (tab?.kind === 'board') {
+    if (tab.boardId) {
+      entries.push({
+        label: '删除画布',
+        danger: true,
+        dividerBefore: true,
+        disabled: state.value?.busy,
+        run: () => removeTab(tab),
+      })
+    }
+    entries.unshift({
+      label: '重命名画布',
+      disabled: state.value?.busy,
+      run: () => beginRename(tab),
+    })
+  } else if (tab) {
+    entries.push({ label: '关闭该标签', run: () => closeTab(tab.id) })
+  }
+  openMenu(event, entries)
+}
 function beginRename(tab: ViewTab): void {
   if (tab.kind === 'board' && !state.value?.busy) {
+    newBoardId.value = undefined
     renamingId.value = tab.id
     draftName.value = tab.name
   }
 }
 
+function undoNewBoard(event: KeyboardEvent, tab: ViewTab) {
+  if (
+    tab.kind === 'board' &&
+    !!newBoardId.value &&
+    tab.boardId === newBoardId.value &&
+    draftName.value === tab.name &&
+    !event.shiftKey &&
+    state.value?.canUndo
+  ) {
+    event.preventDefault()
+    event.stopPropagation()
+    renamingId.value = undefined
+    newBoardId.value = undefined
+    void execute({ type: 'history.undo' })
+  }
+}
 function finishRename(tab: ViewTab): void {
   if (tab.kind !== 'board' || renamingId.value !== tab.id) {
     return
@@ -114,11 +193,26 @@ function finishRename(tab: ViewTab): void {
 <template>
   <nav
     class="doc-tabbar"
+    role="tablist"
     aria-label="画布标签栏"
+    @contextmenu.stop="tabMenu($event)"
   >
+    <button
+      class="doc-tab overview-tab"
+      role="tab"
+      :aria-selected="activeTabId === 'boards-overview'"
+      :class="{ active: activeTabId === 'boards-overview' }"
+      @click="openBoardsOverview"
+    >
+      总览
+    </button>
+    <i
+      aria-hidden="true"
+      class="tab-divider"
+    />
     <div
       class="doc-tabs-scroll"
-      role="tablist"
+      @wheel.prevent="scrollTabs"
     >
       <div
         v-for="tab in tabs"
@@ -128,39 +222,26 @@ function finishRename(tab: ViewTab): void {
         role="tab"
         tabindex="0"
         :aria-selected="tab.id === activeTabId"
+        @contextmenu.stop="tabMenu($event, tab)"
         @click="activate(tab)"
         @dblclick="beginRename(tab)"
         @keydown.f2.prevent="beginRename(tab)"
         @keydown.enter.prevent="activate(tab)"
         @keydown.space.prevent="activate(tab)"
-        @auxclick.middle.prevent="closeTab(tab.id)"
+        @auxclick.middle.prevent="removeTab(tab)"
       >
-        <LayoutGrid
-          v-if="tab.kind === 'overview'"
-          :size="13"
-        />
-        <Layers
-          v-else-if="tab.kind === 'board'"
-          :size="13"
-        />
-        <FileText
-          v-else-if="tab.kind === 'page'"
-          :size="13"
-        />
-        <Image
-          v-else
-          :size="13"
-        />
         <input
           v-if="renamingId === tab.id"
           v-model="draftName"
           v-focus
+          spellcheck="false"
           class="tab-name-input"
           aria-label="画布名称"
           maxlength="80"
           @click.stop
           @dblclick.stop
           @keydown.enter.stop.prevent="finishRename(tab)"
+          @keydown.ctrl.z="undoNewBoard($event, tab)"
           @keydown.space.stop
           @keydown.esc.stop.prevent="renamingId = undefined"
           @blur="finishRename(tab)"
@@ -170,17 +251,6 @@ function finishRename(tab: ViewTab): void {
           class="doc-tab-title"
           >{{ tabLabel(tab) }}</span
         >
-        <button
-          v-if="tab.kind === 'board' && tab.id === activeTabId && renamingId !== tab.id"
-          type="button"
-          class="tab-close"
-          title="重命名画布 F2"
-          aria-label="重命名画布"
-          @click.stop="beginRename(tab)"
-          @keydown.stop
-        >
-          <Pencil :size="11" />
-        </button>
         <Star
           v-if="hasVariants(tab)"
           :size="11"
@@ -188,11 +258,13 @@ function finishRename(tab: ViewTab): void {
           title="正式采用版"
         />
         <button
-          v-if="tab.kind !== 'board'"
+          v-if="tab.kind !== 'board' || tab.boardId"
           type="button"
           class="tab-close"
-          aria-label="关闭标签"
-          @click.stop="closeTab(tab.id)"
+          :aria-label="tab.kind === 'board' ? '删除画布' : '关闭标签'"
+          :disabled="tab.kind === 'board' && state?.busy"
+          @pointerdown.prevent
+          @click.stop="removeTab(tab)"
           @keydown.stop
         >
           <X :size="11" />
@@ -203,9 +275,11 @@ function finishRename(tab: ViewTab): void {
       type="button"
       class="add-tab-btn"
       :disabled="state?.busy"
+      aria-label="新建画布"
+      data-tooltip="新建画布"
       @click="addBoard"
     >
-      <Plus :size="14" />新建画布
+      <Plus :size="15" />
     </button>
   </nav>
 </template>
@@ -214,11 +288,23 @@ function finishRename(tab: ViewTab): void {
 .doc-tabbar {
   display: flex;
   align-items: stretch;
-  flex-shrink: 0;
-  height: 39px;
-  padding: 0 6px;
-  background: #1e1f24;
+  min-width: 0;
+  flex: none;
+  height: 34px;
+  padding: 0 8px;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
+  gap: 2px;
+  -webkit-app-region: no-drag;
+}
+
+.tab-divider {
+  width: 1px;
+  height: 14px;
+  align-self: center;
+  flex: none;
+  background: var(--line);
+  margin: 0 4px;
 }
 
 .doc-tabs-scroll {
@@ -243,22 +329,22 @@ function finishRename(tab: ViewTab): void {
   padding: 0 10px;
   font-size: 11px;
   color: var(--text-muted);
-  background: #24252b;
-  border-right: 1px solid #2e3038;
-  border-top: 2px solid transparent;
+  background: transparent;
+  border-radius: 0;
+  border: 0;
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
 
   &:hover {
     color: #e3e3e7;
-    background: #2c2d34;
+    background: #ffffff05;
   }
 
   &.active {
-    color: #f3dce3;
-    background: #2b2c32;
-    border-top-color: var(--accent);
+    color: #faf8fa;
+    background: #ffffff07;
+    box-shadow: inset 0 -2px var(--accent);
   }
 
   &.variant {
@@ -295,7 +381,7 @@ function finishRename(tab: ViewTab): void {
   background: transparent;
   border: 0;
   border-radius: 3px;
-  opacity: 0.65;
+  opacity: 0;
 
   &:hover {
     opacity: 1;
@@ -303,11 +389,17 @@ function finishRename(tab: ViewTab): void {
   }
 }
 
+.doc-tab.active .tab-close,
+.doc-tab:hover .tab-close,
+.doc-tab:focus-within .tab-close {
+  opacity: 0.8;
+}
+
 .add-tab-btn {
   align-self: center;
   min-height: 27px;
   margin-left: 4px;
-  padding: 3px 8px;
+  padding: 0 8px;
   background: transparent;
   border-color: transparent;
   flex-shrink: 0;

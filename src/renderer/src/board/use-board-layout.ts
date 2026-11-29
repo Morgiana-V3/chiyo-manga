@@ -1,3 +1,5 @@
+import { generatedCardHeight } from '../../../shared/board'
+import { outputAsset } from './nai-v5'
 import { shallowReactive } from 'vue'
 import { execute } from '../editor'
 import type { CanvasItem, BoardItems } from './board-items'
@@ -7,10 +9,30 @@ export function useBoardLayout(model: BoardItems) {
   const preview = shallowReactive(new Map<string, Bounds>())
   const pendingBounds = shallowReactive(new Map<string, Bounds>())
   function itemBounds(item: CanvasItem): Bounds {
-    return preview.get(item.id) ?? pendingBounds.get(item.id) ?? item
+    const pending = preview.get(item.id) ?? pendingBounds.get(item.id)
+    if (pending) {
+      return pending
+    }
+    if ('recipe' in item) {
+      const id = outputAsset(item)
+      const image = id && model.assetById(id)
+      if (image) {
+        // Older saved cards and undo snapshots can still carry the pre-generation height.
+        return { ...item, height: generatedCardHeight(item.width, image) }
+      }
+    }
+    return item
   }
   function displayBounds(item: CanvasItem, bounds = itemBounds(item)) {
-    return fitAspect(bounds, model.mediaRatio(item))
+    const source = model.mediaSource(item)
+    if (!source) {
+      return bounds
+    }
+    // Fitted images can have a rounded or clamped height. Preserve the stored card width.
+    if (item.kind === 'image' && bounds.height === generatedCardHeight(bounds.width, source)) {
+      return bounds
+    }
+    return fitAspect(bounds, source.width / source.height)
   }
 
   async function commit(starts: ReadonlyMap<string, Bounds>): Promise<void> {

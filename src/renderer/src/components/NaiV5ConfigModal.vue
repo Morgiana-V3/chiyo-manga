@@ -1,87 +1,60 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { Plus, Trash2, Sparkles, X, Check } from 'lucide-vue-next'
+import { useAnimatedDialog } from '../backdrop-close'
+import { onMounted, reactive, ref } from 'vue'
+import { Trash2, X, LocateFixed } from 'lucide-vue-next'
+import { naiV5RecipeSchema, type NaiV5Card, type NaiV5Recipe } from '../../../shared/board'
+import V5PositionEditor from '../board/V5PositionEditor.vue'
 import {
-  estimateNaiV5Anlas,
-  naiV5RecipeSchema,
-  type NaiV5Card,
-  type NaiV5Recipe,
-  type NaiV5Reference,
-} from '../../../shared/board'
-import type { Asset } from '../../../shared/model'
-import { aiSettingsOpen, assetUrl, execute, notice, referenceLibrary, run, state } from '../editor'
+  subjectColor,
+  subjectPosition,
+  outputAsset,
+  configTabs,
+  type V5ConfigTab,
+} from '../board/nai-v5'
+import V5ReferencesPanel from '../board/V5ReferencesPanel.vue'
+import { aiSettingsOpen, aiSettingsTab, error, execute, run, state } from '../editor'
 
-const props = defineProps<{ card: NaiV5Card }>()
+const props = defineProps<{ card: NaiV5Card; boardId?: string; initialTab?: V5ConfigTab }>()
 const emit = defineEmits<{ close: [] }>()
 
 const dialog = ref<HTMLDialogElement>()
+const closeDialog = useAnimatedDialog(dialog, () => emit('close'))
 const saving = ref(false)
 const validationError = ref('')
 const titleDraft = ref(props.card.title ?? 'NovelAI V5 生图')
 const form = reactive<NaiV5Recipe>(JSON.parse(JSON.stringify(props.card.recipe)))
 const seedText = ref(form.seed !== undefined ? String(form.seed) : '')
-const showSubjects = ref(form.subjects.length > 0)
+const tab = ref<V5ConfigTab>(props.initialTab ?? 'prompt')
+const modelNames = {
+  'nai-diffusion-5-full': 'V5 Full',
+  'nai-diffusion-5-curated': 'V5 Curated',
+} as const
 
 const sizePresets = [
-  { label: '竖版漫页 832×1216', w: 832, h: 1216 },
-  { label: '方形画格 1024×1024', w: 1024, h: 1024 },
-  { label: '横版跨格 1216×832', w: 1216, h: 832 },
-  { label: '高竖格 768×1344', w: 768, h: 1344 },
+  { label: '竖版漫页', w: 832, h: 1216 },
+  { label: '方形画格', w: 1024, h: 1024 },
+  { label: '横版跨格', w: 1216, h: 832 },
+  { label: '高竖格', w: 768, h: 1344 },
 ]
 
-const cost = computed(() => estimateNaiV5Anlas(form))
-
-function assetById(id: string): Asset | undefined {
-  return state.value?.project.assets.find((item) => item.id === id)
+function applySize(preset: (typeof sizePresets)[number]) {
+  form.width = preset.w
+  form.height = preset.h
 }
-
-function defaultRole(asset: Asset): NaiV5Reference['role'] {
-  if (asset.kind === 'outfit') {
-    return 'outfit'
-  }
-  if (asset.kind === 'style') {
-    return 'style'
-  }
-  return 'character'
+function randomSeed() {
+  seedText.value = String(crypto.getRandomValues(new Uint32Array(1))[0])
 }
-
-function isSelected(assetId: string, viewId?: string): boolean {
-  return form.references.some(
-    (item) => item.assetId === assetId && (item.viewId ?? '') === (viewId ?? ''),
-  )
+const positionIndex = ref<number>()
+function setCenter(index: number, center?: [number, number]) {
+  form.subjects[index].center = center
 }
-
-function toggleRef(asset: Asset, viewId?: string): void {
-  const existingIndex = form.references.findIndex(
-    (item) => item.assetId === asset.id && (item.viewId ?? '') === (viewId ?? ''),
-  )
-  if (existingIndex !== -1) {
-    form.references.splice(existingIndex, 1)
-    return
-  }
-  if (form.references.length >= 6) {
-    notice.value = '单次 V5 请求最多支持 6 张精确参考图'
-    return
-  }
-  const role = defaultRole(asset)
-  form.references.push({
-    assetId: asset.id,
-    ...(viewId ? { viewId } : {}),
-    role,
-    strength: role === 'style' ? 0.8 : 1.0,
-    ...(role === 'character' ? { preferSameOutfit: true } : {}),
-  })
-}
-
 function addSubject(): void {
   if (form.subjects.length >= 22) {
     return
   }
-  showSubjects.value = true
   form.subjects.push({
     prompt: '',
     negative: '',
-    center: [0.5, 0.5],
   })
 }
 
@@ -90,29 +63,41 @@ function removeSubject(index: number): void {
 }
 
 function buildRecipe(): NaiV5Recipe {
+  if (
+    ![form.width, form.height].every(
+      (size) => Number.isInteger(size) && size >= 64 && size <= 2048 && size % 64 === 0,
+    )
+  ) {
+    tab.value = 'params'
+    throw new Error('宽高须为 64 至 2048 之间的 64 倍数')
+  }
   const rawSeed = seedText.value.trim()
   let parsedSeed: number | undefined
   if (rawSeed) {
     if (!/^\d+$/.test(rawSeed)) {
+      tab.value = 'params'
       throw new Error('随机种子必须为 0 到 4294967295 之间的整数，或留空自动随机')
     }
     const numeric = Number(rawSeed)
     if (!Number.isSafeInteger(numeric) || numeric < 0 || numeric > 4294967295) {
+      tab.value = 'params'
       throw new Error('随机种子超出范围（0 ~ 4294967295）')
     }
     parsedSeed = numeric
   }
-  const cleanSubjects = form.subjects
-    .filter((s) => s.prompt.trim().length > 0)
-    .map((s) => ({
-      prompt: s.prompt.trim(),
-      negative: s.negative ?? '',
-      ...(s.center ? { center: s.center } : {}),
-    }))
+  for (const [index, subject] of form.subjects.entries()) {
+    if (!subject.prompt.trim()) {
+      tab.value = 'prompt'
+      throw new Error('请填写角色 ' + (index + 1) + ' 的描述，或移除该角色')
+    }
+    if (subject.center?.some((value) => !Number.isFinite(value) || value < 0 || value > 1)) {
+      tab.value = 'prompt'
+      throw new Error('角色 ' + (index + 1) + ' 的坐标须介于 0 和 1 之间')
+    }
+  }
   return naiV5RecipeSchema.parse({
     ...form,
     seed: parsedSeed,
-    subjects: cleanSubjects,
   })
 }
 
@@ -125,24 +110,22 @@ async function persistRecipe(): Promise<boolean> {
     validationError.value = caught instanceof Error ? caught.message : '配置参数无效'
     return false
   }
-  let ok = false
-  await run(async () => {
-    await execute({
-      type: 'board.item.update',
-      id: props.card.id,
-      patch: {
-        title: titleDraft.value.trim() || 'NovelAI V5 生图',
-        recipe,
-      },
-    })
-    ok = true
+  await execute({
+    type: 'board.item.update',
+    boardId: props.boardId,
+    id: props.card.id,
+    patch: {
+      title: titleDraft.value.trim() || 'NovelAI V5 生图',
+      recipe,
+    },
   })
-  return ok
+  validationError.value = error.value
+  return !validationError.value
 }
 
 function tryClose(): void {
   if (!saving.value) {
-    emit('close')
+    closeDialog()
   }
 }
 
@@ -153,7 +136,7 @@ async function saveAndClose(): Promise<void> {
   saving.value = true
   try {
     if (await persistRecipe()) {
-      emit('close')
+      closeDialog()
     }
   } finally {
     saving.value = false
@@ -172,12 +155,13 @@ async function saveAndGenerate(): Promise<void> {
     await run(async () => {
       const settings = await window.chiyo.aiSettingsGet()
       if (!settings.hasNaiToken) {
+        aiSettingsTab.value = 'nai'
         aiSettingsOpen.value = true
-        throw new Error('请先在 AI 设置中填写 NovelAI Persistent Token')
+        closeDialog()
+        return
       }
       state.value = await window.chiyo.boardRunNaiV5(props.card.id)
-      notice.value = 'NovelAI V5 任务已提交到后台队列，你可以继续操作画布'
-      emit('close')
+      closeDialog()
     })
   } finally {
     saving.value = false
@@ -190,16 +174,21 @@ onMounted(() => dialog.value?.showModal())
 <template>
   <dialog
     ref="dialog"
-    class="v5-dialog"
-    aria-label="NovelAI V5 精确参考生图配置"
+    class="vfive-dialog"
+    aria-label="V5 生图配置"
+    spellcheck="false"
     @cancel.prevent="tryClose"
-    @close.self="tryClose"
     @keydown.stop
   >
-    <header class="section-heading">
-      <h2>NovelAI Diffusion V5 · 精确参考生图配置</h2>
-      <button
-        type="button"
+    <header class="recipe-header">
+      <input
+        v-model="titleDraft"
+        class="recipe-title"
+        aria-label="节点标题"
+        spellcheck="false"
+        maxlength="200"
+      /><span class="info-pill">V5 · {{ form.width }}×{{ form.height }}</span
+      ><button
         class="icon-button"
         aria-label="关闭"
         :disabled="saving"
@@ -208,555 +197,412 @@ onMounted(() => dialog.value?.showModal())
         <X :size="16" />
       </button>
     </header>
-
-    <p
-      v-if="validationError"
-      class="v5-error"
-      role="alert"
+    <nav
+      class="recipe-tabs"
+      aria-label="生图配置分页"
     >
-      {{ validationError }}
-    </p>
-
-    <div class="v5-grid">
-      <div class="v5-col">
-        <div class="field-grid">
-          <label>
-            卡片标题
-            <input
-              v-model="titleDraft"
-              maxlength="120"
+      <button
+        v-for="(label, key) in configTabs"
+        :key="key"
+        :aria-current="tab === key ? 'page' : undefined"
+        @click="tab = key"
+      >
+        {{ label }}
+      </button>
+    </nav>
+    <div
+      :key="tab"
+      class="recipe-content"
+    >
+      <template v-if="tab === 'prompt'">
+        <section class="recipe-group">
+          <label
+            >正面提示词<textarea
+              v-model="form.prompt"
+              rows="4"
+              spellcheck="false"
+              maxlength="10000"
+              placeholder="描述画面构图、镜头与风格…"
             />
           </label>
-          <label>
-            V5 模型版本
-            <select v-model="form.model">
-              <option value="nai-diffusion-5-full">NovelAI V5 Full（通用完整版）</option>
-              <option value="nai-diffusion-5-curated">NovelAI V5 Curated（精选漫画风）</option>
-            </select>
-          </label>
-        </div>
-
-        <label>
-          正面提示词（画面构图、景别、镜头语言、风格）
-          <textarea
-            v-model="form.prompt"
-            rows="4"
-            placeholder="monochrome, greyscale, manga, clean lineart, screentone, dynamic angle..."
-          />
-        </label>
-
-        <label>
-          负面提示词
-          <textarea
-            v-model="form.negative"
-            rows="2"
-            placeholder="blurry, lowres, speech bubble, text, watermark..."
-          />
-        </label>
-
-        <div class="preset-row">
-          <button
-            v-for="preset in sizePresets"
-            :key="preset.label"
-            type="button"
-            class="chip"
-            :class="{ active: form.width === preset.w && form.height === preset.h }"
-            @click="
-              () => {
-                form.width = preset.w
-                form.height = preset.h
-              }
-            "
-          >
-            {{ preset.label }}
-          </button>
-        </div>
-
-        <div class="field-grid three-col">
-          <label>
-            步数 (Steps)
-            <input
-              v-model.number="form.steps"
-              type="number"
-              min="1"
-              max="50"
+          <label
+            >负面提示词<textarea
+              v-model="form.negative"
+              rows="2"
+              spellcheck="false"
+              maxlength="10000"
+              placeholder="需要避免的元素…"
             />
           </label>
-          <label>
-            引导 (Scale)
-            <input
-              v-model.number="form.scale"
-              type="number"
-              min="0"
-              max="10"
-              step="0.5"
-            />
-          </label>
-          <label>
-            种子 (留空随机)
-            <input
-              v-model="seedText"
-              placeholder="随机"
-            />
-          </label>
-        </div>
-
-        <div class="subjects-section">
+        </section>
+        <section class="recipe-group">
           <div class="section-heading">
-            <h3>多角色独立坐标提示（V5 支持最多 22 人 · 当前 {{ form.subjects.length }}）</h3>
+            <h3>
+              角色提示词 <small>({{ form.subjects.length }} / 22)</small>
+            </h3>
             <button
-              type="button"
-              class="chip"
+              class="position-edit"
+              :disabled="!form.subjects.length"
+              @click="positionIndex = 0"
+            >
+              编辑位置
+            </button>
+            <button
               :disabled="form.subjects.length >= 22"
               @click="addSubject"
             >
-              <Plus :size="11" />添加角色站位
+              添加角色
             </button>
           </div>
           <div
-            v-if="showSubjects && form.subjects.length"
-            class="subjects-list"
+            v-for="(subject, index) in form.subjects"
+            :key="index"
+            class="subject-card"
           >
-            <div
-              v-for="(subject, idx) in form.subjects"
-              :key="idx"
-              class="subject-row"
-            >
-              <div class="subject-head">
-                <strong>角色 {{ idx + 1 }}</strong>
-                <div class="coords">
-                  <span>X</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    :value="subject.center?.[0] ?? 0.5"
-                    @input="
-                      subject.center = [
-                        Number(($event.target as HTMLInputElement).value),
-                        subject.center?.[1] ?? 0.5,
-                      ]
-                    "
-                  />
-                  <span>Y</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    :value="subject.center?.[1] ?? 0.5"
-                    @input="
-                      subject.center = [
-                        subject.center?.[0] ?? 0.5,
-                        Number(($event.target as HTMLInputElement).value),
-                      ]
-                    "
-                  />
-                  <button
-                    type="button"
-                    class="icon-button"
-                    @click="removeSubject(idx)"
-                  >
-                    <Trash2 :size="12" />
-                  </button>
-                </div>
-              </div>
-              <input
+            <div class="section-heading">
+              <strong
+                class="subject-badge"
+                :style="{ color: subjectColor(index) }"
+                >角色 {{ index + 1 }}</strong
+              ><small>{{ subjectPosition(subject.center) }}</small
+              ><button
+                class="icon-button"
+                :aria-label="'定位角色 ' + (index + 1)"
+                @click="positionIndex = index"
+              >
+                <LocateFixed :size="14" /></button
+              ><button
+                class="icon-button"
+                :aria-label="'删除角色 ' + (index + 1)"
+                @click="removeSubject(index)"
+              >
+                <Trash2 :size="14" />
+              </button>
+            </div>
+            <label
+              >角色描述<textarea
                 v-model="subject.prompt"
-                placeholder="该角色的动作、表情、朝向描述…"
+                rows="2"
+                maxlength="3000"
+                spellcheck="false"
+                placeholder="动作、表情与朝向…"
               />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="v5-col">
-        <div class="section-heading">
-          <h3>V5 精确参考（人物 / 服装 / 画风 · {{ form.references.length }} / 6）</h3>
-          <span class="anlas-pill">参考附加费 +{{ cost.referenceCost }} Anlas</span>
-        </div>
-        <p class="muted">
-          支持人物、新增服装参考（Outfit）与画风混搭。每张参考约附加 5
-          Anlas；精细局部微调建议出图后在漫画页用 GPT 批注完成。
-        </p>
-
-        <div
-          v-if="form.references.length"
-          class="active-refs"
-        >
-          <div
-            v-for="(item, idx) in form.references"
-            :key="`${item.assetId}-${item.viewId ?? ''}-${idx}`"
-            class="active-ref-row"
-          >
-            <img
-              v-if="assetById(item.assetId)"
-              :src="assetUrl(item.assetId)"
-              alt=""
-            />
-            <div class="active-ref-controls">
-              <div class="active-ref-top">
-                <strong>{{ assetById(item.assetId)?.name ?? '素材' }}</strong>
-                <select v-model="item.role">
-                  <option value="character">人物 Character</option>
-                  <option value="outfit">服装 Outfit (V5新)</option>
-                  <option value="style">画风 Style</option>
-                </select>
-                <button
-                  type="button"
-                  class="icon-button"
-                  @click="form.references.splice(idx, 1)"
-                >
-                  <X :size="12" />
-                </button>
-              </div>
-              <div class="active-ref-bottom">
-                <label class="inline-slider">
-                  强度 {{ item.strength.toFixed(2) }}
-                  <input
-                    v-model.number="item.strength"
-                    type="range"
-                    min="0.05"
-                    max="5"
-                    step="0.05"
-                  />
-                </label>
-                <label
-                  v-if="item.role !== 'outfit'"
-                  class="inline-check"
-                >
-                  <input
-                    v-model="item.preferSameOutfit"
-                    type="checkbox"
-                  />
-                  Prefer same outfit
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="library-pick-grid">
-          <p
-            v-if="!referenceLibrary.length"
-            class="muted"
-          >
-            尚未导入参考设定图。可在设定素材库导入人物/服装/画风图后在此勾选。
-          </p>
-          <div
-            v-for="asset in referenceLibrary"
-            :key="asset.id"
-            class="pick-wrap"
-          >
-            <button
-              type="button"
-              class="pick-card"
-              :class="{ active: isSelected(asset.id) }"
-              @click="toggleRef(asset)"
-            >
-              <img
-                :src="assetUrl(asset.id)"
-                :alt="asset.name"
-                loading="lazy"
-              />
-              <span>{{ asset.name }}</span>
-              <span
-                v-if="isSelected(asset.id)"
-                class="pick-check"
-              >
-                <Check :size="11" />
-              </span>
-            </button>
-            <div
-              v-if="asset.referenceViews?.length"
-              class="view-chips"
-            >
+            </label>
+            <label
+              >负向描述<input
+                v-model="subject.negative"
+                maxlength="2000"
+                spellcheck="false"
+                placeholder="可选"
+            /></label>
+          </div></section
+      ></template>
+      <template v-else-if="tab === 'params'"
+        ><section class="recipe-group">
+          <div class="model-row">
+            <h3>模型版本</h3>
+            <div class="segmented">
               <button
-                v-for="view in asset.referenceViews"
-                :key="view.id"
-                type="button"
-                class="chip"
-                :class="{ active: isSelected(asset.id, view.id) }"
-                @click="toggleRef(asset, view.id)"
+                v-for="(label, model) in modelNames"
+                :key="model"
+                :aria-pressed="form.model === model"
+                @click="form.model = model"
               >
-                特写: {{ view.name }}
+                {{ label }}
               </button>
             </div>
           </div>
-        </div>
-      </div>
+          <h3>画幅尺寸</h3>
+          <div class="size-presets">
+            <button
+              v-for="preset in sizePresets"
+              :key="preset.label"
+              :aria-pressed="form.width === preset.w && form.height === preset.h"
+              @click="applySize(preset)"
+            >
+              <i
+                class="format-shape"
+                :style="{ aspectRatio: preset.w / preset.h }"
+              /><strong>{{ preset.label }}</strong
+              ><small>{{ preset.w }}×{{ preset.h }}</small>
+            </button>
+          </div>
+          <div class="field-grid">
+            <label
+              >宽度 · px<input
+                v-model.number="form.width"
+                type="number"
+                min="64"
+                max="2048"
+                step="64" /></label
+            ><label
+              >高度 · px<input
+                v-model.number="form.height"
+                type="number"
+                min="64"
+                max="2048"
+                step="64"
+            /></label>
+          </div>
+        </section>
+        <section class="recipe-group">
+          <label class="slider-field"
+            >采样步数<input
+              v-model.number="form.steps"
+              type="range"
+              min="1"
+              max="50"
+            /><output>{{ form.steps }}</output></label
+          >
+          <label class="slider-field"
+            >引导强度<input
+              v-model.number="form.scale"
+              type="range"
+              min="0"
+              max="10"
+              step="0.1"
+            /><output>{{ form.scale.toFixed(1) }}</output></label
+          >
+          <div class="seed-row">
+            <label for="vfive-seed">随机种子</label
+            ><input
+              id="vfive-seed"
+              v-model="seedText"
+              inputmode="numeric"
+              spellcheck="false"
+              placeholder="留空随机"
+            /><button @click="randomSeed">随机</button>
+          </div>
+        </section></template
+      >
+      <V5ReferencesPanel
+        v-else
+        v-model="form.references"
+        v-model:base="form.img2img"
+        :recipe="form"
+      />
     </div>
-
-    <footer class="dialog-footer">
-      <button
-        type="button"
+    <V5PositionEditor
+      v-if="positionIndex !== undefined"
+      :width="form.width"
+      :height="form.height"
+      :start="positionIndex"
+      :subjects="form.subjects"
+      :image-id="form.img2img?.assetId ?? outputAsset(card)"
+      :view-id="form.img2img?.viewId"
+      @position="setCenter"
+      @close="positionIndex = undefined"
+    />
+    <footer class="recipe-footer">
+      <span
+        v-if="validationError || error"
+        role="alert"
+        >{{ validationError || error }}</span
+      ><button
         :disabled="saving"
         @click="tryClose"
       >
-        取消
-      </button>
-      <button
-        type="button"
+        取消</button
+      ><button
         :disabled="saving"
         @click="saveAndClose"
       >
-        仅保存配方
-      </button>
-      <button
-        type="button"
+        仅保存</button
+      ><button
         class="primary"
         :disabled="saving"
         @click="saveAndGenerate"
       >
-        <Sparkles :size="14" />保存并立即生成（V5）
+        保存并生成
       </button>
     </footer>
   </dialog>
 </template>
-
 <style scoped lang="less">
-.v5-dialog {
-  width: min(980px, 94vw);
-  max-height: 90vh;
-  overflow-y: auto;
-  padding: 20px;
-  color: #e7e3e7;
-  background: #24252a;
-  border: 1px solid #4c4d56;
-  border-radius: 10px;
-
-  &::backdrop {
-    background: rgb(0 0 0 / 68%);
-  }
+.vfive-dialog {
+  width: min(680px, calc(100vw - 48px));
+  height: min(608px, calc(100vh - 56px));
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
+  background: #1e1f24;
+  border: 1px solid #ffffff20;
+  border-radius: 14px;
+  box-shadow: 0 24px 80px #0005;
 }
 
-.v5-error {
-  margin: 10px 0 0;
-  padding: 8px 10px;
-  font-size: 12px;
-  color: #f7b6ba;
-  background: rgb(72 30 35 / 80%);
-  border: 1px solid #8c3f48;
-  border-radius: 6px;
-}
-
-.v5-grid {
+.vfive-dialog[open] {
   display: grid;
-  grid-template-columns: 1.05fr 0.95fr;
-  gap: 18px;
-  margin-top: 12px;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
 
-.v5-col {
+.recipe-header {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 10px;
+  padding: 13px 17px 9px;
+  background: #24252b;
+}
+
+.recipe-title {
+  width: auto;
   min-width: 0;
-}
-
-.preset-row,
-.view-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.chip {
-  min-height: 24px;
-  padding: 2px 8px;
-  font-size: 11px;
-}
-
-.three-col {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.anlas-pill {
-  padding: 2px 8px;
-  font-size: 11px;
-  color: #f4d38c;
-  background: #3d3320;
-  border-radius: 10px;
-}
-
-.active-refs {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.active-ref-row {
-  display: flex;
-  gap: 8px;
-  padding: 6px;
-  background: #2c282e;
-  border: 1px solid #59444f;
-  border-radius: 6px;
-
-  img {
-    width: 44px;
-    height: 44px;
-    object-fit: cover;
-    border-radius: 4px;
-    flex-shrink: 0;
-  }
-}
-
-.active-ref-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
   flex: 1;
-  min-width: 0;
+  padding: 5px;
+  font-size: 15px;
+  font-weight: 600;
+  background: transparent;
+  border-color: transparent;
 }
 
-.active-ref-top,
-.active-ref-bottom {
+.recipe-title:hover {
+  border-color: var(--line);
+}
+
+.recipe-tabs {
   display: flex;
-  align-items: center;
-  gap: 6px;
-
-  strong {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    font-size: 11px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  select {
-    width: auto;
-    padding: 2px 6px;
-    font-size: 11px;
-  }
+  gap: 20px;
+  padding: 0 22px;
+  background: #24252b;
+  border-bottom: 1px solid var(--line);
 }
 
-.inline-slider,
-.inline-check {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 5px;
+.recipe-tabs button {
+  padding: 9px 1px;
+  color: var(--text-muted);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  border-radius: 0;
+}
+
+.recipe-tabs [aria-current] {
+  color: #efd0da;
+  border-bottom-color: var(--accent);
+}
+
+.recipe-content {
+  min-height: 0;
+  padding: 16px 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.recipe-group label {
   margin: 0;
-  font-size: 10px;
-  white-space: nowrap;
-
-  input[type='range'] {
-    width: 80px;
-  }
-
-  input[type='checkbox'] {
-    width: auto;
-  }
 }
 
-.library-pick-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  max-height: 260px;
-  padding: 6px;
-  overflow-y: auto;
-  background: #1c1d21;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+h3,
+strong {
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.pick-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+h3 small {
+  margin-left: 6px;
+  font-weight: 400;
 }
 
-.pick-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-  padding: 4px;
-  background: #27282e;
-
-  img {
-    width: 100%;
-    height: 68px;
-    object-fit: contain;
-    background: #16171a;
-    border-radius: 3px;
-  }
-
-  span {
-    overflow: hidden;
-    font-size: 10px;
-    text-align: left;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+.position-edit,
+.subject-card small {
+  margin-left: auto;
 }
 
-.pick-check {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 17px;
-  height: 17px;
-  color: #16171a;
-  background: var(--accent);
-  border-radius: 50%;
-}
-
-.subjects-section {
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-
-.subjects-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 150px;
-  margin-top: 6px;
-  overflow-y: auto;
-}
-
-.subject-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  background: #1d1e23;
-  border: 1px solid var(--line);
+.subject-badge {
+  padding: 3px 7px;
   border-radius: 5px;
+  background: #ffffff09;
 }
 
-.subject-head {
+.subject-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #202126;
+}
+
+.model-row,
+.seed-row {
   display: flex;
   align-items: center;
+  gap: 12px;
+}
+
+.model-row {
   justify-content: space-between;
-  font-size: 11px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
 }
 
-.coords {
+.size-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.size-presets button {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 9px 3px;
+  background: #212228;
+}
+
+.size-presets [aria-pressed='true'] {
+  background: #332b33;
+  border-color: #8c6575;
+  color: #f2d2dc;
+}
+
+.format-shape {
+  height: 19px;
+  margin-bottom: 3px;
+  border: 1px solid currentcolor;
+  border-radius: 2px;
+  opacity: 0.7;
+}
+
+.seed-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.recipe-footer {
   display: flex;
   align-items: center;
-  gap: 4px;
-
-  input {
-    width: 52px;
-    padding: 2px 4px;
-    font-size: 11px;
-  }
-}
-
-.dialog-footer {
-  display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 16px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  background: #24252b;
+}
+
+.recipe-footer span {
+  margin-right: auto;
+  max-height: 55px;
+  overflow: auto;
+  color: #eab3bf;
+  font-size: 11px;
+}
+
+.recipe-footer button {
+  flex: none;
+}
+</style>
+
+<style lang="less">
+.recipe-content .recipe-group {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #26272d;
+}
+
+.recipe-content .recipe-group:last-child {
+  margin-bottom: 0;
 }
 </style>

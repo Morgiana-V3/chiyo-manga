@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { restoreChatModel } from './board/workspace-chat-model'
+import { useBackdropClose } from './backdrop-close'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   MousePointer2,
@@ -32,8 +34,12 @@ import {
   pageVariants,
   type Layer,
 } from '../../shared/model'
+import { allBoardItems } from '../../shared/board'
+import AppTooltip from './components/AppTooltip.vue'
+import AppSelect from './components/AppSelect.vue'
 import AppMenu from './components/AppMenu.vue'
 import TabBar from './components/TabBar.vue'
+import BoardsOverview from './components/BoardsOverview.vue'
 import PageOverview from './components/PageOverview.vue'
 import WorkspaceShell from './components/WorkspaceShell.vue'
 import AssetViewerTab from './components/AssetViewerTab.vue'
@@ -55,6 +61,8 @@ import {
   adoptPageVariant,
   aiSettingsOpen,
   candidateReview,
+  canUndoNotice,
+  undoNotice,
   duplicatePageVariant,
   error,
   execute,
@@ -75,6 +83,48 @@ import { copyLayer, duplicateLayer, pasteLayers } from './layer-clipboard'
 import { useSidebarLayout } from './sidebar-layout'
 import { renderWorkspacePage } from './print-page'
 
+document.documentElement.spellcheck = false
+watch(
+  () => state.value?.project.name,
+  (name) => {
+    document.title = name ? name + ' · Chiyo Manga' : 'Chiyo Manga'
+  },
+  { immediate: true },
+)
+// Queue cancellation uses the existing preload API for all board deletion entry points,
+// including redo and changes published by the host.
+watch(
+  () => state.value?.project,
+  (project, previous) => {
+    if (!previous || previous.id !== project?.id) {
+      return
+    }
+    const running = new Map(
+      allBoardItems(previous).flatMap((item) =>
+        'recipe' in item && item.status === 'running'
+          ? [[item.id, item.displayedAssetId] as const]
+          : [],
+      ),
+    )
+    if (running.size) {
+      for (const item of allBoardItems(project)) {
+        if (!('recipe' in item) || !running.has(item.id)) {
+          continue
+        }
+        if (item.status === 'failed') {
+          error.value = item.errorMessage || '生图失败'
+        } else if (
+          item.status === 'idle' &&
+          item.displayedAssetId &&
+          running.get(item.id) !== item.displayedAssetId
+        ) {
+          notice.value = (item.title || '生图') + ' · 已生成'
+        }
+      }
+    }
+  },
+  { flush: 'sync' },
+)
 const layout = useSidebarLayout()
 const handActive = ref(false)
 const leftTab = ref<'layers' | 'assets'>('layers')
@@ -87,6 +137,39 @@ const canvas = ref<InstanceType<typeof PageCanvas>>()
 const workspace = ref<InstanceType<typeof WorkspaceShell>>()
 let unsubscribe: (() => void) | undefined
 
+const visibleNotice = computed(() => (notice.value.startsWith('已复制') ? '' : notice.value))
+function dismissToast() {
+  notice.value = ''
+  error.value = ''
+}
+let noticeTimer: ReturnType<typeof setTimeout> | undefined
+let remaining = 3200
+let started = 0
+const toastHovered = ref(false)
+function startTimer() {
+  clearTimeout(noticeTimer)
+  if (notice.value && !toastHovered.value) {
+    started = performance.now()
+    noticeTimer = setTimeout(() => {
+      notice.value = ''
+    }, remaining)
+  }
+}
+function hoverToast(hover: boolean) {
+  toastHovered.value = hover
+  if (hover) {
+    clearTimeout(noticeTimer)
+    remaining = Math.max(0, remaining - (performance.now() - started))
+  } else {
+    startTimer()
+  }
+}
+watch(notice, () => {
+  remaining = canUndoNotice.value ? 6500 : 3200
+  toastHovered.value = false
+  startTimer()
+})
+onUnmounted(() => clearTimeout(noticeTimer))
 watch(renameRequest, (id) => {
   if (id) {
     leftTab.value = 'layers'
@@ -289,7 +372,9 @@ function shortcut(event: KeyboardEvent): void {
   }
 }
 
+useBackdropClose()
 onMounted(async () => {
+  void run(restoreChatModel)
   window.chiyoRenderPage = (pageId, panelId, view) =>
     renderWorkspacePage(state.value?.project.pages, pageId ?? page.value?.id, panelId, view)
   window.chiyoSetView = (options) => {
@@ -392,6 +477,7 @@ onUnmounted(() => {
       ])
     "
   >
+    <AppTooltip />
     <ContextMenu />
     <PinnedReference />
     <CandidateReview
@@ -420,51 +506,22 @@ onUnmounted(() => {
     <AppMenu
       :page-editor="activeTab?.kind === 'page'"
       :legacy="activeTab?.kind === 'page' || activeTab?.kind === 'overview'"
-      @fit="canvas?.fit()"
-      @zoom="canvas?.setZoom($event)"
+      @fit="(workspace ?? canvas)?.fit()"
+      @zoom="(workspace ?? canvas)?.setZoom($event)"
       @export="canvas?.exportPage()"
       @layers="leftTab = 'layers'"
       @legacy="openOverviewTab"
     />
-
     <TabBar v-if="state && page" />
 
-    <div
-      class="notification-stack"
-      :class="{ 'workspace-notifications': activeTab?.kind === 'board' }"
-    >
-      <div
-        v-if="error"
-        class="message-bar error"
-        role="alert"
-      >
-        <span>{{ error }}</span>
-        <button
-          class="icon-button"
-          aria-label="关闭错误"
-          @click="error = ''"
-        >
-          <X :size="16" />
-        </button>
-      </div>
-      <div
-        v-if="notice"
-        class="message-bar"
-        role="status"
-      >
-        <span>{{ notice }}</span>
-        <button
-          class="icon-button"
-          aria-label="关闭提示"
-          @click="notice = ''"
-        >
-          <X :size="16" />
-        </button>
-      </div>
-    </div>
-
     <main
-      v-if="state && page && activeTab?.kind === 'overview'"
+      v-if="state && activeTab?.kind === 'boards-overview'"
+      class="full-stage"
+    >
+      <BoardsOverview />
+    </main>
+    <main
+      v-else-if="state && page && activeTab?.kind === 'overview'"
       class="full-stage"
     >
       <PageOverview />
@@ -628,21 +685,19 @@ onUnmounted(() => {
           </div>
 
           <div class="variant-inline">
-            <select
+            <AppSelect
               v-if="currentVariants.length > 1"
               class="variant-select"
               aria-label="切换同页方案"
-              :value="page.id"
-              @change="openPageTab(($event.target as HTMLSelectElement).value)"
-            >
-              <option
-                v-for="variant in currentVariants"
-                :key="variant.id"
-                :value="variant.id"
-              >
-                {{ isAdoptedPage(variant) ? '★ 采用版 · ' : '备选 · ' }}{{ variant.name }}
-              </option>
-            </select>
+              :model-value="page.id"
+              :options="
+                currentVariants.map((variant) => ({
+                  value: variant.id,
+                  label: (isAdoptedPage(variant) ? '采用版 · ' : '备选 · ') + variant.name,
+                }))
+              "
+              @update:model-value="openPageTab"
+            />
             <button
               v-if="!isAdoptedPage(page)"
               class="primary compact-nav-btn"
@@ -785,6 +840,38 @@ onUnmounted(() => {
     >
       正在打开作品…
     </div>
+    <Teleport
+      defer
+      :disabled="activeTab?.kind !== 'board' || !state || !page"
+      :to="activeTab?.kind === 'board' && state && page ? '.canvas-surface' : 'body'"
+    >
+      <div class="notification-stack">
+        <div
+          v-if="error || visibleNotice"
+          class="message-bar"
+          :class="{ error: !!error }"
+          :role="error ? 'alert' : 'status'"
+          @mouseenter="hoverToast(true)"
+          @mouseleave="hoverToast(false)"
+        >
+          <span :title="error || visibleNotice">{{ error || visibleNotice }}</span>
+          <button
+            v-if="canUndoNotice"
+            :disabled="state?.busy"
+            @click="undoNotice"
+          >
+            撤销
+          </button>
+          <button
+            class="icon-button"
+            aria-label="关闭提示"
+            @click="dismissToast"
+          >
+            <X :size="14" />
+          </button>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -795,8 +882,17 @@ onUnmounted(() => {
   min-height: 0;
 }
 
-.workspace-notifications {
-  top: 92px;
+.toast-enter-active,
+.toast-leave-active {
+  transition:
+    opacity var(--motion-fast),
+    transform var(--motion-panel) var(--ease-out);
+}
+
+.toast-enter-from,
+.toast-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
 }
 
 .page-nav-inline,

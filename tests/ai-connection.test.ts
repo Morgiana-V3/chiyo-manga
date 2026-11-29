@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { testAiConnection } from '../src/main/ai-connection-test'
+import {
+  localAiSecrets,
+  loadAiSettings,
+  publicAiSettings,
+  saveAiSettings,
+} from '../src/main/ai-settings'
+
+async function temporarySettings(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'chiyo-connection-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('仅回显本地密钥，清空后环境凭据仅用于官方服务', async (t) => {
+  const dir = await temporarySettings(t)
+  const previous = process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY = 'env-only-key'
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env.OPENAI_API_KEY
+    } else {
+      process.env.OPENAI_API_KEY = previous
+    }
+  })
+  saveAiSettings(dir, {
+    gptImageApiKey: ' Bearer sk-image ',
+    naiToken: ' Bearer pst-local ',
+    apiKey: ' Bearer sk-local ',
+  })
+  assert.deepEqual(localAiSecrets(dir), {
+    gptImageApiKey: 'sk-image',
+    naiToken: 'pst-local',
+    apiKey: 'sk-local',
+  })
+  saveAiSettings(dir, { gptImageApiKey: '', naiToken: '', apiKey: '' })
+  assert.deepEqual(localAiSecrets(dir), { gptImageApiKey: '', naiToken: '', apiKey: '' })
+  const publicSettings = publicAiSettings(loadAiSettings(dir))
+  assert.equal(publicSettings.hasApiKey, true)
+  assert.ok(
+    !(
+      'gptImageApiKey' in publicSettings ||
+      'apiKey' in publicSettings ||
+      'naiToken' in publicSettings
+    ),
+  )
+  let called = false
+  const forbidden = await testAiConnection(
+    dir,
+    { service: 'openai', baseUrl: 'https://relay.example/v1' },
+    async () => {
+      called = true
+      return Response.json({})
+    },
+  )
+  assert.equal(forbidden.ok, false)
+  assert.equal(called, false)
+})
+
+test('NovelAI 使用草稿 Token 读取订阅等级、余额、耗时，401 隐去密钥', async (t) => {
+  const dir = await temporarySettings(t)
+  const input = { service: 'nai', naiToken: ' Bearer mock-pst ' }
+  const result = await testAiConnection(dir, input, async (url, options) => {
+    assert.equal(url, 'https://image.novelai.net/user/subscription')
+    assert.equal(new Headers(options?.headers).get('authorization'), 'Bearer mock-pst')
+    assert.equal(options?.method, 'GET')
+    return Response.json({
+      tier: 3,
+      trainingStepsLeft: { fixedTrainingStepsLeft: 250, purchasedTrainingSteps: 10 },
+    })
+  })
+  assert.equal(result.ok, true)
+  assert.match(result.message, /Opus.*260 Anlas/)
+  assert.ok(result.latencyMs >= 0)
+  const failed = await testAiConnection(dir, input, async () =>
+    Response.json({ message: 'invalid mock-pst' }, { status: 401 }),
+  )
+  assert.match(
+    failed.message,
+    /NovelAI · HTTP 401 · Token 无效或已被重新生成，请在 NovelAI 账户设置重新获取 Persistent API Token/,
+  )
+  assert.ok(!failed.message.includes('mock-pst'))
+})
+test('兼容服务认证、模型命中、非法地址及缺少 models 的中转', async (t) => {
+  const dir = await temporarySettings(t)
+  saveAiSettings(dir, {
+    baseUrl: 'https://relay.example/v1/',
+    apiKey: 'sk-fixture',
+    model: 'image-model',
+  })
+  const input = { service: 'openai', chatModel: 'absent' }
+  const result = await testAiConnection(dir, input, async (url, options) => {
+    assert.equal(url, 'https://relay.example/v1/models')
+    assert.equal(new Headers(options?.headers).get('authorization'), 'Bearer sk-fixture')
+    return Response.json({ data: [{ id: 'image-model' }] })
+  })
+  assert.equal(result.ok, true)
+  assert.match(result.message, /认证成功.*所选模型未列出/)
+  for (const baseUrl of [
+    'http://relay.example/v1',
+    'file:///tmp',
+    'invalid',
+    'https://user:pass@relay.example',
+  ]) {
+    let called = false
+    const failed = await testAiConnection(dir, { ...input, baseUrl }, async () => {
+      called = true
+      return Response.json({})
+    })
+    assert.equal(failed.ok, false)
+    assert.equal(called, false)
+  }
+  for (const status of [401, 404, 405]) {
+    const failed = await testAiConnection(dir, input, async () =>
+      Response.json({ error: { message: 'invalid sk-fixture' } }, { status }),
+    )
+    assert.equal(failed.ok, false)
+    assert.ok(!failed.message.includes('sk-fixture'))
+    assert.match(failed.message, status === 401 ? /401.*无效/ : /未提供.*models/)
+  }
+})
+
+test('网络异常与超时均返回中文诊断，异常原文中的密钥不会传给界面', async (t) => {
+  const dir = await temporarySettings(t)
+  for (const [reason, expected] of [
+    ['ERR_PROXY_CONNECTION_FAILED', '代理'],
+    ['ETIMEDOUT', '超时'],
+  ]) {
+    const failure = await testAiConnection(
+      dir,
+      { service: 'nai', naiToken: 'pst-secret' },
+      async () => {
+        throw new Error(reason + ' pst-secret')
+      },
+    )
+    assert.equal(failure.ok, false)
+    assert.ok(failure.message.includes(expected))
+    assert.ok(!failure.message.includes('pst-secret'))
+  }
+})
+
+test('主 Agent 和 GPT 独立读取模型，排序去重，更换域名时不携带旧凭据', async (t) => {
+  const dir = await temporarySettings(t)
+  saveAiSettings(dir, {
+    baseUrl: 'https://chat.example/v1',
+    apiKey: 'agent-key',
+    gptImageBaseUrl: 'https://image.example/v1',
+    gptImageApiKey: 'image-key',
+  })
+  for (const service of ['openai', 'gpt-image'] as const) {
+    const image = service === 'gpt-image'
+    const result = await testAiConnection(dir, { service }, async (url, init) => {
+      assert.equal(url, 'https://' + (image ? 'image' : 'chat') + '.example/v1/models')
+      assert.equal(
+        new Headers(init?.headers).get('authorization'),
+        'Bearer ' + (image ? 'image-key' : 'agent-key'),
+      )
+      return Response.json({ data: [{ id: 'zeta' }, { id: 'beta' }, { id: 'beta' }] })
+    })
+    assert.deepEqual(result.models, ['beta', 'zeta'])
+  }
+  const rejected = await testAiConnection(
+    dir,
+    { service: 'gpt-image', baseUrl: 'https://different.example', apiKey: 'image-key' },
+    async () => assert.fail('旧凭据不应跨域请求'),
+  )
+  assert.equal(rejected.ok, false)
+  assert.equal(
+    saveAiSettings(dir, { gptImageBaseUrl: 'https://different.example' }).gptImageApiKey,
+    '',
+  )
+})
