@@ -1,10 +1,24 @@
 import { h, render, ref, toRaw, onMounted, watch, inject, type InjectionKey, type Ref } from 'vue'
-import { Image, Frame, Type, X } from 'lucide-vue-next'
+import { Image, Frame, Type, X, Sparkles } from 'lucide-vue-next'
 import type {
   WorkspaceAgentSegment,
   WorkspaceAgentReference,
 } from '../../../shared/workspace-agent'
 export const boardPromptQuote: InjectionKey<Ref<string>> = Symbol('boardPromptQuote')
+export const elementKinds = {
+  image: Image,
+  page: Frame,
+  text: Type,
+  'nai-v5': Sparkles,
+  'gpt-image': Sparkles,
+}
+export const elementLabels = {
+  image: '图片',
+  page: '构图',
+  text: '文字',
+  'nai-v5': 'V5 生图',
+  'gpt-image': 'GPT 生图',
+}
 export const caretMarker = '\u200b'
 export function useComposerField(
   getDraft: () => WorkspaceAgentSegment[],
@@ -13,7 +27,7 @@ export function useComposerField(
 ) {
   const editor = ref<HTMLElement>()
   let bookmark: Range | undefined
-  const icons = { image: Image, page: Frame, text: Type }
+
   let emittedDraft: WorkspaceAgentSegment[] | undefined
   const chipReferences = new WeakMap<Node, WorkspaceAgentReference>()
   function makeChip(item: WorkspaceAgentReference): HTMLElement {
@@ -30,7 +44,7 @@ export function useComposerField(
       chip.append(thumbnail)
     } else {
       const icon = document.createElement('span')
-      render(h(icons[item.kind], { size: 13, 'aria-hidden': true }), icon)
+      render(h(elementKinds[item.kind], { size: 13, 'aria-hidden': true }), icon)
       chip.append(icon)
     }
     const name = document.createElement('span')

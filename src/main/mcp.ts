@@ -6,12 +6,12 @@ import { join } from 'node:path'
 import { isAbsolute, extname, resolve } from 'node:path'
 import { z } from 'zod'
 import sharp from 'sharp'
-import { actionSchema, assetKinds, generationInputSchema } from '../shared/model'
+import { actionSchema, assetKinds } from '../shared/model'
 import type { ProjectStore } from './project-store'
-import type { GenerationService } from './generation'
 
 import { viewSchema, canvasDragSchema, type CanvasDrag, type ViewOptions } from '../shared/view'
 
+const exportPngSchema = z.object({ path: z.string().min(1), expected_revision: z.number().int() })
 const schemas = {
   chiyo_export_mask: z.object({
     layer_id: z.string().uuid(),
@@ -26,16 +26,10 @@ const schemas = {
     expected_revision: z.number().int(),
   }),
   chiyo_close_window: z.object({ expected_revision: z.number().int() }),
-  chiyo_provider_status: z.object({}),
-  chiyo_generate: z.object({
-    input: generationInputSchema,
-    expected_revision: z.number().int(),
-    operation_id: z.string().uuid(),
-  }),
-  chiyo_recover_generation: z.object({ operation_id: z.string().uuid() }),
   chiyo_get_context: z.object({}),
   chiyo_get_operation: z.object({ operation_id: z.string().uuid() }),
-  chiyo_export_page: z.object({ path: z.string().min(1), expected_revision: z.number().int() }),
+  chiyo_export_page: exportPngSchema,
+  chiyo_export_png: exportPngSchema,
   chiyo_view_image: z.object({ asset_id: z.string().uuid() }),
   chiyo_view_workspace: z.object({}),
   chiyo_import_image: z.object({
@@ -72,14 +66,10 @@ const descriptions: Record<keyof typeof schemas, string> = {
   chiyo_save_project:
     '保存当前工程。无 path 时保存原文件；新路径须为绝对 .chiyo，拒绝覆盖其他文件。',
   chiyo_close_window: '仅当工程已保存、无输入或任务时正常关闭当前窗口。',
+  chiyo_export_png: '按当前页面的实际尺寸和 DPI 导出 PNG。',
   chiyo_export_page:
     '将当前页面按实际像素尺寸和 DPI 导出 PNG，与人工导出共用渲染。提供绝对 .png 路径；不覆盖已有文件。',
   chiyo_get_operation: '按操作编号读取编辑回执或生成记录。未知结果先查询，禁止盲目重试。',
-  chiyo_provider_status:
-    '核实当前 NovelPrompt 开发宿主路径、模式和数据目录，查询真实 NovelAI 余额。只读。',
-  chiyo_generate:
-    '生成一张实际候选。provider=comfy-qwen 时 referenceIds 按顺序传入本机 Qwen Image 2.1 的一至两张参考图，referenceResolution 为参考分辨率；provider=nai-precise 时由 NovelAI V4.5 使用工程参考图片生成，需前台已配置会话密钥；默认 NovelPrompt 走文字或局部重绘，有参考时需 acknowledgeTextOnly。未知结果按原操作查询。',
-  chiyo_recover_generation: '查询该次操作所属服务的记录，不重试生成。',
   chiyo_get_context:
     '读取当前真实宿主、页面、图层、素材版本、方案和操作记录。开始前核实项目路径、运行模式和数据目录。',
   chiyo_view_image:
@@ -104,7 +94,6 @@ export async function startMcp(
   store: ProjectStore,
   screenshot: () => Promise<Buffer>,
   show: () => void,
-  generation: GenerationService,
   renderPage: () => Promise<string>,
   setView: (options: ViewOptions) => Promise<unknown>,
   closeWindow: () => void,
@@ -179,13 +168,12 @@ export async function startMcp(
               'chiyo_set_view',
               'chiyo_save_project',
               'chiyo_close_window',
+              'chiyo_export_png',
               'chiyo_export_page',
-              'chiyo_generate',
               'chiyo_import_image',
               'chiyo_propose',
               'chiyo_adopt_proposal',
               'chiyo_frontend_action',
-              'chiyo_recover_generation',
             ].includes(name)
           ) {
             throw new Error('用户正在输入或拖动画布，请等待编辑结束后读取新上下文')
@@ -244,7 +232,7 @@ export async function startMcp(
               throw new Error('请先保存工程并等待任务结束')
             output = { closing: true }
             setTimeout(closeWindow, 100)
-          } else if (name === 'chiyo_export_page') {
+          } else if (name === 'chiyo_export_page' || name === 'chiyo_export_png') {
             const parsed = schemas.chiyo_export_page.parse(args)
             if (!isAbsolute(parsed.path) || extname(parsed.path).toLowerCase() !== '.png')
               throw new Error('需要绝对 PNG 路径')
@@ -283,17 +271,6 @@ export async function startMcp(
             const id = schemas.chiyo_get_operation.parse(args).operation_id
             output = store.operations.get(id) ??
               store.project.generations.find((entry) => entry.id === id) ?? { status: 'not_found' }
-          } else if (name === 'chiyo_provider_status') {
-            output = await generation.status()
-          } else if (name === 'chiyo_generate') {
-            const parsed = schemas.chiyo_generate.parse(args)
-            show()
-            await generation.generate(parsed.input, parsed.expected_revision, parsed.operation_id)
-            output = store.state()
-          } else if (name === 'chiyo_recover_generation') {
-            const parsed = schemas.chiyo_recover_generation.parse(args)
-            await generation.recover(parsed.operation_id)
-            output = store.state()
           } else if (name === 'chiyo_get_context') {
             output = store.state()
           } else if (name === 'chiyo_view_image') {

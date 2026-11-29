@@ -128,9 +128,9 @@ test('旧工程不注入新气泡或格框字段，稀疏属性更新不丢几�
   ])
 })
 test('前台视图和真实拖动契约限制工具、坐标与操作编号', () => {
-  assert.deepEqual(viewSchema.parse({ tool: 'knife', rightTab: 'generation', zoom: 0.5 }), {
+  assert.deepEqual(viewSchema.parse({ tool: 'knife', rightTab: 'properties', zoom: 0.5 }), {
     tool: 'knife',
-    rightTab: 'generation',
+    rightTab: 'properties',
     zoom: 0.5,
   })
   assert.throws(() => viewSchema.parse({ tool: 'execute-script' }))

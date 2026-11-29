@@ -1,4 +1,5 @@
-import type { Layer } from './model'
+import { anchoredLayer } from './tail-anchor'
+import type { Layer, Asset, Page } from './model'
 
 export type ArtworkView = 'final' | 'visible' | 'draft' | 'sample-art' | 'sample-final'
 
@@ -122,4 +123,28 @@ export function moveLayer(
   }
   remaining.splice(index, 0, ...moving)
   return orderedLayers(remaining)
+}
+
+export function resolvedArtwork(page: Page, assets: Asset[], view: ArtworkView) {
+  const resolved = artworkLayers(page.layers, view).map((l) => anchoredLayer(page, assets, l))
+  const foreground = resolved
+    .filter((l) => l.breakout)
+    .map((l) => {
+      if (!l.folderId) return l
+      let opacity = l.opacity
+      for (let folder = l.folderId; folder;) {
+        const parent = page.layers.find((p) => p.id === folder)
+        if (!parent) break
+        opacity *= parent.opacity
+        folder = parent.folderId ?? ''
+      }
+      return {
+        ...l,
+        folderId: null,
+        opacity,
+        visible: isLayerVisible(page.layers, l),
+        locked: isLayerLocked(page.layers, l),
+      }
+    })
+  return [...resolved.filter((l) => !l.breakout), ...foreground]
 }

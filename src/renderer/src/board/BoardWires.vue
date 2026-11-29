@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowReactive } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import type {
   BoardElement,
   GptImageReference,
@@ -32,7 +32,7 @@ const emit = defineEmits<{ dragging: [active: boolean] }>()
 const drag = ref<{ source: string; pointer: number; end: Point }>()
 const sourceKey =
   'chiyo.wireSources.' + props.model.project.value?.id + '.' + (props.model.boardId ?? 'default')
-const chosenSources = shallowReactive(new Map<string, string>())
+const chosenSources = new Map<string, string>()
 try {
   const saved: unknown = JSON.parse(localStorage.getItem(sourceKey) ?? '{}')
   if (saved && typeof saved === 'object') {
@@ -44,28 +44,6 @@ try {
   }
 } catch {
   // Asset and crop matching also works without local preferences.
-}
-function persistSources() {
-  const liveKeys = new Set(
-    props.model.items.value.flatMap((item) =>
-      'recipe' in item
-        ? [
-            ...item.recipe.references,
-            ...(item.kind === 'nai-v5' && item.recipe.img2img ? [item.recipe.img2img] : []),
-          ].map((reference) => wireKey(item.id, reference))
-        : [],
-    ),
-  )
-  const entries = [...chosenSources].filter(([key]) => liveKeys.has(key))
-  try {
-    localStorage.setItem(sourceKey, JSON.stringify(Object.fromEntries(entries)))
-  } catch {
-    // A read-only profile can still retain the chosen source for this session.
-  }
-}
-function remember(id: string, reference: Link, source: string) {
-  chosenSources.set(wireKey(id, reference), source)
-  persistSources()
 }
 const editor = ref<{ key: string; x: number; y: number }>()
 let capture: Element | undefined
@@ -100,10 +78,7 @@ const wires = computed(() => {
     return links.flatMap((reference, index) => {
       const sourceKey = wireKey(target.id, reference)
       const key = sourceKey + ':' + index
-      const preferred = items.find(
-        (item) => item.id === chosenSources.get(sourceKey) && matchesReference(item, reference),
-      )
-      const source = preferred ?? referenceSource(items, target, reference)
+      const source = referenceSource(items, target, reference, chosenSources.get(sourceKey))
       if (!source) {
         return []
       }
@@ -244,7 +219,7 @@ async function switchPurpose(base: boolean) {
   const references = [...wire.target.recipe.references]
   let next: Link
   if (base) {
-    next = { assetId, viewId, strength: 0.7, noise: 0 }
+    next = { assetId, viewId, sourceCardId: wire.source.id, strength: 0.7, noise: 0 }
     references.splice(wire.index, 1)
     await save(wire.target, references, next)
   } else {
@@ -253,15 +228,15 @@ async function switchPurpose(base: boolean) {
       notice.value = '最多可连接 6 张参考图'
       return
     }
-    const reference = existing ?? defaultReference(asset, viewId)
-    next = reference
-    if (!existing) {
-      references.push(reference)
+    const reference = {
+      ...(existing ?? defaultReference(asset, viewId)),
+      sourceCardId: wire.source.id,
     }
+    next = reference
+    if (existing) references[references.indexOf(existing)] = reference
+    else references.push(reference)
     await save(wire.target, references, null)
   }
-  chosenSources.set(wireKey(wire.target.id, next), wire.source.id)
-  persistSources()
   const updated = wires.value.find(
     (entry) =>
       entry.target.id === wire.target.id &&
@@ -347,9 +322,28 @@ async function drop(event: PointerEvent) {
   if (!asset) {
     return
   }
-  const reference = defaultReference(asset, source.kind === 'image' ? source.viewId : undefined)
-  if (target.recipe.references.some((entry) => matchesReference(source, entry))) {
-    remember(target.id, reference, source.id)
+  const reference = {
+    ...defaultReference(asset, source.kind === 'image' ? source.viewId : undefined),
+    sourceCardId: source.id,
+  }
+  const index = target.recipe.references.findIndex((entry) => matchesReference(source, entry))
+  if (index >= 0) {
+    if (target.recipe.references[index].sourceCardId === source.id) return
+    if (target.kind === 'gpt-image') {
+      await saveGpt(
+        target,
+        target.recipe.references.map((r, i) =>
+          i === index ? { ...r, sourceCardId: source.id } : r,
+        ),
+      )
+    } else {
+      await save(
+        target,
+        target.recipe.references.map((r, i) =>
+          i === index ? { ...r, sourceCardId: source.id } : r,
+        ),
+      )
+    }
     return
   }
   if (target.kind === 'gpt-image') {
@@ -357,31 +351,35 @@ async function drop(event: PointerEvent) {
       notice.value = '最多可连接 16 张参考图'
       return
     }
-    const next = { assetId: asset.id, viewId: reference.viewId }
+    const next = { sourceCardId: source.id, assetId: asset.id, viewId: reference.viewId }
     await saveGpt(target, [...target.recipe.references, next])
-    remember(target.id, next, source.id)
     return
   }
   const base = target.recipe.img2img
   if (base && matchesReference(source, base)) {
-    remember(target.id, base, source.id)
+    if (base.sourceCardId !== source.id)
+      await save(target, target.recipe.references, { ...base, sourceCardId: source.id })
     return
   }
   if (target.recipe.references.length >= 6) {
     if (!base) {
-      const next = { assetId: asset.id, viewId: reference.viewId, strength: 0.7, noise: 0 }
+      const next = {
+        sourceCardId: source.id,
+        assetId: asset.id,
+        viewId: reference.viewId,
+        strength: 0.7,
+        noise: 0,
+      }
       await save(target, target.recipe.references, next)
-      remember(target.id, next, source.id)
       return
     }
     notice.value = '底图与 6 张精确参考均已连接，请先移除一项'
     return
   }
   await save(target, [...target.recipe.references, reference])
-  remember(target.id, reference, source.id)
 }
 onBeforeUnmount(cancel)
-defineExpose({ start, remember })
+defineExpose({ start })
 </script>
 <template>
   <svg

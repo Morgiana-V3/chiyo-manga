@@ -31,20 +31,18 @@ const api: ChiyoApi = {
   workspaceSkillsImport: () => ipcRenderer.invoke('workspace-skills:import'),
   importDraftPage: () => ipcRenderer.invoke('page:import-draft'),
   annotationEnqueue: (pageId, ids) => ipcRenderer.invoke('annotation:enqueue', pageId, ids),
-  annotationCancel: (id) => ipcRenderer.invoke('annotation:cancel', id),
+  annotationCancel: (id, pageId) => ipcRenderer.invoke('annotation:cancel', id, pageId),
   annotationExportPack: (pageId, id) => ipcRenderer.invoke('annotation:export-pack', pageId, id),
   annotationImportResult: (pageId, id) =>
     ipcRenderer.invoke('annotation:import-result', pageId, id),
   exportPanelPng: (dataUrl, defaultName) =>
     ipcRenderer.invoke('panel:export-png', dataUrl, defaultName),
-  importStudioDraft: () => ipcRenderer.invoke('studio:import-draft'),
-  studioKey: (value) => ipcRenderer.invoke('studio:key', value),
-  studioEdit: (request, revision, mode) =>
-    ipcRenderer.invoke('studio:edit', request, revision, mode),
   setEditing: (editing) => ipcRenderer.send('editing:set', editing),
   state: () => ipcRenderer.invoke('state:get'),
   execute: (request) => ipcRenderer.invoke('action:execute', request),
   file: (command) => ipcRenderer.invoke('project:file', command),
+  extractForeground: (recipe, revision, pageId, layerId) =>
+    ipcRenderer.invoke('assets:foreground', recipe, revision, true, { pageId, layerId }),
   foreground: (recipe, revision, save) =>
     ipcRenderer.invoke('assets:foreground', recipe, revision, save),
   importAssets: (kind, familyId, role, originBoardId) =>
@@ -61,12 +59,6 @@ const api: ChiyoApi = {
   exportGrayEdition: (projectId, revision, pageId, fromBook) =>
     ipcRenderer.invoke('book:export', { projectId, revision, pageId, fromBook }),
   proposal: (id, adopt) => ipcRenderer.invoke('proposal:adopt', id, adopt),
-  setPreciseToken: (token) => ipcRenderer.invoke('provider:precise-token', token),
-  preciseReady: () => ipcRenderer.invoke('provider:precise-ready'),
-  providerStatus: () => ipcRenderer.invoke('provider:status'),
-  generate: (input, revision, operationId) =>
-    ipcRenderer.invoke('generation:run', input, revision, operationId),
-  recoverGeneration: (id) => ipcRenderer.invoke('generation:recover', id),
   onState(listener) {
     const handler = (_event: Electron.IpcRendererEvent, state: HostState) => listener(state)
     ipcRenderer.on('state:changed', handler)

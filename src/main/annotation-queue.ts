@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { annotationOwners, ownerAnnotation as findAnnotation } from '../shared/board'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile, rename, rm, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -14,6 +15,7 @@ import {
   compositeLocalEdit,
   prepareAnnotationEdit,
   restoreAnnotationEdit,
+  restoreCardView,
   renderAnnotationMask,
   computeAnnotationTransform,
   type PreparedAnnotationEdit,
@@ -64,9 +66,6 @@ type QueueOptions = {
   chooseExportPath?: (name: string) => Promise<string | null>
   chooseResultPath?: () => Promise<string | null>
 }
-function findAnnotation(project: Project, pageId: string, id: string) {
-  return project.pages.find((p) => p.id === pageId)?.annotations?.find((a) => a.id === id)
-}
 function transition(a: PageAnnotation, status: PageAnnotation['status'], error?: string) {
   a.status = status
   a.updatedAt = new Date().toISOString()
@@ -112,7 +111,7 @@ export class AnnotationQueue {
     const queued: Job[] = []
     this.store.updateCurrent((project) => {
       let changed = false
-      for (const page of project.pages)
+      for (const page of annotationOwners(project))
         for (const a of page.annotations ?? []) {
           if (a.status === 'running') {
             transition(a, 'failed', '上次请求中断，请核对服务端记录后重试')
@@ -189,7 +188,7 @@ export class AnnotationQueue {
     for (const job of [...this.pending]) {
       if (this.running.size >= settings.concurrency) break
       const a = findAnnotation(this.store.project, job.pageId, job.annotationId)
-      job.panelId = a?.panelId ?? null
+      job.panelId = a?.cardSource ? job.pageId : (a?.panelId ?? null)
       if (occupied.has(job.panelId)) continue
       this.pending.splice(this.pending.indexOf(job), 1)
       occupied.add(job.panelId)
@@ -219,7 +218,7 @@ export class AnnotationQueue {
   }
   private async prepare(pageId: string, id: string, settings: AiSettings, checkDraftInk = false) {
     const project = this.store.project
-    if (checkDraftInk) {
+    if (checkDraftInk && !findAnnotation(project, pageId, id)?.cardSource) {
       const { annotation, panel } = annotationContext(project, pageId, id)
       if (annotation.sourceMode === 'draft') await this.options.renderPanelInk(pageId, panel.id)
     }
@@ -232,12 +231,46 @@ export class AnnotationQueue {
       settings,
     )
   }
+  private async lockSource(
+    source: Buffer,
+    pageId: string,
+    id: string,
+    current: (project: Project) => PageAnnotation | undefined,
+  ) {
+    const hash = createHash('sha256').update(source).digest('hex')
+    const existing = this.store.project.assets.find((asset) => asset.sha256 === hash)
+    const attach = (project: Project, assetId: string) => {
+      const annotation = current(project)
+      if (!annotation) return false
+      annotation.sourceSnapshotAssetId = assetId
+      return true
+    }
+    const snapshotId = existing
+      ? this.store.updateCurrent((project) => attach(project, existing.id)) && existing.id
+      : (
+          await this.store.importImage(source, 'artwork', {
+            name: '批注提交时原图',
+            libraryRole: 'work',
+            provenance: '批注工作快照',
+            recordHistory: false,
+            commit: (project, asset) => attach(project, asset.id),
+          })
+        )?.id
+    if (snapshotId) this.store.syncAnnotationHistory(pageId, id)
+    return snapshotId
+  }
   private async run(job: Job, settings: AiSettings) {
     try {
       if (!this.state(job, 'running')) return
       if (!settings.apiKey) throw new Error('请先设置 API Key')
       const prepared = await this.prepare(job.pageId, job.annotationId, settings, true)
       if (!this.current(job, this.store.project)) return
+      const snapshotId =
+        prepared.annotation.cardSource?.assetId ??
+        (await this.lockSource(prepared.sourcePanelPng, job.pageId, job.annotationId, (project) =>
+          this.current(job, project),
+        ))
+      if (!snapshotId || !this.current(job, this.store.project)) return
       const result = await callOpenAIAnnotationEdit(
         settings,
         prepared,
@@ -245,7 +278,7 @@ export class AnnotationQueue {
         job.controller.signal,
       )
       if (!this.current(job, this.store.project)) return
-      const saved = await this.saveResult(prepared, result, job.pageId, (project) =>
+      const saved = await this.saveResult(prepared, result, job.pageId, snapshotId, (project) =>
         this.current(job, project),
       )
       if (!job.controller.signal.aborted) job.status = saved ? 'ready' : 'draft'
@@ -258,23 +291,29 @@ export class AnnotationQueue {
     prepared: EditSource,
     result: Buffer,
     pageId: string,
+    snapshotId: string,
     current: (project: Project) => PageAnnotation | undefined,
   ) {
     const { annotation, sourcePanelPng, transform, compositeAlphaBuffer } = prepared
-    const png =
+    let png =
       annotation.mode === 'local'
         ? await compositeLocalEdit(sourcePanelPng, result, transform, compositeAlphaBuffer)
         : await restoreAnnotationEdit(result, transform)
+    const card = annotation.cardSource
+    if (card?.view) png = await restoreCardView(this.store.assetPath(card.assetId), png, card.view)
     const resultAsset = await this.store.importImage(png, 'artwork', {
+      recordHistory: false,
+      familyId: card?.assetId,
       name: 'GPT 批注候选 #' + annotation.index,
       libraryRole: 'work',
       provenance: 'GPT 批注修订',
-      annotationResult: { pageId, annotationId: annotation.id },
+      annotationResult: { pageId, annotationId: annotation.id, sourceSnapshotAssetId: snapshotId },
       commit: (project, asset) => {
         const a = current(project)
         if (!a) return false
         if (a.panelId !== annotation.panelId)
           throw new Error('批注已重新绑定，请为当前画格重新取景')
+        if (card?.view) asset.referenceViews = [structuredClone(card.view)]
         a.candidateAssetIds = [...a.candidateAssetIds, asset.id].slice(-30)
         transition(a, 'ready')
         return true
@@ -283,9 +322,13 @@ export class AnnotationQueue {
     if (resultAsset) this.store.syncAnnotationHistory(pageId, annotation.id, resultAsset.id)
     return !!resultAsset
   }
-  cancel(annotationId?: string) {
+  cancel(annotationId?: string, pageId?: string) {
     for (const job of [...this.pending, ...this.running]) {
-      if ((annotationId && job.annotationId !== annotationId) || job.controller.signal.aborted)
+      if (
+        (pageId && job.pageId !== pageId) ||
+        (annotationId && job.annotationId !== annotationId) ||
+        job.controller.signal.aborted
+      )
         continue
       this.state(job, 'draft')
       job.controller.abort()
@@ -294,7 +337,8 @@ export class AnnotationQueue {
     return this.store.state()
   }
   async exportPack(pageId: string, id: string) {
-    const { annotation } = annotationContext(this.store.project, pageId, id)
+    const annotation = findAnnotation(this.store.project, pageId, id)
+    if (!annotation) throw new Error('批注不存在')
     const session = this.store.projectSession
     const dest = await this.options.chooseExportPath?.('GPT-批注-' + annotation.index + '.zip')
     if (!dest) return null
@@ -374,14 +418,18 @@ export class AnnotationQueue {
   }
   async importResult(pageId: string, id: string) {
     const session = this.store.projectSession
-    annotationContext(this.store.project, pageId, id)
+    if (!findAnnotation(this.store.project, pageId, id)) throw new Error('批注不存在')
     const path = await this.options.chooseResultPath?.()
     if (!path) return this.store.state()
     if (session !== this.store.projectSession) throw new Error('工程已切换')
     const prepared = await this.importSource(pageId, id)
-    await this.saveResult(prepared, await readFile(path), pageId, (project) =>
-      session === this.store.projectSession ? findAnnotation(project, pageId, id) : undefined,
-    )
+    const current = (project: Project) =>
+      session === this.store.projectSession ? findAnnotation(project, pageId, id) : undefined
+    const result = await readFile(path)
+    const snapshotId =
+      prepared.annotation.cardSource?.assetId ??
+      (await this.lockSource(prepared.sourcePanelPng, pageId, id, current))
+    if (snapshotId) await this.saveResult(prepared, result, pageId, snapshotId, current)
     return this.store.state()
   }
 }

@@ -1,4 +1,6 @@
+import { defaultPrintSettings } from '../../shared/print-edition'
 import { computed, ref, watch } from 'vue'
+import { visibleLocalBounds, layerPaperPoint } from '../../shared/panel-geometry'
 import { defaultTail } from '../../shared/balloon-geometry'
 import { isReference } from '../../shared/draft-studio'
 import { annotationHitPanel, type PageAnnotation } from '../../shared/annotations'
@@ -72,7 +74,18 @@ export const selectedAnnotationId = ref<string>()
 export const selectedAnnotation = computed(() =>
   page.value?.annotations?.find((item) => item.id === selectedAnnotationId.value),
 )
-export const reviewingAnnotationId = ref<string>()
+export const annotatingCardId = ref<string>()
+export const reviewingAnnotation = ref<{ pageId: string; annotationId: string }>()
+export function reviewAnnotation(annotationId: string, pageId = page.value?.id) {
+  if (pageId) reviewingAnnotation.value = { pageId, annotationId }
+}
+watch(
+  () => state.value?.project.id,
+  () => {
+    reviewingAnnotation.value = undefined
+    annotatingCardId.value = undefined
+  },
+)
 export const showAnnotations = ref(true)
 export const aiSettingsTab = ref<'nai' | 'ai' | 'gpt' | 'storage'>('ai')
 export const aiSettingsOpen = ref(false)
@@ -92,7 +105,6 @@ watch(
   () => `${state.value?.project.id}:${page.value?.id}`,
   () => {
     selectedAnnotationId.value = undefined
-    reviewingAnnotationId.value = undefined
     activeRegionId.value = undefined
   },
 )
@@ -169,13 +181,6 @@ export async function adoptPageVariant(pageId: string): Promise<void> {
   await execute({ type: 'page.adopt-variant', pageId })
 }
 
-export async function removePageVariant(pageId: string): Promise<void> {
-  await execute({ type: 'page.remove-variant', pageId })
-  if (!error.value) {
-    notice.value = '已删除该备选方案页'
-  }
-}
-
 export function addLayer(kind: Layer['kind']): void {
   const patch: Partial<Layer> = {
     folderId: selected.value?.kind === 'group' ? selected.value.id : selected.value?.folderId,
@@ -240,19 +245,30 @@ export async function importDraftPage(): Promise<void> {
 
 export async function placeAsset(
   asset: Asset,
-  destination = selected.value,
+  destination: Layer | null | undefined = selected.value,
   view?: ReferenceView,
   grayscale?: boolean,
+  drop?: { x: number; y: number },
 ): Promise<boolean> {
   const panel = destination?.kind === 'panel' ? destination : undefined
-  const width = Math.min(700, asset.width)
+  const bounds = panel && visibleLocalBounds(panel)
+  const ratio = (view?.width ?? asset.width) / (view?.height ?? asset.height)
+  const width = Math.max(
+    8,
+    bounds?.width ?? Math.min(700, view?.width ?? asset.width, 10000 * ratio),
+  )
+  const height = Math.max(8, bounds?.height ?? Math.min(10000, width / ratio))
+  const center =
+    panel && bounds
+      ? layerPaperPoint(panel, [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2])
+      : undefined
   const layer = makeLayer('image', {
     name: view ? (asset.name + ' · ' + view.name).slice(0, 200) : asset.name,
     assetId: asset.id,
-    x: panel?.x ?? 80,
-    y: panel?.y ?? 80,
-    width: panel?.width ?? width,
-    height: panel?.height ?? (width * asset.height) / asset.width,
+    x: (center?.[0] ?? drop?.x ?? 80 + width / 2) - width / 2,
+    y: (center?.[1] ?? drop?.y ?? 80 + height / 2) - height / 2,
+    width,
+    height,
     rotation: panel?.rotation ?? 0,
     parentId: panel?.id,
     folderId: destination?.kind === 'group' ? destination.id : destination?.folderId,
@@ -401,8 +417,11 @@ export async function removeAnnotation(id: string, pageId = page.value?.id): Pro
   if (selectedAnnotationId.value === id) {
     selectedAnnotationId.value = undefined
   }
-  if (reviewingAnnotationId.value === id) {
-    reviewingAnnotationId.value = undefined
+  if (
+    reviewingAnnotation.value?.annotationId === id &&
+    reviewingAnnotation.value.pageId === pageId
+  ) {
+    reviewingAnnotation.value = undefined
   }
   await execute({ type: 'annotation.remove', pageId, id })
 }
@@ -436,10 +455,9 @@ export async function enqueueAnnotations(
   if (!pageId || !annotationIds.length) {
     return
   }
+  const projectId = state.value?.project.id
   await queue
-  if (error.value) {
-    return
-  }
+  if (state.value?.project.id !== projectId) return
   await run(async () => {
     const settings = await window.chiyo.aiSettingsGet()
     if (!settings.hasApiKey) {
@@ -452,12 +470,35 @@ export async function enqueueAnnotations(
   })
 }
 
-export async function cancelAnnotationJobs(annotationId?: string): Promise<void> {
+export async function cancelAnnotationJobs(
+  annotationId?: string,
+  pageId = page.value?.id,
+): Promise<void> {
   await run(async () => {
-    state.value = await window.chiyo.annotationCancel(annotationId)
+    state.value = await window.chiyo.annotationCancel(annotationId, pageId)
   })
 }
 
 export function assetUrl(id: string): string {
   return `chiyo://asset/${id}`
+}
+
+export async function exportManuscript(format: 'cbz' | 'pdf') {
+  const project = state.value?.project
+  if (!project || state.value?.busy) return
+  await run(async () => {
+    let path: string | null
+    if (format === 'cbz') path = await window.chiyo.exportBook()
+    else {
+      const book = await window.chiyo.choosePressBook(project.id, project.revision)
+      if (!book) return
+      path = await window.chiyo.exportPressPdf(
+        project.id,
+        project.revision,
+        book.ticket,
+        defaultPrintSettings,
+      )
+    }
+    if (path) notice.value = '已导出：' + path
+  })
 }

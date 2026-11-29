@@ -2,12 +2,13 @@
 import BoardToolIcons from './BoardToolIcons.vue'
 import BoardV5Artwork from './BoardV5Artwork.vue'
 import { isGenerating, outputAsset } from './nai-v5'
-import { ref, nextTick } from 'vue'
+import { computed, ref, nextTick } from 'vue'
 import { ImageUp, Image as ImageIcon, Type, PanelsTopLeft } from 'lucide-vue-next'
 import type { CanvasItem } from './board-items'
 import { boxStyle, type BoardBox } from './geometry'
 import type { Asset, Page } from '../../../shared/model'
-import { artworkLayers } from '../../../shared/layers'
+import { findTargetPanel, isGenerationCard } from '../../../shared/board'
+import { resolvedArtwork } from '../../../shared/layers'
 import { assetUrl, execute, state } from '../editor'
 import PanelClips from '../components/PanelClips.vue'
 import LayerArtwork from '../components/LayerArtwork.vue'
@@ -38,9 +39,16 @@ const emit = defineEmits<{
   select: []
   close: []
   wire: [event: PointerEvent]
+  focusMode: []
+  frame: [actual?: boolean]
   toggleLayers: []
 }>()
 const editor = ref<InstanceType<typeof BoardCompositionEditor>>()
+const target = computed(() =>
+  state.value && isGenerationCard(props.item)
+    ? findTargetPanel(state.value.project, props.item.targetPanel)
+    : undefined,
+)
 const icons = { image: ImageIcon, text: Type, page: PanelsTopLeft }
 const field = ref<'text' | 'title'>()
 const draft = ref('')
@@ -85,10 +93,13 @@ function finish(save: boolean) {
     patch: { [kind]: value },
   })
 }
-function placeAsset(id: string) {
-  return editor.value?.placeAsset(id)
+function hoverAsset(x?: number, y?: number) {
+  editor.value?.hoverAsset(x, y)
 }
-defineExpose({ startEditing, placeAsset })
+function placeAsset(id: string, x: number, y: number, viewId?: string) {
+  return editor.value?.placeAsset(id, x, y, viewId)
+}
+defineExpose({ startEditing, placeAsset, hoverAsset })
 </script>
 <template>
   <article
@@ -142,6 +153,11 @@ defineExpose({ startEditing, placeAsset })
       >
         {{ title }}
       </button>
+      <span
+        v-if="target"
+        class="board-item-meta"
+        >{{ target.page.name }} · {{ target.panel.name }}</span
+      >
       <span
         v-if="'recipe' in item && isGenerating(item)"
         class="vfive-busy-dot"
@@ -222,6 +238,8 @@ defineExpose({ startEditing, placeAsset })
         :board-zoom="zoom"
         :toolbar-host="compositionToolbar"
         :layers-open="layersOpen"
+        @focus-mode="emit('focusMode')"
+        @frame="emit('frame', $event)"
         @close="emit('close')"
         @toggle-layers="emit('toggleLayers')"
       />
@@ -239,7 +257,7 @@ defineExpose({ startEditing, placeAsset })
           :prefix="`board-${item.id}-`"
         />
         <LayerArtwork
-          :layers="artworkLayers(page!.layers, 'final')"
+          :layers="resolvedArtwork(page!, state?.project.assets ?? [], 'final')"
           :clip-prefix="`board-${item.id}-`"
         />
       </svg>

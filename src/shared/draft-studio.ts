@@ -3,7 +3,6 @@ import { draftFrameSchema, type PanelEdit, type DraftFrame } from './draft-schem
 import type { Point } from './panel-geometry'
 import { isLayerLocked } from './layers'
 import { canvasPanelSource } from './canvas-panel'
-import { panelVertices } from './panel-geometry'
 
 export function isReference(project: Project, asset: Asset) {
   if (asset.libraryRole) return asset.libraryRole === 'reference'
@@ -104,14 +103,7 @@ export function editContext(project: Project, request: PanelEdit) {
   if (request.source === 'canvas') {
     const { signature, afterId } = canvasPanelSource(page, panel)
     if (request.signature !== signature) throw new Error('本格墨稿或取景已改变，请重新取景')
-    const frame = {
-      left: 0,
-      top: 0,
-      width: Math.round(panel.width),
-      height: Math.round(panel.height),
-      vertices: panelVertices(panel),
-    }
-    return { source: 'canvas' as const, page, panel, frame, afterId, refs: refs as Asset[] }
+    return { source: 'canvas' as const, page, panel, afterId }
   }
   const draft = project.assets.find((a) => a.id === request.draftId)
   const frame = panel.draftFrame
@@ -126,5 +118,5 @@ export function editContext(project: Project, request: PanelEdit) {
   if (frame.left + frame.width > draft.width || frame.top + frame.height > draft.height)
     throw new Error('原图裁切越界')
   if (!refs.some((a) => a?.kind !== 'style')) throw new Error('请至少选择一份人物或物体参考')
-  return { source: 'draft' as const, page, panel, frame, draft, refs: refs as Asset[] }
+  return { source: 'draft' as const, page, panel, frame }
 }

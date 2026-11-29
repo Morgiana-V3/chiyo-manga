@@ -18,12 +18,8 @@ export type {
 } from './annotations'
 import { samplers, schedules } from './nai-controls'
 import { z } from 'zod'
-import {
-  approvedDraftSchema,
-  draftFrameSchema,
-  panelEditSchema,
-  type PanelEdit,
-} from './draft-schema'
+import { approvedDraftSchema, draftFrameSchema, panelEditSchema } from './draft-schema'
+import { templateIds } from './panel-templates'
 import { motionSchema } from './motion-lines'
 import type { PressBook, PrintSettings } from './print-edition'
 import { continuitySchema } from './continuity'
@@ -119,6 +115,8 @@ export const layerSchema = z.object({
       z.object({
         x: z.number().min(-2).max(2),
         y: z.number().min(-2).max(2),
+        contour: z.array(point).min(3).max(192).optional(),
+        beforeBody: z.boolean().optional(),
         width: z.number().min(0.2).max(2),
         height: z.number().min(0.2).max(2),
         text: boundedText,
@@ -129,6 +127,15 @@ export const layerSchema = z.object({
   textPadding: z.number().min(0).max(100).optional(),
   autoFit: z.boolean().optional(),
   effect: z.enum(['tone', 'speed', 'focus', 'action']).default('tone'),
+  breakout: z.boolean().optional(),
+  toneSpacing: z.number().min(2).max(80).optional(),
+  toneRadius: z.number().min(0.25).max(32).optional(),
+  focusCenter: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional(),
+  focusRadius: z.number().min(0).max(0.49).optional(),
+  bleedRestore: z
+    .object({ top: z.number(), bottom: z.number(), left: z.number(), right: z.number() })
+    .partial()
+    .optional(),
   motion: motionSchema.optional(),
   assetId: identifier.optional(),
   regions: z.array(regionSchema).max(32).optional(),
@@ -205,7 +212,13 @@ export function fitsImage(rect: PixelRect, image: { width: number; height: numbe
 }
 export const assetSchema = z.object({
   originBoardId: z.string().max(64).optional(),
-  annotationResult: z.object({ pageId: identifier, annotationId: identifier }).optional(),
+  annotationResult: z
+    .object({
+      pageId: identifier,
+      annotationId: identifier,
+      sourceSnapshotAssetId: identifier.optional(),
+    })
+    .optional(),
   draftRejected: z.boolean().optional(),
   libraryRole: z.enum(['reference', 'work']).optional(),
   panelEdit: panelEditSchema.optional(),
@@ -383,7 +396,7 @@ export const generationInputSchema = z
     { message: '请填写总提示词或出场角色', path: ['prompt'] },
   )
 export type GenerationInput = z.infer<typeof generationInputSchema>
-export const generationSchema = z.object({
+const generationSchema = z.object({
   id: identifier,
   input: generationInputSchema,
   status: z.enum(['running', 'succeeded', 'unknown', 'failed']),
@@ -396,8 +409,10 @@ export const generationSchema = z.object({
   message: z.string(),
   receipt: z.string(),
 })
-export type Generation = z.infer<typeof generationSchema>
-const bindingSchema = z.object({ direction: z.enum(['rtl', 'ltr']), firstSingle: z.boolean() })
+const bindingSchema = z.object({ direction: z.enum(['rtl', 'ltr']), firstPageSingle: z.boolean() })
+const legacyBindingSchema = z
+  .object({ direction: bindingSchema.shape.direction, firstSingle: z.boolean() })
+  .transform(({ direction, firstSingle }) => ({ direction, firstPageSingle: firstSingle }))
 export const projectSchema = z.object({
   board: boardSchema.optional(),
   boards: z.array(namedBoardSchema).max(99).optional(),
@@ -408,7 +423,7 @@ export const projectSchema = z.object({
   activePageId: identifier,
   selectedId: identifier.nullable(),
   pages: z.array(pageSchema).min(1).max(100),
-  binding: bindingSchema.optional(),
+  binding: z.union([bindingSchema, legacyBindingSchema]).optional(),
   assets: z.array(assetSchema).max(1000),
   generations: z.array(generationSchema).max(500).default([]),
   updatedAt: z.string(),
@@ -455,6 +470,22 @@ const boardItemActions = [
 ] as const
 const compositionLayerActions = [
   z.object({
+    type: z.literal('panel.apply-template'),
+    pageId: identifier,
+    templateId: z.enum(templateIds),
+    gutterH: z.number().min(0).max(100).optional(),
+    gutterV: z.number().min(0).max(100).optional(),
+    newPanelIds: z.array(identifier).max(8).optional(),
+    gap: z.number().min(0).max(100).optional(),
+  }),
+  z.object({
+    type: z.literal('balloon.merge'),
+    pageId: identifier,
+    id: identifier,
+    otherId: identifier,
+  }),
+
+  z.object({
     type: z.literal('layer.add'),
     pageId: identifier.optional(),
     layer: layerSchema,
@@ -469,6 +500,12 @@ const compositionLayerActions = [
   z.object({ type: z.literal('layer.remove'), pageId: identifier.optional(), id: identifier }),
 ] as const
 export const actionSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('board.place-spread'),
+    boardId: identifier.optional(),
+    pageIds: z.tuple([identifier, identifier]),
+    newItemIds: z.tuple([identifier, identifier]),
+  }),
   z.object({ type: z.literal('board.remove'), boardId: identifier }),
   z.object({ type: z.literal('board.add'), id: identifier, name: boardNameSchema }),
   z.object({
@@ -477,6 +514,18 @@ export const actionSchema = z.discriminatedUnion('type', [
     boardId: identifier.optional(),
     name: boardNameSchema,
   }),
+  z.object({
+    type: z.literal('board.annotation.add'),
+    cardId: identifier,
+    annotation: pageAnnotationSchema,
+  }),
+  z.object({
+    type: z.literal('board.annotation.adopt'),
+    cardId: identifier,
+    annotationId: identifier,
+    assetId: identifier,
+    switchDisplay: z.boolean(),
+  }),
   ...boardItemActions,
   z.object({
     type: z.literal('board.edit'),
@@ -484,7 +533,7 @@ export const actionSchema = z.discriminatedUnion('type', [
     actions: z
       .array(z.discriminatedUnion('type', [...boardItemActions, ...compositionLayerActions]))
       .min(1)
-      .max(30),
+      .max(120),
   }),
   z.object({
     type: z.literal('annotation.add'),
@@ -563,6 +612,14 @@ export const actionSchema = z.discriminatedUnion('type', [
     gap: z.number().min(0).max(100),
     childIds: z.record(identifier, identifier),
   }),
+  z.object({
+    type: z.literal('panel.adjust-gutter'),
+    pageId: identifier,
+    before: identifier,
+    after: identifier,
+    axis: z.enum(['x', 'y']),
+    delta: z.number().finite(),
+  }),
   ...compositionLayerActions,
   z.object({
     type: z.literal('layer.paste'),
@@ -600,6 +657,8 @@ export const actionSchema = z.discriminatedUnion('type', [
     name: pageSchema.shape.name.optional(),
   }),
   z.object({ type: z.literal('page.adopt-variant'), pageId: identifier }),
+  z.object({ type: z.literal('page.remove'), pageId: identifier }),
+  z.object({ type: z.literal('page.withdraw'), pageId: identifier }),
   z.object({ type: z.literal('page.remove-variant'), pageId: identifier }),
   z.object({
     type: z.literal('pages.insert'),
@@ -764,21 +823,20 @@ export interface ChiyoApi {
   }>
   importDraftPage(): Promise<HostState>
   annotationEnqueue(pageId: string, annotationIds: string[]): Promise<HostState>
-  annotationCancel(annotationId?: string): Promise<HostState>
+  annotationCancel(annotationId?: string, pageId?: string): Promise<HostState>
   annotationExportPack(pageId: string, annotationId: string): Promise<string | null>
   annotationImportResult(pageId: string, annotationId: string): Promise<HostState>
   exportPanelPng(dataUrl: string, defaultName?: string): Promise<string | null>
-  importStudioDraft(): Promise<Asset | null>
-  studioKey(value?: string): Promise<boolean>
-  studioEdit(
-    request: PanelEdit,
-    revision: number,
-    mode: 'api' | 'export' | 'import',
-  ): Promise<{ assetId?: string; file?: string } | null>
   setEditing(editing: boolean): void
   state(): Promise<HostState>
   execute(request: CommandRequest): Promise<HostState>
   file(command: 'new' | 'open' | 'save' | 'saveAs'): Promise<HostState>
+  extractForeground(
+    recipe: Matte,
+    revision: number,
+    pageId: string,
+    layerId: string,
+  ): Promise<{ assetId?: string }>
   foreground(
     recipe: Matte,
     revision: number,
@@ -818,15 +876,6 @@ export interface ChiyoApi {
     fromBook?: boolean,
   ): Promise<string | null>
   proposal(id: string, adopt: boolean): Promise<HostState>
-  setPreciseToken(token: string): Promise<boolean>
-  preciseReady(): Promise<boolean>
-  providerStatus(): Promise<unknown>
-  generate(
-    input: GenerationInput,
-    expectedRevision: number,
-    operationId: string,
-  ): Promise<HostState>
-  recoverGeneration(id: string): Promise<HostState>
   onState(listener: (state: HostState) => void): () => void
 }
 
@@ -953,6 +1002,7 @@ export function validateProject(project: Project): void {
     if (new Set(annotations.map((a) => a.id)).size !== annotations.length)
       throw new Error('批注编号重复')
     for (const a of annotations) {
+      if (a.cardSource) throw new Error('卡片批注必须属于图片卡')
       if (a.panelId && !page.layers.some((l) => l.kind === 'panel' && l.id === a.panelId))
         throw new Error('批注画格不存在')
       for (const ref of a.references) {
@@ -960,7 +1010,7 @@ export function validateProject(project: Project): void {
         if (!asset || (ref.viewId && !asset.referenceViews?.some((v) => v.id === ref.viewId)))
           throw new Error('批注参考素材或局部取景不存在')
       }
-      for (const id of [...a.candidateAssetIds, a.adoptedAssetId]) {
+      for (const id of [...a.candidateAssetIds, a.adoptedAssetId, a.sourceSnapshotAssetId]) {
         if (id && !project.assets.some((asset) => asset.id === id))
           throw new Error('批注候选素材不存在')
       }

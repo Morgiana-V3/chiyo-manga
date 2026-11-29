@@ -1,3 +1,4 @@
+import { ownerAnnotation } from '../shared/board'
 import sharp from 'sharp'
 import { readFile } from 'node:fs/promises'
 import type { AiSettings, PageAnnotation } from '../shared/annotations'
@@ -186,27 +187,50 @@ export async function prepareAnnotationEdit(
   renderPanelInk: RenderPanelInk,
   settings: AiSettings,
 ) {
-  const { page, panel, annotation } = annotationContext(project, pageId, annotationId)
+  const annotation = ownerAnnotation(project, pageId, annotationId)
+  if (!annotation) throw new Error('批注不存在')
   let sourcePanelPng: Buffer
-  let vertices = panelVertices(panel)
-  if (annotation.sourceMode === 'canvas') {
-    sourcePanelPng = await renderPanelInk(pageId, panel.id)
+  let vertices: Point[] = [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+    [0, 1],
+  ]
+  let paperWidth: number
+  let paperHeight: number
+  if (annotation.cardSource) {
+    const { assetId, view } = annotation.cardSource
+    const source = sharp(assetPath(assetId))
+    if (view)
+      source.extract({ left: view.left, top: view.top, width: view.width, height: view.height })
+    sourcePanelPng = await source.png().toBuffer()
+    const dimensions = await sharp(sourcePanelPng).metadata()
+    paperWidth = dimensions.width
+    paperHeight = dimensions.height
   } else {
-    const frame = panel.draftFrame
-    if (!page.approvedDraft) throw new Error('该页缺少已锚定的底稿')
-    const path = assetPath(page.approvedDraft.assetId)
-    if (frame) {
-      const { left, top, width, height } = frame
-      sourcePanelPng = await sharp(path).extract({ left, top, width, height }).png().toBuffer()
-      vertices = frame.vertices
+    const { page, panel } = annotationContext(project, pageId, annotationId)
+    vertices = panelVertices(panel)
+    paperWidth = panel.width
+    paperHeight = panel.height
+    if (annotation.sourceMode === 'canvas') {
+      sourcePanelPng = await renderPanelInk(pageId, panel.id)
     } else {
-      sourcePanelPng = await cropPageDraft(path, page, panel)
+      const frame = panel.draftFrame
+      if (!page.approvedDraft) throw new Error('该页缺少已锚定的底稿')
+      const path = assetPath(page.approvedDraft.assetId)
+      if (frame) {
+        const { left, top, width, height } = frame
+        sourcePanelPng = await sharp(path).extract({ left, top, width, height }).png().toBuffer()
+        vertices = frame.vertices
+      } else {
+        sourcePanelPng = await cropPageDraft(path, page, panel)
+      }
     }
   }
   const { width, height } = await sharp(sourcePanelPng).metadata()
   const ratio = width / height
-  let targetWidth = panel.width
-  let targetHeight = panel.height
+  let targetWidth = paperWidth
+  let targetHeight = paperHeight
   if (/^gpt-image-1(?:[.-]|$)/.test(settings.model)) {
     targetWidth = ratio > Math.sqrt(1.5) ? 1536 : 1024
     targetHeight = ratio < 1 / Math.sqrt(1.5) ? 1536 : 1024
@@ -386,4 +410,39 @@ export async function callOpenAIAnnotationEdit(
     return Buffer.from(await download.arrayBuffer())
   }
   throw new Error('GPT 未返回候选图')
+}
+
+// Replace raw rows so even transparent source pixels survive a cropped-card edit exactly.
+export async function restoreCardView(
+  source: string,
+  edit: Buffer,
+  view: NonNullable<NonNullable<PageAnnotation['cardSource']>['view']>,
+) {
+  const { data, info } = await sharp(source)
+    .toColourspace('srgb')
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  const patch = await sharp(edit)
+    .toColourspace('srgb')
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  if (
+    patch.info.width !== view.width ||
+    patch.info.height !== view.height ||
+    view.left + view.width > info.width ||
+    view.top + view.height > info.height
+  )
+    throw new Error('卡片取景与提交快照尺寸不符')
+  for (let y = 0; y < view.height; y++)
+    patch.data.copy(
+      data,
+      4 * ((view.top + y) * info.width + view.left),
+      4 * y * view.width,
+      4 * (y + 1) * view.width,
+    )
+  return sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } })
+    .png()
+    .toBuffer()
 }

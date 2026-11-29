@@ -54,6 +54,9 @@ export function useBoardGestures(
     placeElement: (kind: PlacementKind, point: Point, assetId?: string) => Promise<void>
     openItem: (item: CanvasItem, focus: boolean) => Promise<void>
     exportArea: (bounds: Bounds) => Promise<void>
+    editingImage: (item: CanvasItem) => boolean
+    hoverImage: (x?: number, y?: number) => void
+    placeImage: (item: CanvasItem, x: number, y: number) => Promise<boolean>
     fillImage: (id: string, file: File) => Promise<void>
     importImages: (point: Point, files: File[]) => Promise<void>
   },
@@ -240,7 +243,7 @@ export function useBoardGestures(
       }
       stage.value?.setPointerCapture(event.pointerId)
       gesture.moved = true
-      if (!selectedSet.value.has(gesture.item.id)) {
+      if (!actions.editingImage(gesture.item) && !selectedSet.value.has(gesture.item.id)) {
         setSelection([gesture.item.id])
       }
     }
@@ -290,6 +293,8 @@ export function useBoardGestures(
     if (!gesture?.moved) {
       return
     }
+    if (gesture.mode === 'move' && actions.editingImage(gesture.item))
+      actions.hoverImage(pointer.clientX, pointer.clientY)
     const dx = point[0] - gesture.origin[0]
     const dy = point[1] - gesture.origin[1]
     const targets = pointer.altKey ? [] : gesture.targets
@@ -326,6 +331,7 @@ export function useBoardGestures(
     dragFrame = 0
     dragPointer = undefined
     guides.value = []
+    actions.hoverImage()
     if (edgePanned) {
       edgePanned = false
       persistCamera()
@@ -363,6 +369,15 @@ export function useBoardGestures(
       updatePointerBounds(event)
       finishEdgePan()
       active.value = undefined
+      if (
+        gesture.mode === 'move' &&
+        actions.editingImage(gesture.item) &&
+        (await actions.placeImage(gesture.item, event.clientX, event.clientY))
+      ) {
+        preview.clear()
+        return
+      }
+      if (!selectedSet.value.has(gesture.item.id)) setSelection([gesture.item.id])
       await layout.commit(gesture.starts)
       return
     }

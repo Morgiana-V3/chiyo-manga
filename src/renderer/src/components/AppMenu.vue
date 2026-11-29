@@ -1,31 +1,11 @@
 <script setup lang="ts">
 import PromptModal from './PromptModal.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Save, Download, Plug, Undo2, Redo2, Settings2 } from 'lucide-vue-next'
-import {
-  aiSettingsOpen,
-  execute,
-  file,
-  addFolder,
-  importDraftPage,
-  mcpDialogOpen,
-  notice,
-  run,
-  selected,
-  state,
-} from '../editor'
-import { canPasteLayers, copyLayer, duplicateLayer, pasteLayers } from '../layer-clipboard'
-
-const props = defineProps<{
-  pageEditor?: boolean
-  legacy?: boolean
-}>()
+import { Save, Plug, Undo2, Redo2, Settings2 } from 'lucide-vue-next'
+import { aiSettingsOpen, execute, file, exportManuscript, mcpDialogOpen, state } from '../editor'
 const emit = defineEmits<{
   fit: []
   zoom: [value: number]
-  export: []
-  layers: []
-  legacy: []
 }>()
 
 const menu = ref('')
@@ -35,25 +15,7 @@ const container = ref<HTMLElement>()
 const pendingProposals = computed(
   () => state.value?.proposals.filter((proposal) => proposal.status === 'pending').length ?? 0,
 )
-const menus = computed(() => {
-  if (props.pageEditor) {
-    return ['文件', '编辑', '图层', '视图']
-  }
-  return ['文件', '编辑', '画布', '帮助']
-})
-
-function clipboardAction(action: 'copy' | 'paste' | 'duplicate'): void {
-  menu.value = ''
-  if (action === 'copy') {
-    copyLayer()
-  }
-  if (action === 'paste') {
-    void pasteLayers()
-  }
-  if (action === 'duplicate') {
-    void duplicateLayer()
-  }
-}
+const menus = ['文件', '编辑', '画布', '帮助']
 
 function close(event: Event): void {
   if (!container.value?.contains(event.target as Node)) {
@@ -77,17 +39,6 @@ async function rename(name: string) {
   renaming.value = false
 }
 
-function folder(): void {
-  menu.value = ''
-  emit('layers')
-  addFolder()
-}
-
-function showLayers(): void {
-  menu.value = ''
-  emit('layers')
-}
-
 function view(value: number | 'fit'): void {
   menu.value = ''
   if (value === 'fit') {
@@ -95,16 +46,6 @@ function view(value: number | 'fit'): void {
   } else {
     emit('zoom', value)
   }
-}
-
-function exportPage(): void {
-  menu.value = ''
-  emit('export')
-}
-
-function openLegacy(): void {
-  menu.value = ''
-  emit('legacy')
 }
 
 function openAiSettings(): void {
@@ -117,23 +58,9 @@ function openMcp(): void {
   mcpDialogOpen.value = true
 }
 
-async function exportBook(): Promise<void> {
+function exportFile(format: 'cbz' | 'pdf') {
   menu.value = ''
-  await run(async () => {
-    const result = await window.chiyo.exportBook()
-    if (result) {
-      notice.value = `整册漫画已导出：${result}`
-    }
-  })
-}
-
-async function triggerImportDraft(): Promise<void> {
-  menu.value = ''
-  const revision = state.value?.project.revision
-  await importDraftPage()
-  if (!props.pageEditor && state.value?.project.revision !== revision) {
-    emit('legacy')
-  }
+  void exportManuscript(format)
 }
 
 function dismiss() {
@@ -232,35 +159,18 @@ onUnmounted(() => {
                 重命名作品…
               </button>
               <button
-                v-if="legacy"
                 role="menuitem"
                 :disabled="state?.busy"
-                @click="triggerImportDraft"
-              >
-                导入 NAI 整页底稿…
-              </button>
-              <button
-                v-if="pageEditor"
-                role="menuitem"
-                :disabled="state?.busy"
-                @click="exportPage"
-              >
-                导出当前页 PNG…
-              </button>
-              <button
-                v-if="legacy"
-                role="menuitem"
-                :disabled="state?.busy"
-                @click="exportBook"
+                @click="exportFile('cbz')"
               >
                 导出整册 CBZ…
               </button>
               <button
                 role="menuitem"
                 :disabled="state?.busy"
-                @click="openLegacy"
+                @click="exportFile('pdf')"
               >
-                旧版漫画页
+                印刷 PDF…
               </button>
               <button
                 role="menuitem"
@@ -277,30 +187,6 @@ onUnmounted(() => {
             </template>
             <template v-else-if="name === '编辑'">
               <button
-                v-if="pageEditor"
-                role="menuitem"
-                :disabled="!selected || state?.busy"
-                @click="clipboardAction('copy')"
-              >
-                复制图层<kbd>Ctrl+C</kbd>
-              </button>
-              <button
-                v-if="pageEditor"
-                role="menuitem"
-                :disabled="!canPasteLayers || state?.busy"
-                @click="clipboardAction('paste')"
-              >
-                粘贴图层<kbd>Ctrl+V</kbd>
-              </button>
-              <button
-                v-if="pageEditor"
-                role="menuitem"
-                :disabled="!selected || state?.busy"
-                @click="clipboardAction('duplicate')"
-              >
-                创建副本<kbd>Ctrl+D</kbd>
-              </button>
-              <button
                 role="menuitem"
                 :disabled="!state?.canUndo || state.busy"
                 @click="execute({ type: 'history.undo' })"
@@ -315,28 +201,7 @@ onUnmounted(() => {
                 重做<kbd>Ctrl+Y</kbd>
               </button>
             </template>
-            <template v-else-if="name === '图层'">
-              <button
-                role="menuitem"
-                :disabled="state?.busy"
-                @click="folder"
-              >
-                新建文件夹
-              </button>
-              <button
-                role="menuitem"
-                @click="showLayers"
-              >
-                显示图层面板
-              </button>
-            </template>
             <template v-else-if="name === '帮助'">
-              <button
-                role="menuitem"
-                @click="openLegacy"
-              >
-                旧版漫画页
-              </button>
               <button
                 role="menuitem"
                 @click="openAiSettings"
@@ -421,14 +286,6 @@ onUnmounted(() => {
         @click="file('save')"
       >
         <Save :size="14" />
-      </button>
-      <button
-        v-if="pageEditor"
-        class="primary"
-        :disabled="state?.busy"
-        @click="exportPage"
-      >
-        <Download :size="14" />导出 PNG
       </button>
     </div>
   </header>

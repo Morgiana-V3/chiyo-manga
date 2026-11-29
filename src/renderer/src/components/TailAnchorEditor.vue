@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppSelect from './AppSelect.vue'
 import { computed, ref, watch } from 'vue'
 import type { Layer } from '../../../shared/model'
 import { anchorAtTip, resolveAnchor, type Tail } from '../../../shared/tail-anchor'
@@ -76,19 +77,12 @@ function pick(e: MouseEvent) {
       {{ current.issue }}。尾尖保留上次位置。
     </p>
     <label
-      >目标画稿<select
+      >目标画稿<AppSelect
         v-model="chosen"
-        @change="message = ''"
-      >
-        <option
-          v-for="l in images"
-          :key="l.id"
-          :value="l.id"
-        >
-          {{ l.name }}
-        </option>
-      </select></label
-    >
+        aria-label="目标画稿"
+        :options="images.map((l) => ({ value: l.id, label: l.name }))"
+        @update:model-value="message = ''"
+    /></label>
     <template v-if="image && asset">
       <button @click="bind()">绑定当前尾尖</button>
       <p>也可点选原图上的嘴边位置。移动人物或气泡时，尾尖会跟随。</p>
@@ -142,8 +136,7 @@ function pick(e: MouseEvent) {
   cursor: pointer;
 }
 
-.tail-anchor label,
-.tail-anchor select {
+.tail-anchor label {
   display: block;
   width: 100%;
 }

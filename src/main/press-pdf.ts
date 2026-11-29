@@ -1,3 +1,4 @@
+import { bookSpreads, defaultBinding } from '../shared/book-spreads'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { open, rename, rm } from 'node:fs/promises'
@@ -77,8 +78,8 @@ export async function exportPressPdf(
   await differentFromSource(source, target)
   const read = await publishedPages(source, adopted)
   const layouts = book.pages.map((p) => pressGeometry(p, settings))
-  const binding = project.binding ?? { direction: 'rtl', firstSingle: true }
-  const leftFirst = (binding.direction === 'rtl') === binding.firstSingle
+  const binding = project.binding ?? defaultBinding
+  const leftFirst = bookSpreads(project, binding)[0][0] === project.pages.indexOf(adopted[0])
   const pdfOptions = {
     autoFirstPage: false,
     bufferPages: false,

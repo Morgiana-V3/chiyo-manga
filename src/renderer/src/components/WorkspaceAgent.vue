@@ -1,19 +1,8 @@
 <script setup lang="ts">
 import { provide, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import {
-  AtSign,
-  Check,
-  ChevronDown,
-  Frame,
-  Image,
-  Plus,
-  Sparkles,
-  Type,
-  Undo2,
-  WandSparkles,
-  X,
-} from 'lucide-vue-next'
-import { findBoard } from '../../../shared/board'
+import { AtSign, Check, ChevronDown, Plus, Sparkles, Undo2, WandSparkles, X } from 'lucide-vue-next'
+import { elementKinds, elementLabels } from '../board/use-composer-field'
+import { findCanvasBoard, outputAsset } from '../../../shared/board'
 import type {
   WorkspaceAgentMessage,
   WorkspaceAgentReference,
@@ -57,6 +46,7 @@ const conversation = computed(() =>
   conversations.value.find((entry) => entry.id === activeId.value)!,
 )
 const pending = ref<{ id: string; conversationId: string; line: ChatLine }>()
+const readOnly = ref(false)
 const historyOpen = ref(false)
 const skills = ref<WorkspaceSkill[]>([...builtinWorkspaceSkills])
 const heading = ref<HTMLElement>()
@@ -68,33 +58,26 @@ const historyId = 'agent-history-' + useId()
 
 const canvas = computed(() => {
   const project = state.value?.project
-  return project ? findBoard(project, props.boardId) : undefined
+  return project ? findCanvasBoard(project, props.boardId) : undefined
 })
-const elementKinds = {
-  image: Image,
-  page: Frame,
-  text: Type,
-}
-const elementLabels = { image: '图片', page: '构图', text: '文字' }
 const elements = computed<WorkspaceAgentReference[]>(() => {
   const project = state.value?.project
-  return (canvas.value?.items ?? [])
-    .filter((item) => item.kind !== 'nai-v5')
-    .map((item) => {
-      let sourceName: string | undefined
-      if (item.kind === 'image') {
-        sourceName = project?.assets.find((asset) => asset.id === item.assetId)?.name
-      } else if (item.kind === 'page') {
-        sourceName = project?.pages.find((page) => page.id === item.pageId)?.name
-      }
-      return {
-        type: 'ref',
-        id: item.id,
-        kind: item.kind,
-        name: item.title || sourceName || elementLabels[item.kind],
-        thumbnailUrl: item.kind === 'image' ? assetUrl(item.assetId) : undefined,
-      }
-    })
+  return (canvas.value?.items ?? []).map((item) => {
+    let sourceName: string | undefined
+    if (item.kind === 'image') {
+      sourceName = project?.assets.find((asset) => asset.id === item.assetId)?.name
+    } else if (item.kind === 'page') {
+      sourceName = project?.pages.find((page) => page.id === item.pageId)?.name
+    }
+    const assetId = outputAsset(item)
+    return {
+      type: 'ref',
+      id: item.id,
+      kind: item.kind,
+      name: item.title || sourceName || elementLabels[item.kind],
+      thumbnailUrl: assetId ? assetUrl(assetId) : undefined,
+    }
+  })
 })
 const byId = computed(() => new Map(elements.value.map((item) => [item.id, item])))
 const isPendingHere = computed(() => pending.value?.conversationId === activeId.value)
@@ -366,7 +349,7 @@ async function send(): Promise<void> {
         props.selectedId && byId.value.has(props.selectedId) ? props.selectedId : undefined,
       contextIds: context,
       model: model.value.trim(),
-      mode: 'edit',
+      mode: readOnly.value ? 'ask' : 'edit',
       skills: selectedSkills.map(({ name, prompt }) => ({ name, prompt })),
       messages: [
         ...thread.lines
@@ -639,6 +622,7 @@ function openSettings() {
     <AgentComposer
       :key="activeId"
       ref="composer"
+      v-model:read-only="readOnly"
       :draft="conversation.draft"
       :elements="elements"
       :skills="skills"

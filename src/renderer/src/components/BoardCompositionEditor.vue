@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
+  Focus,
+  Contrast,
+  ScanLine,
   CircleCheck,
   Eraser,
   Layers3,
@@ -14,9 +17,12 @@ import {
   Type,
 } from 'lucide-vue-next'
 import { isLayerLocked, subtreeIds } from '../../../shared/layers'
+import { composition, type CompositionTool } from '../board/composition-context'
 import { renameRequest } from '../context-menu'
 import { execute, page, placeAsset as addAssetLayer, selected, state } from '../editor'
 import { copyLayer, duplicateLayer, pasteLayers } from '../layer-clipboard'
+import CompositionCreateTools from './CompositionCreateTools.vue'
+import PrintPage from './PrintPage.vue'
 import PageCanvas from './PageCanvas.vue'
 
 const props = defineProps<{
@@ -27,12 +33,17 @@ const props = defineProps<{
   toolbarHost?: HTMLElement
   layersOpen?: boolean
 }>()
-const emit = defineEmits<{ close: []; toggleLayers: [] }>()
+const emit = defineEmits<{
+  close: []
+  focusMode: []
+  frame: [actual?: boolean]
+  toggleLayers: []
+}>()
 const assetMime = 'application/x-chiyo-asset'
 
+const valueCheck = ref(false)
 const root = ref<HTMLElement>()
 const canvas = ref<InstanceType<typeof PageCanvas>>()
-const tool = ref('select')
 const pageIsActive = computed(() => page.value?.id === props.pageId)
 const layer = computed(() => (pageIsActive.value ? selected.value : undefined))
 const locked = computed(
@@ -70,7 +81,7 @@ const tools = [
   { id: 'pen', key: 'p', label: '黑笔 (P)', icon: PenLine },
   { id: 'white', key: 'e', label: '白笔 (E)', icon: Eraser },
   { id: 'annotate', key: 'a', label: '批注 (A)', icon: MapPin },
-]
+] as const
 
 const availableTools = computed(() =>
   tools.filter((entry) => {
@@ -85,17 +96,25 @@ const availableTools = computed(() =>
 )
 
 watch(availableTools, (entries) => {
-  if (!entries.some((entry) => entry.id === tool.value)) {
-    tool.value = 'select'
+  if (!entries.some((entry) => entry.id === composition.tool)) {
+    composition.tool = 'select'
   }
 })
 
-function chooseTool(id: string): void {
+watch(
+  () => composition.focusMode,
+  (focused, previous) => {
+    if (previous && !focused) root.value?.focus({ preventScroll: true })
+  },
+  { flush: 'post' },
+)
+
+function chooseTool(id: CompositionTool): void {
   if (state.value?.busy || !pageIsActive.value) {
     return
   }
   canvas.value?.cancelGesture()
-  tool.value = id
+  composition.tool = id
   root.value?.focus({ preventScroll: true })
 }
 
@@ -110,10 +129,14 @@ function handleKey(event: KeyboardEvent): void {
     event.preventDefault()
     event.stopPropagation()
     if (typing) {
+      if (target instanceof HTMLInputElement && target.type === 'number') {
+        target.value = String(composition.splitGap)
+      }
       target.blur()
       root.value?.focus({ preventScroll: true })
     } else if (!canvas.value?.cancelGesture()) {
-      emit('close')
+      if (composition.focusMode) emit('focusMode')
+      else emit('close')
     }
     return
   }
@@ -168,6 +191,7 @@ function dragOver(event: DragEvent): void {
   if (event.dataTransfer?.types.includes(assetMime)) {
     event.preventDefault()
     event.stopPropagation()
+    canvas.value?.hoverAsset(event.clientX, event.clientY)
     event.dataTransfer.dropEffect = 'copy'
   }
 }
@@ -179,18 +203,36 @@ function dropAsset(event: DragEvent): void {
   }
   event.preventDefault()
   event.stopPropagation()
-  void placeAsset(id)
+  void placeAsset(id, event.clientX, event.clientY)
 }
 
-async function placeAsset(id: string): Promise<boolean> {
+async function placeAsset(
+  id: string,
+  clientX: number,
+  clientY: number,
+  viewId?: string,
+): Promise<boolean> {
   if (!pageIsActive.value) {
     return false
   }
   const asset = state.value?.project.assets.find((entry) => entry.id === id)
-  return asset ? addAssetLayer(asset, activePanel.value ?? layer.value) : false
+  const panel = canvas.value?.hoverAsset(clientX, clientY)
+  canvas.value?.hoverAsset()
+  return asset
+    ? addAssetLayer(
+        asset,
+        panel ?? null,
+        asset.referenceViews?.find((v) => v.id === viewId),
+        undefined,
+        canvas.value?.point({ clientX, clientY }),
+      )
+    : false
 }
 
-defineExpose({ placeAsset })
+function hoverAsset(x?: number, y?: number) {
+  canvas.value?.hoverAsset(x, y)
+}
+defineExpose({ placeAsset, hoverAsset })
 
 onMounted(() => root.value?.focus({ preventScroll: true }))
 </script>
@@ -205,21 +247,36 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
     @pointerdown.stop
     @dblclick.stop
     @contextmenu.stop
+    @dragleave="hoverAsset()"
     @dragover="dragOver"
     @drop="dropAsset"
     @keydown="handleKey"
   >
     <PageCanvas
       ref="canvas"
-      v-model:tool="tool"
+      v-model:tool="composition.tool"
       class="composition-artwork"
       :zoom="zoom"
       :board-zoom="boardZoom"
-      :show-guides="false"
-      :split-gap="20"
-      embedded
+      :show-guides="composition.showGuides"
+      :split-gap="composition.splitGap"
     />
 
+    <Teleport to="body"
+      ><aside
+        v-if="composition.focusMode && valueCheck && page"
+        class="value-check"
+      >
+        <button
+          title="关闭黑白缩略检查"
+          @click="valueCheck = false"
+        >
+          ×</button
+        ><PrintPage
+          :page="page"
+          view="final"
+        /></aside
+    ></Teleport>
     <Teleport
       v-if="toolbarHost"
       :to="toolbarHost"
@@ -231,13 +288,14 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
         @wheel.stop
         @keydown="handleKey"
       >
+        <CompositionCreateTools />
         <button
           v-for="entry in tools"
           :key="entry.id"
           type="button"
           :aria-label="entry.label"
           :title="entry.label"
-          :aria-pressed="tool === entry.id"
+          :aria-pressed="composition.tool === entry.id"
           :disabled="state?.busy || !availableTools.includes(entry)"
           @click="chooseTool(entry.id)"
         >
@@ -256,6 +314,59 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
           <Layers3 :size="16" />
         </button>
         <button
+          aria-label="聚焦精修"
+          data-tooltip="聚焦精修"
+          :aria-pressed="composition.focusMode"
+          @click="emit('focusMode')"
+        >
+          <Focus :size="16" />
+        </button>
+        <template v-if="composition.focusMode"
+          ><button
+            aria-label="黑白缩略检查"
+            title="黑白缩略检查"
+            :aria-pressed="valueCheck"
+            @click="valueCheck = !valueCheck"
+          >
+            <Contrast :size="16" />
+          </button>
+          <button
+            aria-label="安全框与出血线"
+            data-tooltip="安全框与 3 mm 出血参考线"
+            :aria-pressed="composition.showGuides"
+            @click="composition.showGuides = !composition.showGuides"
+          >
+            <ScanLine :size="16" />
+          </button>
+          <button
+            class="text-control"
+            @click="emit('frame', true)"
+          >
+            100%
+          </button>
+          <button
+            class="text-control"
+            @click="emit('frame')"
+          >
+            适配
+          </button>
+          <label
+            >格距
+            <input
+              type="number"
+              min="0"
+              max="100"
+              aria-label="切格间距"
+              :value="composition.splitGap"
+              @change="
+                composition.splitGap = Math.max(
+                  0,
+                  Math.min(100, Number(($event.target as HTMLInputElement).value)),
+                )
+              "
+          /></label>
+        </template>
+        <button
           type="button"
           class="finish-composition"
           aria-label="结束构图编辑"
@@ -270,6 +381,32 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
 </template>
 
 <style scoped lang="less">
+.value-check {
+  position: fixed;
+  right: 18px;
+  bottom: 64px;
+  width: 106px;
+  z-index: 30;
+  pointer-events: none;
+}
+
+.value-check svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 152px;
+  filter: grayscale(1) contrast(1.5);
+}
+
+.value-check button {
+  position: absolute;
+  right: 0;
+  top: -22px;
+  height: 22px;
+  min-height: 0;
+  pointer-events: auto;
+}
+
 .board-composition-editor {
   position: relative;
   width: 100%;
@@ -312,5 +449,23 @@ onMounted(() => root.value?.focus({ preventScroll: true }))
 .composition-controls .finish-composition {
   margin-left: 3px;
   color: var(--accent);
+}
+
+.composition-controls .text-control {
+  width: auto;
+  padding: 0 6px;
+}
+
+.composition-controls label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.composition-controls input {
+  width: 52px;
 }
 </style>

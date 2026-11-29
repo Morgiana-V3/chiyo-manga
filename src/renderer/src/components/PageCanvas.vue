@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { anchoredLayer } from '../../../shared/tail-anchor'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { resolvedArtwork } from '../../../shared/layers'
+import { sharedGutters, adjustGutter, type SharedGutter } from '../../../shared/shared-gutter'
+import { imageViewport } from '../../../shared/regions'
 import { annotationHitPanel } from '../../../shared/annotations'
 import { defaultTail } from '../../../shared/balloon-geometry'
 import { makeLayer, type Layer, type Page } from '../../../shared/model'
@@ -16,8 +18,8 @@ import {
   showAnnotations,
   state,
 } from '../editor'
+import { bindingEdge } from '../../../shared/book-spreads'
 import { draftFrame } from '../../../shared/draft-studio'
-import { renderWorkspacePage } from '../print-page'
 import LayerVisual from './LayerVisual.vue'
 import PanelClips from './PanelClips.vue'
 import LayerArtwork from './LayerArtwork.vue'
@@ -35,33 +37,22 @@ import {
   visibleLocalBounds,
   type Point,
 } from '../../../shared/panel-geometry'
-import { useCanvasViewport } from '../canvas-viewport'
+import type { CompositionTool } from '../board/composition-context'
 
 const props = defineProps<{
-  tool: string
+  tool: CompositionTool
   zoom: number
   showGuides: boolean
   splitGap: number
-  embedded?: boolean
   boardZoom?: number
 }>()
 const emit = defineEmits<{
-  'update:zoom': [value: number]
-  'update:tool': [value: string]
-  'hand-active': [value: boolean]
+  'update:tool': [value: CompositionTool]
 }>()
 
+const annotationOverlay = ref<InstanceType<typeof AnnotationOverlay>>()
 const canvas = ref<SVGSVGElement>()
 const viewport = ref<HTMLElement>()
-const navigation = useCanvasViewport(
-  viewport,
-  () => props.zoom,
-  () => props.tool,
-  (value) => emit('update:zoom', value),
-  !props.embedded,
-)
-watch(navigation.hand, (value) => emit('hand-active', value), { immediate: true })
-
 const preview = ref<Layer>()
 let moveFrame = 0
 let pendingMove: PointerEvent | undefined
@@ -75,27 +66,35 @@ const gesture = ref<{
   revision: number
   handle?: ShapeHandle
   resizeHandle?: 'nw' | 'ne' | 'se' | 'sw'
+  gutter?: SharedGutter
+  delta?: number
   end?: Point
 }>()
 
+const gutterLayers = ref<Layer[]>()
 const layers = computed(() => {
   if (!page.value || !state.value) {
     return []
   }
-  if (!preview.value) {
-    return page.value.layers
-  }
-  const next = {
-    ...page.value,
-    layers: page.value.layers.map((l) => (l.id === preview.value?.id ? preview.value : l)),
-  }
-  return next.layers.map((l) => anchoredLayer(next, state.value!.project.assets, l))
+  let source = page.value.layers
+  if (gesture.value?.gutter && gutterLayers.value) source = gutterLayers.value
+  else if (preview.value)
+    source = source.map((l) => (l.id === preview.value?.id ? preview.value : l))
+  return resolvedArtwork({ ...page.value, layers: source }, state.value.project.assets, 'final')
 })
 
-const selection = computed(() =>
-  preview.value
-    ? (layers.value.find((l) => l.id === preview.value?.id) ?? preview.value)
-    : selected.value,
+const selection = computed(() => {
+  const id = preview.value?.id ?? selected.value?.id
+  return layers.value.find((l) => l.id === id) ?? preview.value ?? selected.value
+})
+// Draft artwork can still be inspected from the layer tree without entering the final render.
+const selectedDraft = computed(() =>
+  selection.value &&
+  !layers.value.some((l) => l.id === selection.value?.id) &&
+  !gesture.value?.mode &&
+  selection.value.draft
+    ? selection.value
+    : undefined,
 )
 const selectionBounds = computed(() =>
   selection.value && selection.value.kind !== 'group'
@@ -114,13 +113,27 @@ const selectionHandles = computed(() => {
     { id: 'sw' as const, x: b.minX, y: b.maxY, cursor: 'nesw-resize' },
   ]
 })
+// Three millimetres of artwork inside the outer paper edge form the bleed area.
+const trimInset = computed(() => Math.round(((page.value?.dpi ?? 300) * 3) / 25.4))
+// Allow 6 mm inside the trim edge for the fold, capped on unusually small pages.
+const spineGuide = computed(() => {
+  if (!props.showGuides || !state.value || !page.value) return
+  const edge = bindingEdge(state.value.project, page.value.id)
+  if (!edge) return
+  const width = Math.min(page.value.width / 2, trimInset.value + (6 * page.value.dpi) / 25.4)
+  return {
+    x: edge === 'left' ? 0 : page.value.width - width,
+    width,
+    line: edge === 'left' ? width : page.value.width - width,
+  }
+})
 const panels = computed(() => layers.value.filter((layer) => layer.kind === 'panel'))
 const svgWidth = computed(() => (page.value?.width ?? 1200) * props.zoom)
 const svgHeight = computed(() => (page.value?.height ?? 1800) * props.zoom)
 const interactionZoom = computed(() => props.zoom * (props.boardZoom ?? 1))
-const clipPrefix = computed(() => (props.embedded ? `inline-${page.value?.id}-` : 'clip-'))
+const clipPrefix = computed(() => `inline-${page.value?.id}-`)
 
-function point(event: MouseEvent | PointerEvent): DOMPoint {
+function point(event: { clientX: number; clientY: number }): DOMPoint {
   const matrix = canvas.value?.getScreenCTM()
   if (!matrix) {
     return new DOMPoint()
@@ -128,6 +141,91 @@ function point(event: MouseEvent | PointerEvent): DOMPoint {
   return new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
 }
 
+const splitPreview = computed(() => {
+  const g = gesture.value
+  if (g?.mode !== 'knife' || !g.layer || !g.end) return []
+  try {
+    return splitPanel(g.layer, [g.startX, g.startY], g.end, props.splitGap).map((r) =>
+      r.map(([x, y]) => [x * g.layer!.width, y * g.layer!.height].join(',')).join(' '),
+    )
+  } catch {
+    return []
+  }
+})
+const gutters = computed(() => (page.value ? sharedGutters(page.value.layers) : []))
+const dropPanel = ref<Layer>()
+const framing = ref<string>()
+function hoverAsset(clientX?: number, clientY?: number) {
+  dropPanel.value = undefined
+  if (clientX === undefined || clientY === undefined || !page.value) return
+  const p = point({ clientX, clientY })
+  dropPanel.value = annotationHitPanel(page.value, p.x, p.y)?.panel
+  return dropPanel.value
+}
+function beginGutter(e: PointerEvent, g: SharedGutter) {
+  if (e.button || !page.value || !state.value || state.value.busy) return
+  try {
+    gutterLayers.value = adjustGutter(
+      page.value.layers,
+      g.before,
+      g.after,
+      g.axis,
+      0,
+      gutters.value,
+    )
+  } catch (err) {
+    notice.value = String(err)
+    return
+  }
+  const p = point(e)
+  canvas.value?.setPointerCapture(e.pointerId)
+  window.chiyo.setEditing(true)
+  gesture.value = {
+    mode: 'gutter',
+    gutter: g,
+    delta: 0,
+    pageId: page.value.id,
+    startX: p.x,
+    startY: p.y,
+    revision: state.value.project.revision,
+  }
+}
+function beginFraming(e: MouseEvent) {
+  if (props.tool !== 'select') return
+  const id = (e.target as Element).closest('[data-layer]')?.getAttribute('data-layer')
+  const l = page.value?.layers.find((l) => l.id === id)
+  if (l?.kind === 'image' && l.parentId && !isLayerLocked(page.value!.layers, l)) {
+    framing.value = framing.value === id ? undefined : id!
+    if (framing.value) notice.value = '拖动平移取景，按住 Shift 拖动缩放，双击结束'
+  }
+}
+function crop(layer: Layer, start: Point, end: Point, zoom: boolean): Layer['sourceCrop'] {
+  const asset = state.value?.project.assets.find((a) => a.id === layer.assetId)
+  if (!asset) return layer.sourceCrop
+  const v = imageViewport(layer, asset)
+  const scale = Math.max(layer.width / v.width, layer.height / v.height)
+  const a = localPoint(layer, start)
+  const b = localPoint(layer, end)
+  const factor = zoom ? Math.exp(Math.min(5, Math.max(-5, ((b[1] - a[1]) / layer.height) * 2))) : 1
+  const max = Math.min((asset.width * scale) / layer.width, (asset.height * scale) / layer.height)
+  const f = Math.min(max, Math.max(0.01, factor))
+  const w = (f * layer.width) / scale
+  const h = (f * layer.height) / scale
+  const x = Math.max(
+    0,
+    Math.min(asset.width - w, v.x + v.width / 2 - w / 2 - (zoom ? 0 : (b[0] - a[0]) / scale)),
+  )
+  const y = Math.max(
+    0,
+    Math.min(asset.height - h, v.y + v.height / 2 - h / 2 - (zoom ? 0 : (b[1] - a[1]) / scale)),
+  )
+  return [
+    x / asset.width,
+    y / asset.height,
+    Math.min(1, (x + w) / asset.width),
+    Math.min(1, (y + h) / asset.height),
+  ]
+}
 function flushMove(): void {
   cancelAnimationFrame(moveFrame)
   moveFrame = 0
@@ -187,13 +285,6 @@ function menu(event: MouseEvent): void {
     openMenu(event, [
       ...annotationItems,
       pasteMenuItem(),
-      ...(!props.embedded
-        ? [
-            { label: '适合窗口', shortcut: 'Ctrl+0', run: navigation.fit },
-            { label: '实际大小 · 100%', shortcut: 'Ctrl+1', run: () => navigation.setZoom(1) },
-            { label: '抓手工具', shortcut: 'H', run: () => emit('update:tool', 'hand') },
-          ]
-        : []),
       { label: '选择工具', shortcut: 'V', run: () => emit('update:tool', 'select') },
     ])
   }
@@ -300,6 +391,16 @@ function down(event: PointerEvent, layer?: Layer, resize = false): void {
       window.chiyo.setEditing(false)
       return
     }
+    if (
+      page.value.layers.some(
+        (l) =>
+          l.parentId === target.id && (l.kind === 'group' || isLayerLocked(page.value!.layers, l)),
+      )
+    ) {
+      notice.value = '请先解锁格内图层或移出裁切文件夹，再切分画格'
+      window.chiyo.setEditing(false)
+      return
+    }
     preview.value = JSON.parse(JSON.stringify(target))
     gesture.value = {
       mode: 'knife',
@@ -329,8 +430,10 @@ function down(event: PointerEvent, layer?: Layer, resize = false): void {
     window.chiyo.setEditing(false)
     return
   }
+  let mode = resize ? 'resize' : 'move'
+  if (layer.id === framing.value) mode = event.shiftKey ? 'frame-zoom' : 'frame-pan'
   gesture.value = {
-    mode: resize ? 'resize' : 'move',
+    mode,
     pageId: currentPageId,
     startX: location.x,
     startY: location.y,
@@ -405,6 +508,24 @@ function applyMove(event: PointerEvent): void {
     return
   }
   const location = point(event)
+  if (current.gutter && page.value) {
+    const { axis, before, after } = current.gutter
+    const delta = axis === 'x' ? location.x - current.startX : location.y - current.startY
+    try {
+      gutterLayers.value = adjustGutter(
+        page.value.layers,
+        before,
+        after,
+        axis,
+        delta,
+        gutters.value,
+      )
+      current.delta = delta
+    } catch {
+      /* Keep the last valid frame. */
+    }
+    return
+  }
   if (current.mode === 'annotate') {
     current.end = [location.x, location.y]
     return
@@ -414,7 +535,14 @@ function applyMove(event: PointerEvent): void {
   }
   const deltaX = location.x - current.startX
   const deltaY = location.y - current.startY
-  if (current.mode === 'knife') {
+  if (current.mode.startsWith('frame-')) {
+    preview.value.sourceCrop = crop(
+      current.layer,
+      [current.startX, current.startY],
+      [location.x, location.y],
+      current.mode === 'frame-zoom',
+    )
+  } else if (current.mode === 'knife') {
     let end: Point = [location.x, location.y]
     if (event.shiftKey) {
       end =
@@ -459,6 +587,7 @@ async function up(event: PointerEvent): Promise<void> {
     return
   }
   gesture.value = undefined
+  gutterLayers.value = undefined
   if (canvas.value?.hasPointerCapture(event.pointerId)) {
     canvas.value.releasePointerCapture(event.pointerId)
   }
@@ -512,6 +641,23 @@ async function up(event: PointerEvent): Promise<void> {
     return
   }
 
+  if (current.gutter) {
+    const { before, after, axis } = current.gutter
+    if (current.delta)
+      await execute(
+        {
+          type: 'panel.adjust-gutter',
+          pageId: current.pageId,
+          before,
+          after,
+          axis,
+          delta: current.delta,
+        },
+        current.revision,
+      )
+    window.chiyo.setEditing(false)
+    return
+  }
   if (!result || !current.layer) {
     preview.value = undefined
     window.chiyo.setEditing(false)
@@ -549,6 +695,8 @@ async function up(event: PointerEvent): Promise<void> {
           outline: result.outline,
           tails: result.tails,
           lobes: result.lobes,
+          motion: result.motion,
+          soundCurve: result.soundCurve,
         },
       })
     }
@@ -615,7 +763,9 @@ async function up(event: PointerEvent): Promise<void> {
       type: 'layer.update',
       pageId: current.pageId,
       id: result.id,
-      patch: { x: result.x, y: result.y, width: result.width, height: result.height },
+      patch: current.mode.startsWith('frame-')
+        ? { sourceCrop: result.sourceCrop, followArtVersion: false }
+        : { x: result.x, y: result.y, width: result.width, height: result.height },
     })
   }
   preview.value = undefined
@@ -628,10 +778,12 @@ function cancel(): void {
   pendingMove = undefined
   window.chiyo.setEditing(false)
   gesture.value = undefined
+  gutterLayers.value = undefined
   preview.value = undefined
 }
 
 function cancelGesture(): boolean {
+  if (annotationOverlay.value?.cancelGesture()) return true
   if (!gesture.value) {
     return false
   }
@@ -639,26 +791,7 @@ function cancelGesture(): boolean {
   return true
 }
 
-async function exportPage(): Promise<void> {
-  await run(async () => {
-    const image = await renderWorkspacePage(state.value?.project.pages, page.value?.id)
-    const path = await window.chiyo.exportPng(image)
-    if (path) {
-      notice.value = `已导出：${path}`
-    }
-  })
-}
-
-function escape(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    cancel()
-  }
-}
-
 onMounted(() => {
-  if (props.embedded) {
-    return
-  }
   window.chiyoFrontendError = () => error.value
   window.chiyoCanvasPoints = (points) => {
     const matrix = canvas.value?.getScreenCTM()
@@ -680,32 +813,21 @@ onMounted(() => {
     }
     return projected.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }))
   }
-  window.addEventListener('keydown', escape)
 })
 
 onUnmounted(() => {
   cancel()
-  window.removeEventListener('keydown', escape)
+  delete (window as Partial<Window>).chiyoCanvasPoints
 })
 
-defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, cancelGesture })
+defineExpose({ cancelGesture, hoverAsset, point })
 </script>
 
 <template>
   <div
     ref="viewport"
-    class="canvas-viewport"
-    :class="{
-      drawing: tool !== 'select',
-      'hand-tool': navigation.hand.value,
-      panning: !!navigation.pan.value,
-      'embedded-viewport': embedded,
-    }"
-    @pointerdown.capture="navigation.beginPan"
-    @pointermove="navigation.movePan"
-    @pointerup="navigation.endPan"
-    @pointercancel="navigation.endPan"
-    @lostpointercapture="navigation.endPan"
+    class="canvas-viewport embedded-viewport"
+    :class="{ drawing: tool !== 'select' }"
     @auxclick.middle.prevent
     @contextmenu="menu"
   >
@@ -715,7 +837,7 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
       :style="{
         width: `${svgWidth}px`,
         height: `${svgHeight}px`,
-        transform: embedded ? 'translate(-50%, -50%)' : navigation.paperTransform.value,
+        transform: 'translate(-50%, -50%)',
       }"
     >
       <svg
@@ -725,6 +847,7 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
         :height="svgHeight"
         :viewBox="`0 0 ${page.width} ${page.height}`"
         aria-label="漫画页面画布"
+        @dblclick="beginFraming"
         @pointerdown="down($event)"
         @pointermove="move"
         @pointerup="up"
@@ -739,6 +862,12 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
           :panels="panels"
           :prefix="clipPrefix"
         />
+        <LayerArtwork
+          :layers="layers"
+          :clip-prefix="clipPrefix"
+          interactive
+          @down="down"
+        />
         <rect
           v-if="showGuides"
           data-editor-only="true"
@@ -752,16 +881,52 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
           stroke-dasharray="8 8"
           pointer-events="none"
         />
-        <LayerArtwork
-          :layers="layers"
-          :clip-prefix="clipPrefix"
-          interactive
-          @down="down"
+        <rect
+          v-if="showGuides"
+          data-editor-only="true"
+          :x="trimInset"
+          :y="trimInset"
+          :width="page.width - 2 * trimInset"
+          :height="page.height - 2 * trimInset"
+          fill="none"
+          stroke="#638aab"
+          stroke-dasharray="12 8"
+          pointer-events="none"
         />
+        <g
+          v-if="spineGuide"
+          data-editor-only="true"
+          pointer-events="none"
+          aria-label="装订中缝安全带"
+        >
+          <rect
+            :x="spineGuide.x"
+            y="0"
+            :width="spineGuide.width"
+            :height="page.height"
+            fill="#bd996d"
+            fill-opacity="0.08"
+          />
+          <line
+            :x1="spineGuide.line"
+            :x2="spineGuide.line"
+            y1="0"
+            :y2="page.height"
+            stroke="#a98962"
+            stroke-dasharray="5 6"
+            vector-effect="non-scaling-stroke"
+          />
+        </g>
         <LayerVisual
           v-if="preview && (gesture?.mode === 'create' || gesture?.mode === 'draw')"
           :layer="preview"
           data-editor-only="true"
+        />
+        <LayerVisual
+          v-if="selectedDraft && selectedDraft.visible"
+          :layer="selectedDraft"
+          data-editor-only="true"
+          pointer-events="none"
         />
         <RegionOverlay
           v-if="selection?.kind === 'image' && activeRegion"
@@ -771,10 +936,40 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
           :inverted="activeRegion.inverted"
           :zoom="interactionZoom"
         />
+        <g
+          v-if="tool === 'select'"
+          data-editor-only="true"
+        >
+          <line
+            v-for="g in gutters"
+            :key="g.before + g.after + g.axis"
+            class="gutter-guide"
+            :x1="g.axis === 'x' ? g.middle : g.start"
+            :x2="g.axis === 'x' ? g.middle : g.end"
+            :y1="g.axis === 'y' ? g.middle : g.start"
+            :y2="g.axis === 'y' ? g.middle : g.end"
+            :stroke-width="Math.min(8 / interactionZoom, 12)"
+            :style="{ cursor: g.axis === 'x' ? 'col-resize' : 'row-resize' }"
+            @pointerdown.stop="beginGutter($event, g)"
+          />
+        </g>
+        <polygon
+          v-if="dropPanel"
+          data-editor-only="true"
+          :transform="`translate(${dropPanel.x} ${dropPanel.y}) rotate(${dropPanel.rotation} ${dropPanel.width / 2} ${dropPanel.height / 2})`"
+          :points="panelPoints(dropPanel)"
+          fill="#e87ca018"
+          stroke="#e87ca0"
+          :stroke-width="3 / interactionZoom"
+          pointer-events="none"
+        />
         <ShapeHandles
           v-if="
             selection &&
-            tool === 'nodes' &&
+            (tool === 'nodes' ||
+              (tool === 'select' &&
+                (selection.soundCurve ||
+                  (selection.kind === 'effect' && selection.effect === 'action')))) &&
             isLayerVisible(layers, selection) &&
             !isLayerLocked(layers, selection)
           "
@@ -801,6 +996,15 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
           data-editor-only="true"
           pointer-events="none"
         >
+          <polygon
+            v-for="(pts, i) in splitPreview"
+            :key="i"
+            :points="pts"
+            :transform="`translate(${gesture.layer!.x} ${gesture.layer!.y}) rotate(${gesture.layer!.rotation} ${gesture.layer!.width / 2} ${gesture.layer!.height / 2})`"
+            fill="none"
+            stroke="#db7690"
+            :stroke-width="1 / interactionZoom"
+          />
           <line
             :x1="gesture.startX"
             :y1="gesture.startY"
@@ -872,6 +1076,7 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
         </g>
         <AnnotationOverlay
           v-if="showAnnotations && page.annotations?.length"
+          ref="annotationOverlay"
           :page="page"
           :layers="layers"
           :zoom="interactionZoom"
@@ -883,6 +1088,16 @@ defineExpose({ fit: navigation.fit, setZoom: navigation.setZoom, exportPage, can
 </template>
 
 <style scoped lang="less">
+.gutter-guide {
+  stroke: transparent;
+  pointer-events: stroke;
+  transition: stroke 0.12s;
+}
+
+.gutter-guide:hover {
+  stroke: #db769088;
+}
+
 .embedded-viewport {
   overflow: clip;
   width: 100%;

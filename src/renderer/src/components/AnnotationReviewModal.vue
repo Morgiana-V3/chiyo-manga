@@ -1,14 +1,19 @@
 <script setup lang="ts">
+import { allBoardItems, cardImageId, isGenerationCard } from '../../../shared/board'
+import { execute, error } from '../editor'
 import { computed, onMounted, ref, watch } from 'vue'
 import { Check, RefreshCw, Columns2, SlidersHorizontal, X } from 'lucide-vue-next'
 import type { PageAnnotation } from '../../../shared/annotations'
+import { useAnimatedDialog } from '../backdrop-close'
 import { renderPanelInk } from '../print-page'
-import { adoptAnnotationCandidate, assetUrl, enqueueAnnotations, page, state } from '../editor'
+import { adoptAnnotationCandidate, assetUrl, enqueueAnnotations, run, state } from '../editor'
 
-const props = defineProps<{ annotation: PageAnnotation }>()
+const props = defineProps<{ pageId: string; annotation: PageAnnotation }>()
 const emit = defineEmits<{ close: [] }>()
 
 const dialog = ref<HTMLDialogElement>()
+const page = computed(() => state.value?.project.pages.find((p) => p.id === props.pageId))
+const close = useAnimatedDialog(dialog, () => emit('close'))
 const viewMode = ref<'split' | 'slider'>('split')
 const slider = ref(50)
 const selectedCandidateId = ref(
@@ -68,27 +73,66 @@ watch(
   },
 )
 
-async function loadOriginal(): Promise<void> {
-  if (!page.value || !panel.value) {
-    return
-  }
-  loadingSource.value = true
-  try {
-    originalUrl.value = await renderPanelInk(page.value, panel.value)
-  } finally {
+const snapshotId = computed(
+  () =>
+    activeCandidate.value?.annotationResult?.sourceSnapshotAssetId ??
+    props.annotation.sourceSnapshotAssetId,
+)
+watch(
+  [snapshotId, () => props.pageId, () => props.annotation.panelId],
+  async ([snapshot], _, cleanup) => {
+    let current = true
+    cleanup(() => {
+      current = false
+    })
+    originalUrl.value = snapshot ? assetUrl(snapshot) : ''
     loadingSource.value = false
-  }
-}
+    if (snapshot || !page.value || !panel.value) return
+    const targetPage = page.value
+    const targetPanel = panel.value
+    loadingSource.value = true
+    await run(async () => {
+      const url = await renderPanelInk(targetPage, targetPanel)
+      if (current) originalUrl.value = url
+    })
+    if (current) loadingSource.value = false
+  },
+  { immediate: true },
+)
 
-async function adopt(): Promise<void> {
+const card = computed(
+  () => state.value && allBoardItems(state.value.project).find((c) => c.id === props.pageId),
+)
+const stale = computed(
+  () =>
+    card.value &&
+    isGenerationCard(card.value) &&
+    cardImageId(card.value) !== props.annotation.cardSource?.assetId,
+)
+async function adopt(switchDisplay = true): Promise<void> {
   if (!activeCandidate.value || adopting.value) {
     return
   }
   adopting.value = true
   try {
-    const ok = await adoptAnnotationCandidate(props.annotation.id, activeCandidate.value.id)
+    if (props.annotation.cardSource) {
+      await execute({
+        type: 'board.annotation.adopt',
+        cardId: props.pageId,
+        annotationId: props.annotation.id,
+        assetId: activeCandidate.value.id,
+        switchDisplay,
+      })
+      if (!error.value) close()
+      return
+    }
+    const ok = await adoptAnnotationCandidate(
+      props.annotation.id,
+      activeCandidate.value.id,
+      props.pageId,
+    )
     if (ok) {
-      emit('close')
+      close()
     }
   } finally {
     adopting.value = false
@@ -96,14 +140,11 @@ async function adopt(): Promise<void> {
 }
 
 async function rerun(): Promise<void> {
-  await enqueueAnnotations([props.annotation.id])
-  emit('close')
+  await enqueueAnnotations([props.annotation.id], props.pageId)
+  close()
 }
 
-onMounted(async () => {
-  dialog.value?.showModal()
-  await loadOriginal()
-})
+onMounted(() => dialog.value?.showModal())
 </script>
 
 <template>
@@ -111,12 +152,15 @@ onMounted(async () => {
     ref="dialog"
     class="review-dialog"
     aria-label="批注候选大图审稿对比"
-    @close.self="emit('close')"
+    @cancel.prevent="close()"
     @keydown.stop
   >
     <header class="review-header">
       <div>
-        <h2>批注 #{{ annotation.index }} · {{ panel?.name ?? '画格' }} 审稿对比</h2>
+        <h2>
+          批注 #{{ annotation.index }} ·
+          {{ card?.title ?? panel?.name ?? (annotation.cardSource ? '图片卡' : '画格') }} 审稿对比
+        </h2>
         <p class="muted">{{ annotation.prompt || '（无提示词）' }}</p>
       </div>
       <div class="header-tools">
@@ -138,7 +182,7 @@ onMounted(async () => {
           type="button"
           class="icon-button"
           aria-label="关闭审稿"
-          @click="emit('close')"
+          @click="close()"
         >
           <X :size="16" />
         </button>
@@ -167,12 +211,12 @@ onMounted(async () => {
       class="split-stage"
     >
       <figure>
-        <figcaption>当前格内墨稿</figcaption>
+        <figcaption>{{ snapshotId ? '提交时原图' : '当前格内墨稿' }}</figcaption>
         <div class="stage-frame">
           <img
             v-if="originalUrl"
             :src="originalUrl"
-            alt="当前格内墨稿"
+            alt="原格墨稿"
           />
           <span
             v-else
@@ -257,9 +301,18 @@ onMounted(async () => {
         <RefreshCw :size="14" />再生成一版
       </button>
       <div class="footer-right">
+        <template v-if="stale"
+          ><span>基于旧版本</span
+          ><button
+            :disabled="adopting"
+            @click="adopt(false)"
+          >
+            仅追加版本
+          </button></template
+        >
         <button
           type="button"
-          @click="emit('close')"
+          @click="close()"
         >
           暂不采用
         </button>
@@ -269,11 +322,15 @@ onMounted(async () => {
           :disabled="
             !activeCandidate || adopting || annotation.adoptedAssetId === activeCandidate.id
           "
-          @click="adopt"
+          @click="adopt(true)"
         >
           <Check :size="14" />
           {{
-            annotation.adoptedAssetId === activeCandidate?.id ? '当前版本已采用' : '采用此图到本格'
+            annotation.adoptedAssetId === activeCandidate?.id
+              ? '当前版本已采用'
+              : annotation.cardSource
+                ? '采用并展示'
+                : '采用此图到本格'
           }}
         </button>
       </div>
@@ -288,12 +345,12 @@ onMounted(async () => {
   overflow: auto;
   padding: 20px;
   color: #e7e3e7;
-  background: #232429;
-  border: 1px solid #4c4d56;
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: 10px;
 
   &::backdrop {
-    background: rgb(0 0 0 / 70%);
+    background: rgb(0 0 0 / 36%);
   }
 }
 

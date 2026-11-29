@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { defaultMotion, motionPath } from '../../../shared/motion-lines'
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import type { Layer } from '../../../shared/model'
 import { panelPoints } from '../../../shared/panel-geometry'
 import SoundVisual from './SoundVisual.vue'
@@ -8,6 +8,26 @@ import SceneBackdrop from './SceneBackdrop.vue'
 import BalloonVisual from './BalloonVisual.vue'
 import ImageArtwork from './ImageArtwork.vue'
 const props = defineProps<{ layer: Layer }>()
+const toneId = 'tone-' + useId()
+const rays = computed(() => {
+  const l = props.layer
+  if (l.kind !== 'effect' || l.effect !== 'focus') return []
+  const [cx, cy] = l.focusCenter ?? [0.5, 0.5]
+  return Array.from({ length: 50 }, (_, i) => {
+    const angle = ((i + 1) * Math.PI) / 25
+    const x = 0.5 + Math.cos(angle) / 2
+    const y = 0.5 + Math.sin(angle) / 2
+    const dx = x - cx
+    const dy = y - cy
+    const t = Math.min(1, (l.focusRadius ?? 0.22) / Math.max(1e-9, Math.hypot(dx, dy)))
+    return {
+      x1: (cx + t * dx) * l.width,
+      y1: (cy + t * dy) * l.height,
+      x2: x * l.width,
+      y2: y * l.height,
+    }
+  })
+})
 const padding = computed(() =>
   props.layer.kind === 'balloon' ? 14 : Math.min(12, props.layer.fontSize * 0.25),
 )
@@ -81,21 +101,21 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
     <template v-else-if="layer.kind === 'effect'">
       <defs
         ><pattern
-          :id="`tone-${layer.id}`"
-          width="10"
-          height="10"
+          :id="toneId"
+          :width="layer.toneSpacing ?? 10"
+          :height="layer.toneSpacing ?? 10"
           patternUnits="userSpaceOnUse"
           ><circle
-            cx="3"
-            cy="3"
-            r="2"
+            :cx="(layer.toneSpacing ?? 10) * 0.3"
+            :cy="(layer.toneSpacing ?? 10) * 0.3"
+            :r="layer.toneRadius ?? 2"
             :fill="layer.fill" /></pattern
       ></defs>
       <rect
         v-if="layer.effect === 'tone'"
         :width="layer.width"
         :height="layer.height"
-        :fill="`url(#tone-${layer.id})`"
+        :fill="`url(#${toneId})`"
       />
       <svg
         v-else-if="layer.effect === 'action'"
@@ -135,12 +155,9 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
         :stroke-width="layer.strokeWidth"
       >
         <line
-          v-for="index in 50"
-          :key="index"
-          :x1="layer.width / 2 + Math.cos((index * Math.PI) / 25) * layer.width * 0.22"
-          :y1="layer.height / 2 + Math.sin((index * Math.PI) / 25) * layer.height * 0.22"
-          :x2="layer.width / 2 + (Math.cos((index * Math.PI) / 25) * layer.width) / 2"
-          :y2="layer.height / 2 + (Math.sin((index * Math.PI) / 25) * layer.height) / 2"
+          v-for="(ray, i) in rays"
+          :key="i"
+          v-bind="ray"
         />
       </g>
     </template>

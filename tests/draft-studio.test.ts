@@ -1,14 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID, createHash } from 'node:crypto'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import sharp from 'sharp'
+import { randomUUID } from 'node:crypto'
 import { createProject, assetSchema, type Asset, type Project } from '../src/shared/model'
 import { applyAction } from '../src/shared/actions'
 import { draftFrame, editContext, isReference, panelSignature } from '../src/shared/draft-studio'
-import { cropEdited, editSize, openAIEdit, preparePanel } from '../src/main/panel-edit'
 function asset(kind: Asset['kind'], name: string) {
   const id = randomUUID()
   return assetSchema.parse({
@@ -85,73 +80,4 @@ test('作者锚定后按源像素划格，保留页外构图。旧生成结果�
   const modified = structuredClone(result)
   modified.pages[0].layers[1].width++
   assert.throws(() => editContext(modified, edit), /已改变/)
-})
-test('GPT 编辑只发送遮罩后的单格、所选设计与网点标尺，返图按原生尺寸验证，手动采用只更新本格', async () => {
-  const { base, person, style, result, pg, panel, edit } = setup()
-  const dir = await mkdtemp(join(tmpdir(), 'chiyo-panel-edit-'))
-  try {
-    const raster = await sharp({
-      create: { width: 512, height: 512, channels: 3, background: '#000' },
-    })
-      .png()
-      .toBuffer()
-    for (const a of [base, person, style]) await writeFile(join(dir, a.id), raster)
-    const pack = await preparePanel(result, edit, (id) => join(dir, id))
-    assert.deepEqual(
-      pack.pictures.map((p) => p.name),
-      ['01-panel.png', '02-character.png', '03-style.png', 'tone-guide.png'],
-    )
-    const { data, info } = await sharp(pack.pictures[0].data)
-      .removeAlpha()
-      .raw()
-      .toBuffer({ resolveWithObject: true })
-    assert.ok(info.width < 512 && info.height < 512)
-    assert.equal(
-      data[(Math.floor(info.height / 2) * info.width + Math.floor(info.width / 2)) * info.channels],
-      0,
-    )
-    assert.equal(data.at(-1), 255)
-    assert.equal(
-      pack.manifest.images[0].sha256,
-      createHash('sha256').update(pack.pictures[0].data).digest('hex'),
-    )
-    const ret = await sharp({
-      create: {
-        width: pack.output.width,
-        height: pack.output.height,
-        channels: 3,
-        background: '#999',
-      },
-    })
-      .png()
-      .toBuffer()
-    const returned = await openAIEdit('synthetic-test-key', pack, async (url, options) => {
-      assert.equal(url, 'https://api.openai.com/v1/images/edits')
-      const f = options!.body as FormData
-      assert.equal(f.getAll('image[]').length, 4)
-      assert.equal(f.get('model'), 'gpt-image-2')
-      assert.match(String(f.get('prompt')), /60 LPI/)
-      return new Response(JSON.stringify({ data: [{ b64_json: ret.toString('base64') }] }))
-    })
-    const image = await cropEdited(returned, pack.output)
-    const meta = await sharp(image).metadata()
-    assert.equal(meta.width, pack.output.innerWidth)
-    await assert.rejects(cropEdited(raster, pack.output), /返图是/)
-    const out = {
-      ...asset('artwork', '候选'),
-      panelEdit: edit,
-      width: meta.width!,
-      height: meta.height!,
-      libraryRole: 'work' as const,
-    }
-    result.assets.push(out)
-    assert.equal(pg.layers[2].assetId, base.id)
-    const adopted = applyAction(result, { type: 'draft.adopt', assetId: out.id })
-    assert.equal(adopted.pages[0].layers[2].assetId, out.id)
-    assert.equal(adopted.pages[0].layers[2].sourceCrop, undefined)
-    assert.deepEqual(adopted.pages[0].layers.slice(0, 2), [pg.layers[0], panel])
-    assert.throws(() => editSize(6000, 4000, 600, 400), /超出/)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
 })

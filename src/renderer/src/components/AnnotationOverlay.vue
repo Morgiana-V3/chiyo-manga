@@ -4,7 +4,7 @@ import type { PageAnnotation } from '../../../shared/annotations'
 import { panelPoints } from '../../../shared/panel-geometry'
 import type { Layer, Page } from '../../../shared/model'
 import {
-  reviewingAnnotationId,
+  reviewAnnotation,
   selectAnnotation,
   selectedAnnotationId,
   updateAnnotation,
@@ -171,9 +171,15 @@ async function endDrag(event: PointerEvent, annotation: PageAnnotation): Promise
 function openReview(annotation: PageAnnotation): void {
   selectAnnotation(annotation.id)
   if (annotation.candidateAssetIds.length) {
-    reviewingAnnotationId.value = annotation.id
+    reviewAnnotation(annotation.id, props.page.id)
   }
 }
+function cancelGesture() {
+  if (!dragging.value) return false
+  dragging.value = undefined
+  return true
+}
+defineExpose({ cancelGesture })
 </script>
 
 <template>

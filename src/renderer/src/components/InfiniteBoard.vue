@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { cardImageId } from '../../../shared/board'
 import {
   computed,
   nextTick,
@@ -14,7 +15,15 @@ import NaiV5ConfigModal from './NaiV5ConfigModal.vue'
 import { isGenerating, outputAsset, type V5ConfigTab } from '../board/nai-v5'
 import GptImageConfigModal from './GptImageConfigModal.vue'
 import type { GenerationCard } from '../../../shared/board'
-import { aiSettingsOpen, aiSettingsTab, run, execute, state } from '../editor'
+import {
+  aiSettingsOpen,
+  aiSettingsTab,
+  run,
+  execute,
+  state,
+  selectedAnnotationId,
+  selectAnnotation,
+} from '../editor'
 import { contextMenu } from '../context-menu'
 import BoardCard from '../board/BoardCard.vue'
 import BoardFloatingToolbar from '../board/BoardFloatingToolbar.vue'
@@ -29,6 +38,7 @@ import {
   type Point,
 } from '../board/board-items'
 import { boxStyle, guideCoordinates, enclosingBox, type BoardBox } from '../board/geometry'
+import { composition, setComposition } from '../board/composition-context'
 import { useBoardCamera } from '../board/use-board-camera'
 import { useBoardLayout } from '../board/use-board-layout'
 import { useBoardGestures, emptyImageTarget, inputTarget } from '../board/use-board-gestures'
@@ -152,15 +162,7 @@ const { exporting, exportItem, exportArea } = useBoardExport(
   displayBounds,
   () => props.workspaceName,
 )
-const commands = useBoardCommands(
-  model,
-  selection,
-  camera,
-  displayBounds,
-  openItem,
-  beginText,
-  (target, reference, source) => wires.value?.remember(target, reference, source),
-)
+const commands = useBoardCommands(model, selection, camera, displayBounds, openItem, beginText)
 const {
   addV5,
   addAsset,
@@ -180,6 +182,19 @@ const gestures = useBoardGestures(stage, model, layout, camera, selection, place
   openItem,
   placeElement,
   importImages,
+  editingImage: (item) => !!compositionId.value && !!cardImageId(item),
+  hoverImage: (x, y) => cards.get(compositionId.value ?? '')?.hoverAsset(x, y),
+  placeImage: async (item, x, y) => {
+    const assetId = cardImageId(item)
+    if (
+      !assetId ||
+      !document.elementsFromPoint(x, y).some((e) => e.matches('.composition-artwork'))
+    )
+      return false
+    return !!(await cards
+      .get(compositionId.value ?? '')
+      ?.placeAsset(assetId, x, y, item.kind === 'image' ? item.viewId : undefined))
+  },
   fillImage: commands.fillImage,
   exportArea,
 })
@@ -206,24 +221,6 @@ const {
   onDrop,
 } = gestures
 const { openStageMenu, openItemMenu } = useBoardMenus(model, selection, camera, commands, {
-  async quoteV5(item) {
-    const assetId = outputAsset(item)
-    const existing = items.value.find(
-      (entry) => entry.kind === 'image' && entry.assetId === assetId && !entry.viewId,
-    )
-    if (assetId && existing) {
-      emit('quoteToAi', [existing.id])
-      return
-    }
-    if (assetId) {
-      await extract(item, assetId)
-      if (selected.value?.kind === 'image' && selected.value.assetId === assetId) {
-        emit('quoteToAi', [selected.value.id])
-      }
-    } else {
-      emit('quotePrompt', itemTitle(item) + ' · ' + item.recipe.prompt)
-    }
-  },
   generate,
   extract,
   prepareMenu() {
@@ -261,6 +258,76 @@ function focusItem(item: CanvasItem, maximumZoom = 1.35) {
     flashItem(item.id),
   )
 }
+
+let savedFocus:
+  | {
+      zoom: number
+      pan: { x: number; y: number }
+      ids: string[]
+      pageId: string
+      layerId: string | null
+      annotationId?: string
+    }
+  | undefined
+function frameComposition(actual = false) {
+  const item = items.value.find((entry) => entry.id === compositionId.value)
+  const view = camera.visibleSize()
+  if (!item || item.kind !== 'page' || !view) return
+  const bounds = displayBounds(item)
+  const page = pageById(item.pageId)
+  if (!page) return
+  const scale = actual
+    ? 1 / Math.min((bounds.width - 2) / page.width, (bounds.height - 2) / page.height)
+    : Math.max(
+        0.05,
+        Math.min((view.width - 32) / bounds.width, (view.height - 164) / bounds.height),
+      )
+  camera.applyCamera(
+    scale,
+    {
+      x: view.left + view.width / 2 - (bounds.x + bounds.width / 2) * scale,
+      y: (view.height + 30) / 2 - (bounds.y + bounds.height / 2) * scale,
+    },
+    true,
+  )
+}
+function leaveFocus(animate = true, restoreSelection = true) {
+  const saved = savedFocus
+  if (!saved) return
+  savedFocus = undefined
+  composition.focusMode = false
+  composition.showGuides = false
+  camera.applyCamera(saved.zoom, saved.pan, animate)
+  if (restoreSelection && project.value?.activePageId === saved.pageId) {
+    setSelection(saved.ids.filter((id) => items.value.some((item) => item.id === id)))
+    const layerId = pageById(saved.pageId)?.layers.some((layer) => layer.id === saved.layerId)
+      ? saved.layerId
+      : null
+    if (project.value.selectedId !== layerId) void execute({ type: 'selection.set', id: layerId })
+    selectAnnotation(saved.annotationId)
+  }
+}
+function toggleFocus() {
+  if (savedFocus) {
+    leaveFocus()
+    return
+  }
+  if (!composition.pageId || !project.value) return
+  savedFocus = {
+    zoom: zoom.value,
+    pan: { ...pan.value },
+    ids: [...selectedIds.value],
+    pageId: composition.pageId,
+    layerId: project.value.selectedId,
+    annotationId: selectedAnnotationId.value,
+  }
+  composition.focusMode = true
+  composition.showGuides = true
+  frameComposition()
+}
+watch([stageSize, () => props.rightInset], () => {
+  if (composition.focusMode) frameComposition()
+})
 
 function onWheel(event: WheelEvent) {
   if (!drag.value && !area.value && !panning.value) {
@@ -306,6 +373,19 @@ watch(
     }
   },
   { immediate: true },
+)
+watch(
+  compositionId,
+  (id) => {
+    leaveFocus(true, false)
+    const item = items.value.find((entry) => entry.id === id)
+    setComposition(
+      id ? (props.boardId ?? 'default') : undefined,
+      id,
+      item?.kind === 'page' ? item.pageId : undefined,
+    )
+  },
+  { flush: 'sync' },
 )
 watch(editingComposition, (composition) => emit('editingComposition', composition), {
   flush: 'sync',
@@ -361,6 +441,10 @@ function placementPreview(
   kind?: PlacementKind,
   assetId?: string,
 ): void {
+  const editor = cards.get(compositionId.value ?? '')
+  if (assetId && document.elementFromPoint(clientX, clientY)?.closest('.composition-artwork'))
+    editor?.hoverAsset(clientX, clientY)
+  else editor?.hoverAsset()
   dropTargetId.value = assetId
     ? emptyImageTarget(document.elementFromPoint(clientX, clientY))
     : undefined
@@ -393,7 +477,7 @@ async function dropPlacement(
   }
   if (element.closest('.board-composition-editor')) {
     if (assetId && element.closest('.composition-artwork')) {
-      await cards.get(compositionId.value ?? '')?.placeAsset(assetId)
+      await cards.get(compositionId.value ?? '')?.placeAsset(assetId, clientX, clientY)
     }
     return
   }
@@ -469,7 +553,8 @@ async function openItem(item: CanvasItem, focus = true): Promise<void> {
 async function editComposition(id: string): Promise<void> {
   const item = items.value.find((entry) => entry.id === id)
   if (item?.kind === 'page') {
-    await openItem(item)
+    if (compositionId.value === id) focusItem(item)
+    else await openItem(item)
   }
 }
 
@@ -498,6 +583,8 @@ function onStageKey(event: KeyboardEvent): void {
       cancelArea()
     } else if (placement.value) {
       placement.value = undefined
+    } else if (composition.focusMode) {
+      leaveFocus()
     } else if (compositionId.value) {
       stopComposition()
     } else {
@@ -564,7 +651,11 @@ function toggleArea(): void {
 onMounted(() => {
   nodesReady.value = true
 })
-onBeforeUnmount(() => clearTimeout(flashTimer))
+onBeforeUnmount(() => {
+  leaveFocus(false, false)
+  setComposition()
+  clearTimeout(flashTimer)
+})
 function outlineMenu(event: MouseEvent, id: string) {
   const item = items.value.find((entry) => entry.id === id)
   if (item) {
@@ -573,6 +664,8 @@ function outlineMenu(event: MouseEvent, id: string) {
   }
 }
 defineExpose({
+  zoom,
+  leaveFocus,
   outlineMenu,
   fillFromAsset: commands.fillFromAsset,
   shiftViewport,
@@ -588,6 +681,15 @@ defineExpose({
   exportSelected,
   fit,
   focusElement,
+  focusSpread(left: string, right: string) {
+    const ids = [left, right]
+    const bounds = enclosingBox(
+      items.value.filter((item) => ids.includes(item.id)).map((item) => displayBounds(item)),
+    )
+    if (!bounds) return
+    setSelection(ids)
+    camera.focusBox(bounds, 0, 1.35)
+  },
   importImages,
   placementPreview,
   selectElement,
@@ -605,6 +707,7 @@ defineExpose({
       ref="stage"
       class="board-stage"
       :class="{
+        'is-focused': composition.focusMode,
         'is-wiring': wiring,
         'is-panning': panning,
         'is-pan-ready': panReady,
@@ -671,6 +774,8 @@ defineExpose({
             @select="selectElement(item.id)"
             @open="openItem(item, $event)"
             @menu="openItemMenu($event, item)"
+            @focus-mode="toggleFocus"
+            @frame="frameComposition"
             @close="stopComposition"
             @toggle-layers="emit('toggleLayers')"
           />

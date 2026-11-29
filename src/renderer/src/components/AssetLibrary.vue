@@ -279,7 +279,7 @@ function activateAsset(asset: Asset): void {
   }
 }
 
-function updateAsset(key: 'name' | 'notes' | 'kind', event: Event): void {
+function updateAsset(key: 'name' | 'notes', event: Event): void {
   if (!inspected.value) {
     return
   }
@@ -525,18 +525,14 @@ function importSelected(): void {
         /></label>
         <label
           >分类
-          <select
-            :value="inspected.kind"
-            @change="updateAsset('kind', $event)"
-          >
-            <option
-              v-for="kind in assetKinds"
-              :key="kind"
-              :value="kind"
-            >
-              {{ assetLabels[kind] }}
-            </option>
-          </select>
+          <AppSelect
+            aria-label="素材类别"
+            :model-value="inspected.kind"
+            :options="categories"
+            @update:model-value="
+              execute({ type: 'asset.update', id: inspected.id, patch: { kind: $event } })
+            "
+          />
         </label>
         <label
           >辨识特征<textarea
@@ -592,18 +588,14 @@ function importSelected(): void {
       </label>
       <label>
         分类
-        <select
-          :value="inspected.kind"
-          @change="updateAsset('kind', $event)"
-        >
-          <option
-            v-for="kind in assetKinds"
-            :key="kind"
-            :value="kind"
-          >
-            {{ assetLabels[kind] }}
-          </option>
-        </select>
+        <AppSelect
+          aria-label="素材类别"
+          :model-value="inspected.kind"
+          :options="categories"
+          @update:model-value="
+            execute({ type: 'asset.update', id: inspected.id, patch: { kind: $event } })
+          "
+        />
       </label>
       <label>
         辨识特征说明（发送给 GPT）

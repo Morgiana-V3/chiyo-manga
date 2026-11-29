@@ -83,7 +83,7 @@ function copyVariant(project: Project, source: Page, newPageId: string, name?: s
 }
 
 export function duplicateVariant(project: Project, source: Page, newPageId: string, name?: string) {
-  if (!source.variantGroupId) {
+  if (!source.variantGroupId && isAdoptedPage(source)) {
     source.variantGroupId = source.id
     source.adopted = true
   }
@@ -107,8 +107,21 @@ export function adoptVariant(project: Project, page: Page) {
   page.adopted = true
 }
 
-export function removeVariant(project: Project, page: Page) {
-  if (isAdoptedPage(page)) throw new Error('只能删除非采用的备选页')
+// A detached alternate has no group until it is adopted or paired again.
+export function withdrawPage(project: Project, page: Page) {
+  if (!isAdoptedPage(page)) return
+  const replacement = pageVariants(project, page).find((entry) => entry !== page)
+  if (replacement) adoptVariant(project, replacement)
+  else {
+    if (!project.pages.some((entry) => entry !== page && isAdoptedPage(entry)))
+      throw new Error('工程至少需要一个正式采用页')
+    delete page.variantGroupId
+    page.adopted = false
+  }
+}
+
+export function removePage(project: Project, page: Page) {
+  withdrawPage(project, page)
   project.pages.splice(project.pages.indexOf(page), 1)
   const siblings = page.variantGroupId ? pageVariants(project, page) : []
   if (siblings.length === 1) delete siblings[0].variantGroupId

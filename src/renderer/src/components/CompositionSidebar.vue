@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { creationOptions } from '../board/composition-create'
+import CompositionCreateTools from './CompositionCreateTools.vue'
+import ArtLayerInspector from './ArtLayerInspector.vue'
 import AppSelect from './AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import {
@@ -10,6 +13,7 @@ import {
   EyeOff,
   FolderPlus,
   LockKeyhole,
+  Settings2,
   Search,
   Trash2,
   UnlockKeyhole,
@@ -17,9 +21,23 @@ import {
 import { childrenOf, isLayerLocked, isLayerVisible, subtreeIds } from '../../../shared/layers'
 import type { Layer } from '../../../shared/model'
 import { openMenu, pasteMenuItem, renameRequest, type MenuItem } from '../context-menu'
-import { addFolder, addLayer, execute, page, selected, selectedAnnotation, state } from '../editor'
+import {
+  addFolder,
+  addLayer,
+  createAnnotationAt,
+  notice,
+  run,
+  execute,
+  page,
+  selected,
+  selectedAnnotation,
+  state,
+} from '../editor'
 import { canPasteLayers, copyLayer, duplicateLayer, pasteLayers } from '../layer-clipboard'
 import AnnotationInspector from './AnnotationInspector.vue'
+import BalloonInspector from './BalloonInspector.vue'
+import { panelVertices } from '../../../shared/panel-geometry'
+import { renderPrintPage } from '../print-page'
 import LayerTree from './LayerTree.vue'
 
 const props = defineProps<{
@@ -98,6 +116,63 @@ watch(
   },
 )
 
+const pageSettings = ref(false)
+watch(
+  () => annotation.value?.id,
+  (id) => {
+    if (id) pageSettings.value = false
+  },
+)
+watch(
+  () => props.editing?.pageId,
+  () => {
+    pageSettings.value = false
+  },
+)
+const pageFields = [
+  { key: 'width', label: '宽度 · px', min: 256, max: 6000 },
+  { key: 'height', label: '高度 · px', min: 256, max: 6000 },
+  { key: 'dpi', label: 'DPI', min: 72, max: 1200 },
+  { key: 'margin', label: '安全边距 · px', min: 0, max: 300 },
+] as const
+const shapes = [
+  { value: 'rectangle', label: '矩形' },
+  { value: 'slant', label: '斜格' },
+  { value: 'polygon', label: '自定义多边形' },
+] as const
+const clipOptions = computed(() => [
+  { value: '', label: '不裁切' },
+  ...(activePage.value?.layers
+    .filter((l) => l.kind === 'panel')
+    .map((l) => ({ value: l.id, label: l.name })) ?? []),
+])
+function valueOf(event: Event) {
+  return (event.target as HTMLInputElement).value
+}
+function setShape(shape: Layer['shape']) {
+  if (layer.value)
+    patch(shape === 'polygon' ? { shape, vertices: panelVertices(layer.value) } : { shape })
+}
+function addAnnotation(mode: 'local' | 'whole-panel') {
+  const panel = layer.value
+  if (panel?.kind === 'panel')
+    void createAnnotationAt(panel.x + panel.width / 2, panel.y + panel.height / 2, {
+      mode,
+      panelId: panel.id,
+    })
+}
+async function exportPng(panel?: Layer) {
+  const target = activePage.value
+  if (!target) return
+  await run(async () => {
+    const image = await renderPrintPage(target, panel, 'final')
+    const path = panel
+      ? await window.chiyo.exportPanelPng(image, target.name + '-' + panel.name)
+      : await window.chiyo.exportPng(image)
+    if (path) notice.value = '已导出：' + path
+  })
+}
+
 function rename(): void {
   if (layer.value && !locked.value && !disabled.value) {
     query.value = ''
@@ -155,6 +230,8 @@ function blankMenu(event: MouseEvent) {
     entries.push({
       label: '新建图层',
       children: [
+        { label: '拟声字', disabled: busy, children: creationOptions('sound') },
+        { label: '效果层', disabled: busy, children: creationOptions('effect') },
         { label: '文件夹', disabled: folderDisabled.value, run: addFolder },
         { label: '画格', disabled: busy, run: () => addLayer('panel') },
         { label: '气泡', disabled: busy, run: () => addLayer('balloon') },
@@ -179,12 +256,31 @@ function treeMenu(event: MouseEvent) {
     blankMenu(event)
   }
 }
+let inputOnFocus: { field: HTMLInputElement | HTMLTextAreaElement; value: string } | undefined
+function rememberInput(event: FocusEvent) {
+  const field = event.target
+  inputOnFocus =
+    (field instanceof HTMLInputElement && ['text', 'number', 'search'].includes(field.type)) ||
+    field instanceof HTMLTextAreaElement
+      ? { field, value: field.value }
+      : undefined
+}
 function shortcuts(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
     return
   }
   const target = event.target as HTMLElement
   if (target.matches('input, textarea, select') || target.isContentEditable) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (inputOnFocus?.field === target) {
+        inputOnFocus.field.value = inputOnFocus.value
+        inputOnFocus.field.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      target.blur()
+      ;(event.currentTarget as HTMLElement).focus({ preventScroll: true })
+    }
     return
   }
   if (event.key === 'Escape') {
@@ -222,8 +318,10 @@ function shortcuts(event: KeyboardEvent): void {
 <template>
   <section
     class="composition-sidebar"
+    tabindex="-1"
     aria-label="构图图层"
     @contextmenu.stop="blankMenu"
+    @focusin="rememberInput"
     @keydown="shortcuts"
   >
     <header
@@ -244,10 +342,20 @@ function shortcuts(event: KeyboardEvent): void {
       >
         <LocateFixed :size="15" />
       </button>
+      <button
+        class="icon-button"
+        aria-label="页面设置"
+        data-tooltip="页面设置"
+        :aria-pressed="pageSettings"
+        @click="pageSettings = !pageSettings"
+      >
+        <Settings2 :size="15" />
+      </button>
     </header>
 
     <template v-if="activePage">
       <div class="composition-layer-tools">
+        <div class="button-row"><CompositionCreateTools /></div>
         <div
           class="composition-layer-actions"
           role="toolbar"
@@ -339,13 +447,38 @@ function shortcuts(event: KeyboardEvent): void {
           :query="query"
         />
       </div>
-      <div
-        v-if="annotation || layer"
-        class="composition-layer-properties"
-      >
+      <div class="composition-layer-properties">
+        <fieldset
+          v-if="pageSettings || (!layer && !annotation)"
+          :disabled="disabled"
+        >
+          <legend>页面设置</legend>
+          <div class="field-grid">
+            <label
+              v-for="field in pageFields"
+              :key="field.key"
+              >{{ field.label }}
+              <input
+                type="number"
+                :min="field.min"
+                :max="field.max"
+                :value="activePage[field.key]"
+                @change="
+                  execute({
+                    type: 'page.update',
+                    pageId: activePage.id,
+                    patch: { [field.key]: Number(valueOf($event)) },
+                  })
+                "
+              />
+            </label>
+          </div>
+          <button @click="exportPng()">导出当前页 PNG</button>
+        </fieldset>
         <AnnotationInspector
-          v-if="annotation"
-          :key="annotation.id"
+          v-else-if="annotation"
+          :key="activePage.id + annotation.id"
+          :page-id="activePage.id"
           :annotation="annotation"
         />
         <template v-else-if="layer">
@@ -426,6 +559,96 @@ function shortcuts(event: KeyboardEvent): void {
               </div>
             </div>
           </template>
+          <fieldset
+            v-if="layer.kind !== 'group'"
+            :disabled="disabled || locked"
+          >
+            <ArtLayerInspector
+              :layer="layer"
+              :page="activePage"
+            />
+            <BalloonInspector
+              v-if="layer.kind === 'balloon' && editing"
+              :layer="layer"
+              :item-id="editing.itemId"
+            />
+            <template v-if="layer.kind === 'panel'">
+              <label
+                >格框形状<AppSelect
+                  :model-value="layer.shape"
+                  :options="shapes"
+                  @update:model-value="setShape"
+              /></label>
+              <div class="field-grid">
+                <label
+                  >阅读顺序<input
+                    type="number"
+                    min="1"
+                    max="500"
+                    :value="layer.readingOrder ?? ''"
+                    @change="patch({ readingOrder: Number(valueOf($event)) || null })"
+                /></label>
+                <label
+                  >线宽<input
+                    type="number"
+                    min="0"
+                    max="40"
+                    :value="layer.strokeWidth"
+                    @change="patch({ strokeWidth: Number(valueOf($event)) })"
+                /></label>
+                <label
+                  >填充色<input
+                    type="color"
+                    :value="layer.fill"
+                    @change="patch({ fill: valueOf($event) })"
+                /></label>
+              </div>
+            </template>
+            <details v-else>
+              <summary>外观与位置</summary>
+              <div class="field-grid">
+                <label
+                  v-for="field in ['x', 'y', 'rotation', 'strokeWidth'] as const"
+                  :key="field"
+                  >{{ { x: 'X', y: 'Y', rotation: '旋转', strokeWidth: '线宽' }[field] }}
+                  <input
+                    type="number"
+                    :value="layer[field]"
+                    @change="patch({ [field]: Number(valueOf($event)) })"
+                  />
+                </label>
+              </div>
+              <label
+                >裁切到漫画格<AppSelect
+                  :model-value="layer.parentId ?? ''"
+                  :options="clipOptions"
+                  @update:model-value="patch({ parentId: $event || null })"
+              /></label>
+            </details>
+          </fieldset>
+          <div
+            v-if="layer.kind === 'panel'"
+            class="button-row"
+          >
+            <button
+              :disabled="disabled"
+              @click="addAnnotation('local')"
+            >
+              添加局部批注
+            </button>
+            <button
+              :disabled="disabled"
+              @click="addAnnotation('whole-panel')"
+            >
+              整格重绘批注
+            </button>
+            <button
+              :disabled="disabled"
+              @click="exportPng(layer)"
+            >
+              导出单格 PNG
+            </button>
+          </div>
           <label class="composition-opacity">
             <span>不透明度</span>
             <input
@@ -544,7 +767,7 @@ function shortcuts(event: KeyboardEvent): void {
 }
 
 .composition-layer-properties {
-  max-height: 38%;
+  max-height: 54%;
   flex: none;
   padding: 4px 11px 9px;
   overflow: auto;

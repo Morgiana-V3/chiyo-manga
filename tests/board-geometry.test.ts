@@ -63,6 +63,12 @@ test('V5 references distinguish cropped views and follow the displayed output', 
   assert.equal(defaultReference({ id, kind: 'character' }).preferSameOutfit, true)
   assert.equal(referenceSource([source, crop, result], target, style)?.id, result.id)
   assert.equal(referenceSource([source, crop, result], target, { ...style, viewId })?.id, crop.id)
+  assert.equal(referenceSource([source, result], target, style, source.id)?.id, source.id)
+  assert.equal(
+    referenceSource([source, result], target, { ...style, sourceCardId: result.id }, source.id)?.id,
+    result.id,
+  )
+  assert.equal(referenceSource([source], target, { ...style, sourceCardId: result.id }), undefined)
   result.displayedAssetId = result.runAssetIds[0]
   assert.equal(outputAsset(result), result.runAssetIds[0])
   assert.equal(referenceSource([result, target], target, style), undefined)

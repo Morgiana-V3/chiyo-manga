@@ -8,7 +8,10 @@ import sharp from 'sharp'
 import { ProjectStore } from '../src/main/project-store'
 import { WorkspaceAgent } from '../src/main/workspace-agent'
 import { aiSettingsSchema } from '../src/shared/annotations'
-import { findBoard } from '../src/shared/board'
+import { findCanvasBoard, findBoard, isGenerationCard } from '../src/shared/board'
+import { makeLayer, actionSchema } from '../src/shared/model'
+import { imagePoint } from '../src/shared/regions'
+import { referenceSource } from '../src/renderer/src/board/nai-v5'
 import type { WorkspaceAgentRequest } from '../src/shared/workspace-agent'
 
 const bounds = { x: 0, y: 0, width: 200, height: 200 }
@@ -286,4 +289,415 @@ test('思考强度按模型协议发送，自动模式保留服务端默认', as
       await agent.send(message(store, { model }))
     }
   }
+})
+
+async function directorFixture(t: TestContext) {
+  const store = await workspace(t)
+  const boardId = randomUUID()
+  const compositionId = randomUUID()
+  const pageId = store.project.pages[0].id
+  execute(store, { type: 'board.add', id: boardId, name: '分镜工作室' })
+  execute(store, {
+    type: 'board.item.add',
+    boardId,
+    item: { ...bounds, id: compositionId, kind: 'page', pageId },
+  })
+  const path = join(store.directory, 'fixture.png')
+  await sharp({ create: { width: 128, height: 32, channels: 3, background: 'teal' } })
+    .png()
+    .toFile(path)
+  await store.importBoardImages([path], 500, 0, store.projectSession, boardId)
+  const image = findCanvasBoard(store.project, boardId)!.items.find((i) => i.kind === 'image')!
+  assert.ok(image.assetId)
+  const send = (operations: unknown[], mode: 'ask' | 'edit' = 'edit') =>
+    new WorkspaceAgent(store, {
+      settings,
+      fetchImpl: async (url) => {
+        assert.equal(String(url), 'https://api.openai.com/v1/chat/completions')
+        return completion({ reply: '完成', operations })
+      },
+    }).send(message(store, { mode, boardId, contextIds: [compositionId] }))
+  return {
+    store,
+    boardId,
+    compositionId,
+    pageId,
+    sourceCardId: image.id,
+    assetId: image.assetId,
+    send,
+  }
+}
+
+test('整页导演一次提交，模板格位、配方和精确连线可跨工程归档，单次撤销整页', async (t) => {
+  const {
+    store,
+    boardId,
+    compositionId: id,
+    pageId,
+    sourceCardId,
+    assetId,
+    send,
+  } = await directorFixture(t)
+  const original = structuredClone(store.project)
+  const dialogue = '先别走……！\n等我。'
+  const subjects = [{ prompt: 'girl, holds the letter.', negative: 'glasses', center: [0.25, 0.6] }]
+  const operations = [
+    {
+      type: 'layout.apply',
+      id,
+      templateId: 'four-grid',
+      gutterH: 22,
+      gutterV: 40,
+      slotRefs: ['p1', 'p2', 'p3', 'p4'],
+    },
+    {
+      type: 'shot.set',
+      id,
+      panelRefOrId: 'p1',
+      name: '递信',
+      prompt: '手指碰到信角。',
+      notes: '右侧近景',
+      strokeWidth: 4,
+    },
+    {
+      type: 'lettering.place',
+      id,
+      panelRefOrId: 'p1',
+      kind: 'balloon',
+      speaker: '千代',
+      balloonStyle: 'whisper',
+      vertical: true,
+      text: dialogue,
+      ref: 'b1',
+    },
+    { type: 'layer-update', id, layerId: 'b1', values: { fontSize: 32 } },
+    {
+      type: 'workflow.create',
+      kind: 'nai-v5',
+      title: '递信候选',
+      targetCompositionId: id,
+      targetPanelRefOrId: 'p1',
+      recipe: { prompt: 'ink', subjects, width: 832, height: 1216, steps: 20, scale: 4 },
+      ref: 'wf1',
+    },
+    {
+      type: 'workflow.create',
+      kind: 'gpt-image',
+      targetCompositionId: id,
+      targetPanelRefOrId: 'p2',
+      recipe: { prompt: '近景，预留白泡。', model: 'fixture', size: '1024x1536' },
+      ref: 'wf2',
+    },
+    {
+      type: 'reference.bind',
+      sourceCardId,
+      targetRefOrId: 'wf1',
+      role: 'character',
+      strength: 0.8,
+      keepOutfit: true,
+    },
+    {
+      type: 'reference.bind',
+      sourceCardId,
+      targetRefOrId: 'wf1',
+      mode: 'img2img',
+      img2imgStrength: 0.55,
+      noise: 0.12,
+    },
+    { type: 'reference.bind', sourceCardId, targetRefOrId: 'wf2' },
+  ]
+  assert.equal((await send(operations)).applied, operations.length)
+  assert.equal(store.project.revision, original.revision + 1)
+  const page = store.project.pages[0]
+  const [p1, p2, p3] = page.layers.filter((l) => l.kind === 'panel')
+  assert.equal(page.layers.filter((l) => l.kind === 'panel').length, 4)
+  assert.equal(p1.x - (p2.x + p2.width), 22)
+  assert.equal(p3.y - (p1.y + p1.height), 40)
+  assert.equal(p1.readingOrder, 1)
+  assert.equal(p1.name, '递信')
+  assert.equal(p1.notes, '右侧近景')
+  assert.equal(p1.prompt, '手指碰到信角。')
+  assert.equal(p1.strokeWidth, 4)
+  const balloon = page.layers.find((l) => l.kind === 'balloon')!
+  assert.equal(balloon.parentId, p1.id)
+  assert.equal(balloon.text, dialogue)
+  assert.equal(balloon.fontSize, 32)
+  assert.equal(balloon.speaker, '千代')
+  assert.equal(balloon.vertical, true)
+  assert.equal(balloon.tails?.length, 1)
+  const path = join(store.directory, '导演.chiyo')
+  store.save(path)
+  const reopened = await workspace(t)
+  reopened.open(path)
+  assert.equal(reopened.project.schema, 1)
+  const items = findCanvasBoard(reopened.project, boardId)!.items
+  const [v5, gpt] = items.filter(isGenerationCard)
+  assert.ok(v5.kind === 'nai-v5' && gpt.kind === 'gpt-image')
+  assert.equal(v5.status, 'idle')
+  assert.deepEqual(v5.runAssetIds, [])
+  assert.deepEqual(v5.recipe.subjects, subjects)
+  assert.deepEqual(v5.recipe.references, [
+    { assetId, sourceCardId, role: 'character', strength: 0.8, preferSameOutfit: true },
+  ])
+  assert.deepEqual(v5.recipe.img2img, { assetId, sourceCardId, strength: 0.55, noise: 0.12 })
+  assert.equal(referenceSource(items, v5, v5.recipe.references[0])?.id, sourceCardId)
+  assert.deepEqual(gpt.recipe.references, [{ assetId, sourceCardId }])
+  assert.deepEqual(v5.targetPanel, { pageId, panelId: p1.id })
+  assert.deepEqual(gpt.targetPanel, { pageId, panelId: p2.id })
+  assert.ok(v5.x >= bounds.width && gpt.x === v5.x && gpt.y >= v5.y + v5.height)
+  execute(store, { type: 'history.undo' })
+  assert.deepEqual(store.project.pages, original.pages)
+  assert.deepEqual(store.project.boards, original.boards)
+  assert.equal(store.project.selectedId, original.selectedId)
+})
+
+test('已有生图卡可 inspect 当前预览、局部改词和采用显示版本，保留对白与候选历史', async (t) => {
+  const {
+    store,
+    boardId,
+    compositionId: id,
+    pageId,
+    assetId,
+    sourceCardId,
+    send,
+  } = await directorFixture(t)
+  const panel = makeLayer('panel', { x: 0, y: 0, width: 200, height: 200 })
+  const balloon = makeLayer('balloon', { parentId: panel.id, text: '请留下。' })
+  for (const layer of [panel, balloon]) execute(store, { type: 'layer.add', pageId, layer })
+  const otherPath = join(store.directory, 'second.png')
+  await sharp({ create: { width: 32, height: 128, channels: 3, background: 'lightgray' } })
+    .png()
+    .toFile(otherPath)
+  await store.importBoardImages([otherPath], 0, 240, store.projectSession, boardId)
+  const alternateAssetId = store.project.assets.at(-1)!.id
+  const source = randomUUID()
+  execute(store, {
+    type: 'board.item.add',
+    boardId,
+    item: {
+      ...bounds,
+      id: source,
+      kind: 'gpt-image',
+      title: '雨夜',
+      status: 'idle',
+      runAssetIds: [assetId, alternateAssetId],
+      displayedAssetId: assetId,
+      targetPanel: { pageId, panelId: panel.id },
+      recipe: {
+        prompt: '原词',
+        model: 'fixture',
+        size: '1024x1536',
+        references: [{ assetId, sourceCardId }],
+      },
+    },
+  })
+  const before = structuredClone(store.project)
+  let calls = 0
+  const inspector = new WorkspaceAgent(store, {
+    settings,
+    fetchImpl: async (_url, options) => {
+      const { messages } = JSON.parse(String(options?.body))
+      if (++calls === 1) return completion({ reply: '', inspect: [source] })
+      const parts = messages.at(-2).content
+      const info = JSON.parse(parts[1].text)
+      assert.equal(info.item.kind, 'gpt-image')
+      assert.equal(info.item.displayedAssetId, assetId)
+      assert.equal(info.item.versionCount, 2)
+      assert.equal(info.item.recipe.prompt, '原词')
+      assert.equal(info.hasPreview, true)
+      assert.match(parts[2].image_url.url, /^data:image\/jpeg;base64,/)
+      return completion({ reply: '已评估', operations: [{ type: 'remove', id: source }] })
+    },
+  })
+  assert.equal(
+    (await inspector.send(message(store, { mode: 'ask', boardId, contextIds: [id] }))).applied,
+    0,
+  )
+  assert.equal(calls, 2)
+  assert.deepEqual(store.project, before)
+  await send([{ type: 'update', id: source, patch: { recipe: { prompt: '保留手部接触点' } } }])
+  const after = structuredClone(store.project)
+  const original = findCanvasBoard(before, boardId)!.items.at(-1)!
+  assert.ok(original.kind === 'gpt-image')
+  assert.equal(
+    findCanvasBoard(after, boardId)!.items.length,
+    findCanvasBoard(before, boardId)!.items.length,
+  )
+  assert.deepEqual(findCanvasBoard(after, boardId)!.items.at(-1), {
+    ...original,
+    recipe: { ...original.recipe, prompt: '保留手部接触点' },
+  })
+  assert.deepEqual(after.pages, before.pages)
+  await send([
+    {
+      type: 'result.adopt',
+      sourceCardId: source,
+      targetCompositionId: id,
+      targetPanelRefOrId: panel.id,
+    },
+  ])
+  const layers = store.project.pages[0].layers
+  const placed = layers[1]
+  assert.equal(placed.kind, 'image')
+  assert.equal(placed.assetId, assetId)
+  assert.equal(placed.parentId, panel.id)
+  assert.deepEqual(layers[2], balloon)
+  assert.deepEqual(imagePoint(placed, store.project.assets[0], [0, 0]), [0.375, 0])
+  assert.deepEqual(imagePoint(placed, store.project.assets[0], [200, 200]), [0.625, 1])
+  assert.deepEqual(store.project.boards, after.boards)
+  execute(store, { type: 'history.undo' })
+  assert.deepEqual(store.project.pages, after.pages)
+  await send([
+    {
+      type: 'result.adopt',
+      sourceCardId: source,
+      assetId: alternateAssetId,
+      targetCompositionId: id,
+      targetPanelRefOrId: panel.id,
+    },
+  ])
+  assert.equal(store.project.pages[0].layers[1].assetId, alternateAssetId)
+  assert.deepEqual(
+    findCanvasBoard(store.project, boardId)!.items.at(-1),
+    findCanvasBoard(after, boardId)!.items.at(-1),
+  )
+  const adopted = structuredClone(store.project)
+  await assert.rejects(
+    send([
+      {
+        type: 'result.adopt',
+        sourceCardId: source,
+        assetId: randomUUID(),
+        targetCompositionId: id,
+        targetPanelRefOrId: panel.id,
+      },
+    ]),
+    /候选结果/,
+  )
+  assert.deepEqual(store.project, adopted)
+})
+
+test('失败的导演批次及过期 revision 不留下节点、格框或历史项', async (t) => {
+  const { store, boardId, compositionId: id, send } = await directorFixture(t)
+  const ops = [
+    { type: 'layout.apply', id, templateId: 'inset-focus', slotRefs: ['p1', 'p2'] },
+    {
+      type: 'workflow.create',
+      kind: 'nai-v5',
+      targetCompositionId: id,
+      targetPanelRefOrId: 'p1',
+      recipe: { prompt: 'ink' },
+      ref: 'wf1',
+    },
+  ]
+  const original = structuredClone(store.project)
+  await assert.rejects(
+    send([...ops, { type: 'reference.bind', targetRefOrId: 'wf1', sourceCardId: id }]),
+    /来源素材/,
+  )
+  await assert.rejects(
+    send([
+      ...ops,
+      { type: 'lettering.place', id, kind: 'text', soundPreset: 'ambient', text: '第一行\n第二行' },
+    ]),
+    /拟声字/,
+  )
+  assert.deepEqual(store.project, original)
+  const stale = new WorkspaceAgent(store, {
+    settings,
+    fetchImpl: async () => {
+      execute(store, { type: 'board.rename', boardId, name: '作者的修改' })
+      return completion({ reply: '', operations: ops })
+    },
+  })
+  await assert.rejects(stale.send(message(store, { mode: 'edit', boardId })), /已变化/)
+  assert.deepEqual(store.project.pages, original.pages)
+  assert.deepEqual(
+    findCanvasBoard(store.project, boardId)!.items,
+    findCanvasBoard(original, boardId)!.items,
+  )
+  execute(store, { type: 'history.undo' })
+  assert.deepEqual(store.project.boards, original.boards)
+})
+
+test('Agent 可提交 60 条操作，board.edit 接受 120 个动作并拒绝越界批次', async (t) => {
+  const { store, compositionId: id, pageId, send } = await directorFixture(t)
+  const ops = Array.from({ length: 60 }, (_, i) => ({
+    type: 'shot.set',
+    id,
+    panelRefOrId: 'p',
+    notes: String(i),
+  }))
+  ops.shift()
+  const batch = [{ type: 'layout.apply', id, templateId: 'four-grid', slotRefs: ['p'] }, ...ops]
+  await assert.rejects(send([...batch, batch[1]]))
+  assert.equal((await send(batch)).applied, 60)
+  const panel = store.project.pages[0].layers[0]
+  assert.equal(panel.notes, '59')
+  const step = { type: 'layer.update', pageId, id: panel.id, patch: { name: '一格' } }
+  assert.ok(actionSchema.safeParse({ type: 'board.edit', actions: Array(120).fill(step) }).success)
+  assert.ok(!actionSchema.safeParse({ type: 'board.edit', actions: Array(121).fill(step) }).success)
+})
+
+test('格内弧线拟声、效果和跨框对白可编辑，合泡可并入同一画布事务', async (t) => {
+  const { store, boardId, pageId, compositionId: id, send } = await directorFixture(t)
+  await send([
+    { type: 'layout.apply', id, templateId: 'inset-focus', slotRefs: ['scene', 'inset'] },
+    {
+      type: 'lettering.place',
+      id,
+      panelRefOrId: 'inset',
+      kind: 'text',
+      text: '沙沙',
+      soundPreset: 'ambient',
+    },
+    {
+      type: 'lettering.place',
+      id,
+      panelRefOrId: 'scene',
+      kind: 'effect',
+      effect: 'tone',
+      toneDensity: 0.4,
+    },
+    {
+      type: 'lettering.place',
+      id,
+      panelRefOrId: 'scene',
+      kind: 'effect',
+      effect: 'focus',
+      focusRadius: 0.3,
+    },
+    {
+      type: 'lettering.place',
+      id,
+      panelRefOrId: 'scene',
+      kind: 'balloon',
+      text: '先等一下。',
+      crossPanel: true,
+    },
+  ])
+  const layers = store.project.pages[0].layers
+  const sound = layers.find((l) => l.soundCurve)!
+  assert.equal(sound.text, '沙沙')
+  assert.equal(sound.parentId, layers.find((l) => l.readingOrder === 2)?.id)
+  assert.ok(sound.soundCurve!.endOpacity < 1)
+  assert.ok(layers.some((l) => l.kind === 'effect' && l.toneRadius! > 0))
+  assert.ok(layers.some((l) => l.kind === 'effect' && l.focusRadius === 0.3))
+  const first = layers.find((l) => l.kind === 'balloon')!
+  assert.ok(first.breakout && first.y < layers[0].y)
+  const last = makeLayer('balloon', { text: '我还有话。', parentId: first.parentId })
+  execute(store, {
+    type: 'board.edit',
+    boardId,
+    actions: [
+      { type: 'layer.add', pageId, layer: last },
+      { type: 'balloon.merge', pageId, id: first.id, otherId: last.id },
+    ],
+  })
+  assert.equal(
+    store.project.pages[0].layers.find((l) => l.id === last.id)?.lobes?.[0].text,
+    first.text,
+  )
+  execute(store, { type: 'history.undo' })
+  assert.deepEqual(store.project.pages[0].layers, layers)
 })

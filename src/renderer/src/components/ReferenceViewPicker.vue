@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppSelect from './AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { fitsImage, type Asset, type ReferenceView } from '../../../shared/model'
 import { assetUrl, error, execute, state } from '../editor'
@@ -99,17 +100,17 @@ async function save() {
 <template>
   <section class="reference-picker">
     <label
-      >{{ label }}取景<select v-model="selectedId">
-        <option value="">整张素材</option>
-        <option
-          v-for="view in asset.referenceViews"
-          :key="view.id"
-          :value="view.id"
-        >
-          {{ view.name }} · {{ view.width }} × {{ view.height }}
-        </option>
-      </select></label
-    >
+      >{{ label }}取景<AppSelect
+        v-model="selectedId"
+        :aria-label="label + '取景'"
+        :options="[
+          { value: '', label: '整张素材' },
+          ...(asset.referenceViews ?? []).map((v) => ({
+            value: v.id,
+            label: v.name + ' · ' + v.width + ' × ' + v.height,
+          })),
+        ]"
+    /></label>
     <ReferenceCropPreview
       v-if="current"
       class="chosen-view"

@@ -10,11 +10,18 @@ import { isGenerating, outputAsset, statusLabel } from '../board/nai-v5'
 import { usePlacementDrag } from '../board/use-placement-drag'
 import { useBoardItems, type PlacementKind, type EditingComposition } from '../board/board-items'
 import WorkspaceLeftDock, { type WorkspacePanel as Panel } from './WorkspaceLeftDock.vue'
+import AnnotationQueueBar from './AnnotationQueueBar.vue'
+import { composition, openCompositionEditor } from '../board/composition-context'
+import { compositionLocation } from '../session'
+import { selectAnnotation } from '../editor'
 import InfiniteBoard from './InfiniteBoard.vue'
 import WorkspaceAgent from './WorkspaceAgent.vue'
 
 const props = defineProps<{ boardId?: string; name: string }>()
 const board = ref<InstanceType<typeof InfiniteBoard>>()
+provide(openCompositionEditor, async (id) => {
+  if (composition.itemId !== id) await board.value?.editComposition(id)
+})
 provide('board-create-gpt', (id: string) => board.value?.createGptFromAsset(id))
 const agentRef = ref<InstanceType<typeof WorkspaceAgent>>()
 const surface = ref<HTMLElement>()
@@ -229,7 +236,35 @@ function setZoom(value: number): void {
   board.value?.setZoom(value)
 }
 
-defineExpose({ fit, setZoom })
+watch(
+  [board, compositionLocation],
+  async ([canvas, target]) => {
+    if (
+      !canvas ||
+      !target ||
+      target.projectId !== project.value?.id ||
+      target.boardId !== props.boardId
+    )
+      return
+    compositionLocation.value = undefined
+    if (target.companionId) {
+      canvas.focusSpread(target.itemId, target.companionId)
+      return
+    }
+    chooseComposition(target.itemId)
+    if (target.annotationId) panel.value = 'layers'
+    await canvas.editComposition(target.itemId)
+    if (
+      board.value === canvas &&
+      target.annotationId &&
+      pageById(project.value!.activePageId)?.annotations?.some((a) => a.id === target.annotationId)
+    )
+      selectAnnotation(target.annotationId)
+  },
+  { flush: 'post' },
+)
+const zoom = computed(() => board.value?.zoom)
+defineExpose({ fit, setZoom, switchPanel, panel, zoom })
 </script>
 
 <template>
@@ -262,7 +297,7 @@ defineExpose({ fit, setZoom })
         @insert="insertAsset"
         @asset-pointer="startAssetDrag"
         @edit="board?.editComposition($event)"
-        @finish="board?.stopComposition()"
+        @finish="composition.focusMode ? board?.leaveFocus() : board?.stopComposition()"
         @create="board?.addComposition()"
         @generate="board?.createFromAsset($event)"
       />
@@ -351,6 +386,7 @@ defineExpose({ fit, setZoom })
         @editing-composition="updateEditingComposition"
         @toggle-layers="togglePanel('layers')"
       />
+      <AnnotationQueueBar :style="{ right: agentOpen ? docks.right.value + 24 + 'px' : '0' }" />
       <Transition name="dialog-popup"
         ><button
           v-if="!agentOpen"

@@ -18,8 +18,8 @@ export const soundCurveSchema = z.object({
   face: z.enum(['hei', 'song']),
 })
 export type SoundCurve = z.infer<typeof soundCurveSchema>
-export function defaultSoundCurve(): SoundCurve {
-  return {
+export function defaultSoundCurve(preset: 'impact' | 'slant' | 'ambient' = 'impact'): SoundCurve {
+  const curve: SoundCurve = {
     points: [
       [0.1, 0.6],
       [0.48, 0.12],
@@ -32,6 +32,19 @@ export function defaultSoundCurve(): SoundCurve {
     tangent: true,
     face: 'hei',
   }
+  if (preset === 'slant') {
+    curve.points = [
+      [0.1, 0.8],
+      [0.52, 0.5],
+      [0.9, 0.18],
+    ]
+    curve.endSize = 1.5
+  } else if (preset === 'ambient') {
+    curve.endSize = 0.45
+    curve.endOpacity = 0.2
+    curve.outline = 1
+  }
+  return curve
 }
 const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 export function soundUnits(text: string) {

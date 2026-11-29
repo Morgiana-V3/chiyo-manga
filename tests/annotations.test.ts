@@ -34,6 +34,7 @@ import {
   renderAnnotationMask,
   restoreAnnotationEdit,
 } from '../src/main/annotation-edit'
+import { allBoardItems, ownerAnnotation, cardImageId } from '../src/shared/board'
 import { AnnotationQueue } from '../src/main/annotation-queue'
 
 function annotation(panelId: string | null, patch: Partial<PageAnnotation> = {}) {
@@ -535,6 +536,14 @@ test('跨格并发、同格串行；切页、撤销和单条失败不阻塞付�
     annotations().map((a) => a.status),
     ['failed', 'ready', 'ready', 'failed'],
   )
+  const reviewed = annotations()[2]
+  assert.ok(reviewed.sourceSnapshotAssetId)
+  assert.deepEqual(await readFile(store.assetPath(reviewed.sourceSnapshotAssetId)), src)
+  const candidate = store.project.assets.find(
+    (asset) => asset.id === reviewed.candidateAssetIds[0],
+  )!
+  assert.equal(candidate.annotationResult?.sourceSnapshotAssetId, reviewed.sourceSnapshotAssetId)
+  assert.equal(store.project.activePageId, other.id)
   const ids = annotations().flatMap((a) => a.candidateAssetIds)
   assert.equal(ids.length, 2)
   command(store, { type: 'history.undo' })
@@ -547,6 +556,63 @@ test('跨格并发、同格串行；切页、撤销和单条失败不阻塞付�
   validateProject(store.project)
   command(store, { type: 'history.redo' })
   assert.equal(store.project.name, '任务期间编辑')
+  command(store, {
+    type: 'annotation.adopt',
+    pageId,
+    annotationId: reviewed.id,
+    assetId: candidate.id,
+    newLayerId: randomUUID(),
+  })
+  assert.equal(store.project.activePageId, other.id)
+  assert.equal(annotations()[2].adoptedAssetId, candidate.id)
+  assert.deepEqual(await readFile(store.assetPath(annotations()[2].sourceSnapshotAssetId!)), src)
+})
+
+test('同一批注的两轮修订各自绑定原图，工程归档后仍可跨页采用早期版本', async (t) => {
+  const store = await workspace(t)
+  const pageId = store.project.activePageId
+  const panel = makeLayer('panel')
+  command(store, { type: 'layer.add', layer: panel })
+  const a = annotation(panel.id, { mode: 'whole-panel', prompt: '调整画稿' })
+  command(store, { type: 'annotation.add', annotation: a })
+  const other = createProject().pages[0]
+  command(store, { type: 'page.add', page: other })
+  const sources = await Promise.all([solid(32, 32, 'white'), solid(32, 32, 'black')])
+  let round = 0
+  const queue = new AnnotationQueue(store, {
+    settings: () => aiSettingsSchema.parse({ apiKey: 'fixture' }),
+    renderPanelInk: async (id) => {
+      assert.equal(id, pageId)
+      return sources[round]
+    },
+    fetchImpl: async () =>
+      Response.json({ data: [{ b64_json: sources[round].toString('base64') }] }),
+  })
+  for (round = 0; round < 2; round++) {
+    queue.enqueue(pageId, [a.id])
+    await until(() => store.project.pages[0].annotations![0].status === 'ready')
+  }
+  const file = join(store.directory, 'review.chiyo')
+  store.save(file)
+  store.open(file)
+  const note = store.project.pages[0].annotations![0]
+  assert.equal(note.candidateAssetIds.length, 2)
+  for (const [index, id] of note.candidateAssetIds.entries()) {
+    const snapshot = store.project.assets.find((asset) => asset.id === id)?.annotationResult
+      ?.sourceSnapshotAssetId
+    assert.ok(snapshot)
+    assert.deepEqual(await readFile(store.assetPath(snapshot)), sources[index])
+    if (index === 1) assert.equal(note.sourceSnapshotAssetId, snapshot)
+  }
+  command(store, {
+    type: 'annotation.adopt',
+    pageId,
+    annotationId: a.id,
+    assetId: note.candidateAssetIds[0],
+    newLayerId: randomUUID(),
+  })
+  assert.equal(store.project.activePageId, other.id)
+  assert.equal(store.project.pages[0].annotations![0].adoptedAssetId, note.candidateAssetIds[0])
 })
 
 test('取消排队和运行中的任务，中止信号送达；迟到的返图不写入其他工程', async (t) => {
@@ -573,7 +639,9 @@ test('取消排队和运行中的任务，中止信号送达；迟到的返图�
     annotations.map((a) => a.id),
   )
   await until(() => signals.length === 1)
-  queue.cancel(annotations[1].id)
+  queue.cancel(annotations[1].id, randomUUID())
+  assert.equal(store.project.pages[0].annotations![1].status, 'queued')
+  queue.cancel(annotations[1].id, pageId)
   assert.equal(store.project.pages[0].annotations![1].status, 'draft')
   assert.equal(signals[0].aborted, false)
   queue.cancel()
@@ -588,7 +656,9 @@ test('取消排队和运行中的任务，中止信号送达；迟到的返图�
   replies[1]()
   await pause(25)
   assert.equal(store.project.pages[0].annotations![0].status, 'failed')
-  assert.equal(store.project.assets.length, 0)
+  assert.equal(store.project.assets.length, 1)
+  assert.equal(store.project.assets[0].provenance, '批注工作快照')
+  assert.ok(!store.project.assets.some((asset) => asset.annotationResult))
   assert.equal(signals.length, 2)
 })
 
@@ -642,7 +712,9 @@ test('重启恢复仅发送真实入队的排队任务；删除运行中批注�
   command(store, { type: 'annotation.remove', id: queued.id })
   resolveRequest!()
   await until(() => queue.jobs.get(queuedJobId)?.status !== 'running')
-  assert.equal(store.project.assets.length, 0)
+  assert.equal(store.project.assets.length, 1)
+  assert.equal(store.project.assets[0].provenance, '批注工作快照')
+  assert.ok(!store.project.assets.some((asset) => asset.annotationResult))
   command(store, { type: 'history.undo' })
   assert.equal(store.project.pages[0].annotations![1].status, 'draft')
 })
@@ -743,3 +815,119 @@ test('更换 API 域名清空旧密钥并拒绝第三方明文 HTTP；换格自�
   assert.deepEqual(store.project.pages[0].annotations![0].candidateAssetIds, [])
   assert.equal(store.project.pages[0].annotations![0].status, 'draft')
 })
+
+for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const)
+  test(kind + ' 卡片队列锁定提交快照，按原图回贴并单步采用', async (t) => {
+    const store = await workspace(t)
+    const width = 96
+    const height = 80
+    const bytes = Buffer.alloc(width * height * 4)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 13 + Math.floor(i / 7)) % 256
+    const source = await store.importImage(
+      await sharp(bytes, { raw: { width, height, channels: 4 } })
+        .png()
+        .toBuffer(),
+      'artwork',
+    )
+    const other = await store.importImage(await solid(width, height, '#456'), 'artwork')
+    const view = { id: randomUUID(), name: '手部', left: 12, top: 17, width: 40, height: 36 }
+    const cropped = kind === 'image-view'
+    const generation = kind === 'nai-v5' || kind === 'gpt-image'
+    if (cropped) command(store, { type: 'asset.view.set', id: source.id, view })
+    const cardId = randomUUID()
+    const card = () => allBoardItems(store.project).find((c) => c.id === cardId)!
+    command(store, {
+      type: 'board.item.add',
+      item: {
+        kind: cropped ? 'image' : kind,
+        id: cardId,
+        x: 0,
+        y: 0,
+        width: 240,
+        height: 200,
+        ...(generation
+          ? { recipe: {}, runAssetIds: [source.id, other.id], displayedAssetId: source.id }
+          : { assetId: source.id, viewId: cropped ? view.id : undefined }),
+      },
+    })
+    const region = {
+      shape: 'rect' as const,
+      rect: [0.25, 0.25, 0.5, 0.5] as [number, number, number, number],
+      center: [0.5, 0.5] as [number, number],
+    }
+    const a = annotation(null, {
+      cardSource: { assetId: source.id, view: cropped ? view : undefined },
+      region,
+      prompt: '修改线条',
+    })
+    command(store, { type: 'board.annotation.add', cardId, annotation: a })
+    const edited = await solid(
+      cropped ? view.width : width,
+      cropped ? view.height : height,
+      '#123456',
+    )
+    let requests = 0
+    const queue = new AnnotationQueue(store, {
+      settings: () => aiSettingsSchema.parse({ apiKey: 'test' }),
+      renderPanelInk: async () => {
+        throw Error('卡片不应采样页面')
+      },
+      fetchImpl: async () => {
+        requests++
+        return Response.json({ data: [{ b64_json: edited.toString('base64') }] })
+      },
+    })
+    queue.enqueue(cardId, [a.id, a.id])
+    if (generation)
+      command(store, {
+        type: 'board.item.update',
+        id: cardId,
+        patch: { displayedAssetId: other.id },
+      })
+    const current = () => ownerAnnotation(store.project, cardId, a.id)!
+    await until(() => current().status === 'ready' || current().status === 'failed')
+    assert.equal(current().status, 'ready', current().errorMessage ?? '')
+    assert.equal(requests, 1)
+    assert.equal(current().sourceSnapshotAssetId, source.id)
+    const candidate = current().candidateAssetIds[0]
+    const pixels = await sharp(store.assetPath(candidate)).ensureAlpha().raw().toBuffer()
+    const rect = cropped ? view : { left: 0, top: 0, width, height }
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const xx = (x + 0.5 - rect.left) / rect.width
+        const yy = (y + 0.5 - rect.top) / rect.height
+        const i = 4 * (y * width + x)
+        if (xx >= 0.25 && xx < 0.75 && yy >= 0.25 && yy < 0.75) {
+          assert.deepEqual([...pixels.subarray(i, i + 4)], [18, 52, 86, 255])
+        } else
+          assert.ok(
+            bytes.subarray(i, i + 4).equals(pixels.subarray(i, i + 4)),
+            `外部像素 ${x},${y}`,
+          )
+      }
+    const adopt = {
+      type: 'board.annotation.adopt',
+      cardId,
+      annotationId: a.id,
+      assetId: candidate,
+      switchDisplay: !generation,
+    }
+    command(store, adopt)
+    const after = card()
+    if (after.kind === 'image') {
+      assert.equal(after.assetId, candidate)
+      assert.equal(after.viewId, cropped ? view.id : undefined)
+    } else if ('runAssetIds' in after) {
+      assert.equal(after.runAssetIds.at(-1), candidate)
+      assert.equal(after.displayedAssetId, other.id)
+    }
+    assert.equal(current().status, 'adopted')
+    command(store, { type: 'history.undo' })
+    assert.equal(current().status, 'ready')
+    assert.equal(cardImageId(card()), generation ? other.id : source.id)
+    command(store, { ...adopt, switchDisplay: true })
+    assert.equal(cardImageId(card()), candidate)
+    assert.ok(
+      (await sharp(store.assetPath(source.id)).ensureAlpha().raw().toBuffer()).equals(bytes),
+    )
+  })

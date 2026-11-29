@@ -29,6 +29,8 @@ import { readProjectArchive } from './project-archive'
 import { applyAction } from '../shared/actions'
 import { retainedAssets } from './work-assets'
 import {
+  annotationOwners,
+  ownerAnnotation,
   allBoardItems,
   boardCoordinate,
   boardImageFillPatch,
@@ -46,7 +48,6 @@ interface ImageImportOptions {
   provenance?: string
   originBoardId?: string
   libraryRole?: Asset['libraryRole']
-  panelEdit?: Asset['panelEdit']
   matte?: Asset['matte']
   panelSample?: Asset['panelSample']
   annotationResult?: Asset['annotationResult']
@@ -193,7 +194,7 @@ export class ProjectStore {
       if (!restored) {
         throw new Error('没有可以恢复的记录')
       }
-      for (const page of restored.pages) {
+      for (const page of annotationOwners(restored)) {
         for (const a of page.annotations ?? []) {
           if (
             (a.status === 'running' || a.status === 'queued') &&
@@ -204,8 +205,14 @@ export class ProjectStore {
         }
       }
       const candidates = new Set(
-        before.pages.flatMap((p) => p.annotations?.flatMap((a) => a.candidateAssetIds) ?? []),
+        annotationOwners(before).flatMap(
+          (p) => p.annotations?.flatMap((a) => a.candidateAssetIds) ?? [],
+        ),
       )
+      for (const asset of before.assets) {
+        if (asset.annotationResult?.sourceSnapshotAssetId)
+          candidates.add(asset.annotationResult.sourceSnapshotAssetId)
+      }
       for (const item of allBoardItems(before))
         if (isGenerationCard(item)) for (const id of item.runAssetIds) candidates.add(id)
       const next = {
@@ -358,9 +365,7 @@ export class ProjectStore {
   // An undo snapshot predating a paid job still needs subsequent job transitions.
   // Mirror only job fields, preserving the snapshot's layout, prompts and adoption.
   syncAnnotationHistory(pageId: string, id: string, candidateId?: string) {
-    const live = this.project.pages
-      .find((p) => p.id === pageId)
-      ?.annotations?.find((a) => a.id === id)
+    const live = ownerAnnotation(this.project, pageId, id)
     if (!live) return
     const snapshots = [...this.past, ...this.future]
     if (this.proposalBaseline) {
@@ -370,11 +375,15 @@ export class ProjectStore {
         this.proposalBaseline.assets.push(candidate)
     }
     for (const snapshot of snapshots) {
-      const a = snapshot.pages.find((p) => p.id === pageId)?.annotations?.find((a) => a.id === id)
+      const a = ownerAnnotation(snapshot, pageId, id)
       if (!a) continue
       if (candidateId && !a.candidateAssetIds.includes(candidateId)) {
         a.candidateAssetIds = [...a.candidateAssetIds, candidateId].slice(-30)
       }
+      a.sourceSnapshotAssetId = live.sourceSnapshotAssetId
+      const source = this.project.assets.find((asset) => asset.id === live.sourceSnapshotAssetId)
+      if (source && !snapshot.assets.some((asset) => asset.id === source.id))
+        snapshot.assets.push(source)
       a.latestJobId = live.latestJobId
       if (a.status !== 'adopted') {
         a.status = live.status
@@ -400,7 +409,7 @@ export class ProjectStore {
     project.updatedAt = new Date().toISOString()
     const previousOrder = this.pendingAnnotationOrder
     const queued = new Set(
-      project.pages.flatMap(
+      annotationOwners(project).flatMap(
         (p) => p.annotations?.filter((a) => a.status === 'queued').map((a) => a.latestJobId) ?? [],
       ),
     )
@@ -523,7 +532,6 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
       libraryRole: options.libraryRole,
       originBoardId: options.originBoardId,
-      panelEdit: options.panelEdit,
       matte: options.matte,
       panelSample: options.panelSample,
       annotationResult: options.annotationResult,
@@ -788,6 +796,7 @@ function describeAction(action: Action): string {
     'board.remove': '删除画布',
     'board.rename':
       action.type === 'board.rename' && action.group !== undefined ? '更新画布分组' : '重命名画布',
+    'board.place-spread': '并排放置书稿对页',
     'board.edit': '编辑画布元素',
     'board.item.add': '添加工作板卡片',
     'board.item.update': '修改工作板卡片',
@@ -803,6 +812,11 @@ function describeAction(action: Action): string {
     'layer.extract': '提取选区为独立图层',
     'image.patch': '只贴回选区内候选画稿',
     'image.replace': '采用画稿版本',
+    'panel.apply-template': '套用分镜模板',
+    'panel.adjust-gutter': '调整公共沟槽',
+    'balloon.merge': '组成连体泡',
+    'board.annotation.add': '添加卡片批注',
+    'board.annotation.adopt': '采用卡片批注修订',
     'panel.split': '切分漫画格与关联画稿',
     'layer.paste': '粘贴图层及关联内容',
     'layer.update': '修改对象',
@@ -814,6 +828,8 @@ function describeAction(action: Action): string {
     'page.add': '添加页面',
     'page.duplicate-variant': '复制页面方案',
     'page.adopt-variant': '采用页面方案',
+    'page.remove': '删除页面',
+    'page.withdraw': '转为备选',
     'page.remove-variant': '删除备选方案',
     'pages.insert': '插入漫画页',
     'page.move': '调整页序',

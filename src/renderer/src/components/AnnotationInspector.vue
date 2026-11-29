@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppSelect from './AppSelect.vue'
 import { computed, ref, watch } from 'vue'
 import {
   Send,
@@ -19,16 +20,19 @@ import {
   enqueueAnnotations,
   error,
   notice,
-  page,
   referenceLibrary,
   removeAnnotation,
-  reviewingAnnotationId,
+  reviewAnnotation,
   run,
   state,
   updateAnnotation,
 } from '../editor'
 
-const props = defineProps<{ annotation: PageAnnotation }>()
+const props = defineProps<{ pageId: string; annotation: PageAnnotation }>()
+const page = computed(() => state.value?.project.pages.find((p) => p.id === props.pageId))
+function patchAnnotation(patch: Partial<PageAnnotation>) {
+  return updateAnnotation(props.annotation.id, patch, props.pageId)
+}
 
 const promptDraft = ref(props.annotation.prompt)
 const preserveDraft = ref(props.annotation.preserve ?? '')
@@ -114,14 +118,14 @@ const statusText: Record<PageAnnotation['status'], string> = {
 
 async function commitPrompt(): Promise<void> {
   if (promptDraft.value !== props.annotation.prompt) {
-    await updateAnnotation(props.annotation.id, { prompt: promptDraft.value })
+    await patchAnnotation({ prompt: promptDraft.value })
   }
 }
 
 async function commitPreserve(): Promise<void> {
   const next = preserveDraft.value.trim()
   if (next !== (props.annotation.preserve ?? '')) {
-    await updateAnnotation(props.annotation.id, { preserve: next })
+    await patchAnnotation({ preserve: next })
   }
 }
 
@@ -130,8 +134,8 @@ function applyPreset(text: string): void {
   void commitPrompt()
 }
 
-function changePanel(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value || null
+function changePanel(id: string): void {
+  const value = id || null
   const region = props.annotation.region
   const centeredRegion =
     region.shape === 'rect' && region.rect
@@ -146,17 +150,17 @@ function changePanel(event: Event): void {
           ] as [number, number, number, number],
         }
       : { ...region, center: [0.5, 0.5] as [number, number] }
-  void updateAnnotation(props.annotation.id, { panelId: value, region: centeredRegion })
+  void patchAnnotation({ panelId: value, region: centeredRegion })
 }
 
 function setMode(mode: PageAnnotation['mode']): void {
-  void updateAnnotation(props.annotation.id, { mode })
+  void patchAnnotation({ mode })
 }
 
 function setShape(shape: 'circle' | 'rect'): void {
   const [cx, cy] = props.annotation.region.center
   if (shape === 'circle') {
-    void updateAnnotation(props.annotation.id, {
+    void patchAnnotation({
       region: {
         shape: 'circle',
         center: [cx, cy],
@@ -166,7 +170,7 @@ function setShape(shape: 'circle' | 'rect'): void {
   } else {
     const w = 0.34
     const h = 0.34
-    void updateAnnotation(props.annotation.id, {
+    void patchAnnotation({
       region: {
         shape: 'rect',
         center: [cx, cy],
@@ -183,7 +187,7 @@ function setShape(shape: 'circle' | 'rect'): void {
 
 function updateRadius(event: Event): void {
   const radius = Number((event.target as HTMLInputElement).value)
-  void updateAnnotation(props.annotation.id, {
+  void patchAnnotation({
     region: { ...props.annotation.region, shape: 'circle', radius },
   })
 }
@@ -196,7 +200,7 @@ function updateRectExtent(axis: 'w' | 'h', event: Event): void {
   const nextH = axis === 'h' ? val : rect[3]
   const nextX = Math.min(1 - nextW, Math.max(0, cx - nextW / 2))
   const nextY = Math.min(1 - nextH, Math.max(0, cy - nextH / 2))
-  void updateAnnotation(props.annotation.id, {
+  void patchAnnotation({
     region: {
       ...props.annotation.region,
       shape: 'rect',
@@ -219,12 +223,12 @@ function toggleReference(asset: Asset, role: AnnotationReference['role'], viewId
         (item) => !(item.assetId === asset.id && (item.viewId ?? '') === (viewId ?? '')),
       )
     : [...current, { assetId: asset.id, ...(viewId ? { viewId } : {}), role }]
-  void updateAnnotation(props.annotation.id, { references: next.slice(0, 12) })
+  void patchAnnotation({ references: next.slice(0, 12) })
 }
 
 function removeRefAt(index: number): void {
   const next = props.annotation.references.filter((_, i) => i !== index)
-  void updateAnnotation(props.annotation.id, { references: next })
+  void patchAnnotation({ references: next })
 }
 
 function assetById(id: string): Asset | undefined {
@@ -250,7 +254,7 @@ async function submitThis(): Promise<void> {
   if (error.value || !props.annotation.panelId) {
     return
   }
-  await enqueueAnnotations([props.annotation.id])
+  await enqueueAnnotations([props.annotation.id], props.pageId)
 }
 
 async function exportPack(): Promise<void> {
@@ -266,7 +270,7 @@ async function exportPack(): Promise<void> {
     return
   }
   await run(async () => {
-    const filePath = await window.chiyo.annotationExportPack(page.value!.id, props.annotation.id)
+    const filePath = await window.chiyo.annotationExportPack(props.pageId, props.annotation.id)
     if (filePath) {
       notice.value = `批注编辑包已导出：${filePath}`
     }
@@ -274,13 +278,21 @@ async function exportPack(): Promise<void> {
 }
 
 async function importResult(): Promise<void> {
-  if (!page.value) {
-    return
-  }
+  const {
+    pageId,
+    annotation: { id: annotationId },
+  } = props
   await run(async () => {
-    state.value = await window.chiyo.annotationImportResult(page.value!.id, props.annotation.id)
-    notice.value = '已导入返图，点击「审稿对比」查看与采用'
-    reviewingAnnotationId.value = props.annotation.id
+    const before = props.annotation.candidateAssetIds.at(-1)
+    state.value = await window.chiyo.annotationImportResult(pageId, annotationId)
+    const imported = state.value.project.pages
+      .find((p) => p.id === pageId)
+      ?.annotations?.find((a) => a.id === annotationId)
+      ?.candidateAssetIds.at(-1)
+    if (imported && imported !== before) {
+      notice.value = '已导入返图'
+      reviewAnnotation(annotationId, pageId)
+    }
   })
 }
 </script>
@@ -307,7 +319,7 @@ async function importResult(): Promise<void> {
         title="删除批注"
         aria-label="删除批注"
         :disabled="isBusyJob"
-        @click="removeAnnotation(annotation.id)"
+        @click="removeAnnotation(annotation.id, pageId)"
       >
         <Trash2 :size="14" />
       </button>
@@ -323,20 +335,19 @@ async function importResult(): Promise<void> {
 
     <label>
       归属漫画格
-      <select
-        :value="annotation.panelId ?? ''"
+      <AppSelect
+        aria-label="归属漫画格"
+        :model-value="annotation.panelId ?? ''"
         :disabled="isBusyJob"
-        @change="changePanel"
-      >
-        <option value="">未绑定（请先划格并选择）</option>
-        <option
-          v-for="panel in panels"
-          :key="panel.id"
-          :value="panel.id"
-        >
-          {{ panel.name }} · {{ Math.round(panel.width) }}×{{ Math.round(panel.height) }}
-        </option>
-      </select>
+        :options="[
+          { value: '', label: '未绑定（请先划格并选择）' },
+          ...panels.map((p) => ({
+            value: p.id,
+            label: p.name + ' · ' + Math.round(p.width) + '×' + Math.round(p.height),
+          })),
+        ]"
+        @update:model-value="changePanel"
+      />
     </label>
 
     <div class="segment-row">
@@ -605,18 +616,18 @@ async function importResult(): Promise<void> {
 
     <label v-if="boundPanel?.draftFrame">
       修图底图来源
-      <select
-        :value="annotation.sourceMode"
+      <AppSelect
+        aria-label="修图底图来源"
+        :model-value="annotation.sourceMode"
         :disabled="isBusyJob"
-        @change="
-          updateAnnotation(annotation.id, {
-            sourceMode: ($event.target as HTMLSelectElement).value as 'canvas' | 'draft',
-          })
+        :options="
+          [
+            { value: 'canvas', label: '当前格内墨稿' },
+            { value: 'draft', label: '原始 NAI 整页底稿' },
+          ] as const
         "
-      >
-        <option value="canvas">当前最新格内墨稿（支持多轮叠修）</option>
-        <option value="draft">原始 NAI 整页底稿</option>
-      </select>
+        @update:model-value="patchAnnotation({ sourceMode: $event })"
+      />
     </label>
 
     <div class="action-stack">
@@ -624,7 +635,7 @@ async function importResult(): Promise<void> {
         v-if="isBusyJob"
         type="button"
         class="full-width"
-        @click="cancelAnnotationJobs(annotation.id)"
+        @click="cancelAnnotationJobs(annotation.id, pageId)"
       >
         <StopCircle :size="14" />取消此任务
       </button>
@@ -642,7 +653,7 @@ async function importResult(): Promise<void> {
         v-if="annotation.candidateAssetIds.length"
         type="button"
         class="full-width review-btn"
-        @click="reviewingAnnotationId = annotation.id"
+        @click="reviewAnnotation(annotation.id, pageId)"
       >
         <Eye :size="14" />大图审稿对比与采用（{{ annotation.candidateAssetIds.length }} 版）
       </button>

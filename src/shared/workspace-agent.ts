@@ -28,7 +28,7 @@ export type WorkspaceAgentReference = {
   type: 'ref'
   id: string
   name: string
-  kind: 'image' | 'page' | 'text'
+  kind: 'image' | 'page' | 'text' | 'nai-v5' | 'gpt-image'
   thumbnailUrl?: string
 }
 export type WorkspaceAgentSegment = { type: 'text'; text: string } | WorkspaceAgentReference

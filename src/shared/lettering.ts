@@ -16,8 +16,12 @@ export function speakerDesign(layer: Layer, assets: Asset[]) {
   )
   return found.length === 1 ? found[0].id : null
 }
+export function letteringBlocks(layer: Layer) {
+  const lobes = layer.lobes ?? []
+  return [...lobes.filter((l) => l.beforeBody), layer, ...lobes.filter((l) => !l.beforeBody)]
+}
 export function letteringParts(layer: Layer): string[] {
-  return [layer.text, ...(layer.lobes ?? []).map((l) => l.text)]
+  return letteringBlocks(layer).map((block) => block.text)
 }
 export function pageLettering(page: Page) {
   const layers = artworkLayers(page.layers, 'final')

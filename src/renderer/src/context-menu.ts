@@ -25,6 +25,27 @@ export function layerMenu(layer: Layer): MenuItem[] {
   const disabled = !!state.value?.busy || isLayerLocked(page.value?.layers ?? [], layer)
   const update = (patch: Partial<Layer>) => execute({ type: 'layer.update', id: layer.id, patch })
   return [
+    ...(layer.kind === 'balloon' && !layer.lobes?.length
+      ? [
+          {
+            label: '组成连体泡',
+            disabled,
+            children: (page.value?.layers ?? [])
+              .filter((l) => l.kind === 'balloon' && !l.lobes?.length && l.id !== layer.id)
+              .map((l) => ({
+                label: l.text.slice(0, 20) || l.name,
+                disabled: isLayerLocked(page.value!.layers, l),
+                run: () =>
+                  execute({
+                    type: 'balloon.merge',
+                    id: layer.id,
+                    otherId: l.id,
+                    pageId: page.value!.id,
+                  }),
+              })),
+          },
+        ]
+      : []),
     {
       label: '重命名',
       shortcut: 'F2',

@@ -1,3 +1,5 @@
+import { outputAsset } from '../../../shared/board'
+export { outputAsset }
 import type { BoardElement, GenerationCard, NaiV5Reference } from '../../../shared/board'
 import type { Asset } from '../../../shared/model'
 
@@ -9,15 +11,6 @@ export const configTabs = {
 } as const
 export const nodeSize = { width: 320, height: 380 }
 export const roleLabels = { character: '人物', outfit: '服装', style: '画风' }
-
-export function outputAsset(item: BoardElement): string | undefined {
-  if (item.kind === 'image') {
-    return item.assetId
-  }
-  if (item.kind === 'nai-v5' || item.kind === 'gpt-image') {
-    return item.displayedAssetId ?? item.runAssetIds.at(-1)
-  }
-}
 
 export function isGenerating(card: GenerationCard) {
   return card.status === 'queued' || card.status === 'running'
@@ -56,8 +49,15 @@ export function matchesReference(
 export function referenceSource(
   items: BoardElement[],
   target: GenerationCard,
-  reference: Pick<NaiV5Reference, 'assetId' | 'viewId'>,
+  reference: Pick<NaiV5Reference, 'assetId' | 'viewId' | 'sourceCardId'>,
+  preferredId?: string,
 ) {
+  if (reference.sourceCardId)
+    return items.find((item) => item.id === reference.sourceCardId && item.id !== target.id)
+  const preferred = items.find(
+    (item) => item.id === preferredId && item.id !== target.id && matchesReference(item, reference),
+  )
+  if (preferred) return preferred
   let source: BoardElement | undefined
   let distance = Infinity
   for (const item of items) {

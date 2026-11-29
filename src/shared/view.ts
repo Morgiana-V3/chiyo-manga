@@ -6,6 +6,8 @@ export const viewSchema = z.object({
   tool: z
     .enum([
       'select',
+      'text',
+      'balloon',
       'hand',
       'panel',
       'knife',
@@ -18,8 +20,8 @@ export const viewSchema = z.object({
       'edit-frame',
     ])
     .optional(),
-  leftTab: z.enum(['assets', 'layers', 'story']).optional(),
-  rightTab: z.enum(['properties', 'generation', 'agent']).optional(),
+  leftTab: z.enum(['assets', 'layers', 'elements', 'story']).optional(),
+  rightTab: z.enum(['properties', 'agent']).optional(),
   zoom: z.number().min(0.05).max(4).optional(),
   fit: z.boolean().optional(),
   showGuides: z.boolean().optional(),

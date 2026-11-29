@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import sharp from 'sharp'
-import { preparePanel } from '../src/main/panel-edit'
 import { applyAction } from '../src/shared/actions'
 import { canvasPanelSource } from '../src/shared/canvas-panel'
-import { panelEditSchema, type PanelEdit } from '../src/shared/draft-schema'
+import type { PanelEdit } from '../src/shared/draft-schema'
 import {
   assetSchema,
   createProject,
@@ -43,7 +40,7 @@ function candidate(project: Project, panel: Layer, sourceHash = 'a'.repeat(64)) 
   return { request, action: { type: 'draft.adopt' as const, assetId: id } }
 }
 
-test('手绘墨稿可含草稿笔画；裁切保留旋转斜格，排除邻格、隐藏层和对白', async () => {
+test('手绘墨稿可含草稿笔画；裁切保留旋转斜格，排除邻格、隐藏层和对白', () => {
   const p = createProject()
   const page = p.pages[0]
   const frame = makeLayer('panel', { width: 128, height: 96, rotation: 24, shape: 'slant' })
@@ -69,32 +66,7 @@ test('手绘墨稿可含草稿笔画；裁切保留旋转斜格，排除邻格�
     sourcePage.layers.map((l) => l.id),
     [frame.id, sketch.id],
   )
-  const raster = await sharp({
-    create: { width: 128, height: 96, channels: 3, background: '#222' },
-  })
-    .png()
-    .toBuffer()
-  const { request, action } = candidate(p, frame, createHash('sha256').update(raster).digest('hex'))
-  const pack = await preparePanel(
-    p,
-    request,
-    () => {
-      throw Error('unexpected reference')
-    },
-    async () => raster,
-  )
-  assert.equal(pack.pictures.length, 1)
-  assert.deepEqual(pack.manifest.request, panelEditSchema.parse(request))
-  assert.ok(pack.output.width >= 128 && pack.output.height >= 96)
-  await assert.rejects(
-    preparePanel(
-      p,
-      { ...request, sourceHash: '0'.repeat(64) },
-      () => '',
-      async () => raster,
-    ),
-    /像素与预览不一致/,
-  )
+  const { action } = candidate(p, frame)
   text.text = '重新排字'
   other.name = '另一个画格'
   const adopted = applyAction(p, action)

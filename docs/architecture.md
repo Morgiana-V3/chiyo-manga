@@ -4,7 +4,7 @@
 
 `src/main/project-store.ts` 是唯一可写工程状态。人工 IPC 和 MCP 共用此入口、revision 检查、锁定规则、操作去重和撤销历史。Renderer 仅维护选择工具、缩放和未提交的拖动预览。方案按步骤显示，整体进入一次撤销历史；执行期间阻止其他写入。生成回执和其素材不随排版撤销消失。
 
-`src/main/generation.ts` 管理真实生成执行；`novel-prompt.ts` 通过现有宿主本地命名管道连接。凭据只在 NovelPrompt 内使用。请求发送前保存环境与余额，返回后保存原始回执并将 PNG 导入素材。图片版本使用独立 ID 和 SHA-256，采用状态不改写已绑定的具体版本。
+图片版本使用独立 ID 和 SHA-256，采用状态不改写已绑定的具体版本。
 
 `.chiyo` 为 ZIP：`project.json` 和 `assets/<uuid>.png`。打开时校验模型、交叉引用与哈希；保存写入临时文件后替换。自动恢复保留上一份 `.bak`，素材库缓存不自动删除用户文件。内存撤销最多 40 步、操作去重最多 512 条、活动最多 200 条、方案最多 30 条。工程最多 100 页、每页 500 对象、1000 素材、500 生成记录；图片最大 30 MB、8000 万像素。
 
@@ -26,6 +26,6 @@ SVG 为画布、效果及文字的统一渲染基础，裁切几何由 `PanelCli
 MCP 视图操作调用当前 Renderer 的窄函数与已有 Vue refs；`frontend-input.ts` 只向当前 BrowserWindow 发送鼠标输入，不建立编辑器状态。画布操作回执最多 128 条。所有工程改动最终仍由 ProjectStore 执行。MCP 必须在加载 Renderer 前建立，使前端加载失败时仍能读取真实工程上下文、保存与正常关闭。
 
 
-v0.5 的选区是画稿图层中的可选 regions，原图归一化坐标使移动、旋转、缩放与跨页复制不丢绑定。region-actions.ts 提供保存、删除、提取和版本替换的共享领域入口；提取只增加引用原素材的 imageMask 图层。ImageArtwork 与 RegionOverlay 使用相同黑白蒙版语义，画布/缩略图/导出共用实际图像渲染。region-mask.ts 将共享 maskSvg 栅格化为原图尺寸二值 PNG，供导出与真实重绘共用。
+v0.5 的选区是画稿图层中的可选 regions，原图归一化坐标使移动、旋转、缩放与跨页复制不丢绑定。region-actions.ts 提供保存、删除、提取和版本替换的共享领域入口；提取只增加引用原素材的 imageMask 图层。ImageArtwork 与 RegionOverlay 使用相同黑白蒙版语义，画布/缩略图/导出共用实际图像渲染。region-mask.ts 将共享 maskSvg 栅格化为原图尺寸二值 PNG，供前台与 MCP 导出使用。
 
-候选比较是只读视图，采用统一走 image.replace；当前版本与尺寸检查避免陈旧候选覆盖已改动的画稿。regionId 选中状态只在工程/图层身份改变时清除，普通 revision 更新保留选区。生成记录保存蒙版快照、原始回执和原始 PNG；经 get_operation 确认 failed 的操作更新为失败，不自动重放。
+候选比较是只读视图，采用统一走 image.replace；当前版本与尺寸检查避免陈旧候选覆盖已改动的画稿。regionId 选中状态只在工程/图层身份改变时清除，普通 revision 更新保留选区。生成记录保存蒙版快照、原始回执和原始 PNG。

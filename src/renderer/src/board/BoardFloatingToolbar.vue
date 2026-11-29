@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { FolderOpen, ImageUp } from 'lucide-vue-next'
-import { generatedCardHeight } from '../../../shared/board'
+import { cardImageId, generatedCardHeight } from '../../../shared/board'
 import BoardPopover from './BoardPopover.vue'
-import { assetUrl, execute, state } from '../editor'
+import { annotatingCardId, assetUrl, execute, state } from '../editor'
 import { isGenerating, outputAsset, type V5ConfigTab } from './nai-v5'
 import { ref, computed, watch } from 'vue'
 import BoardToolIcons from './BoardToolIcons.vue'
@@ -98,6 +98,13 @@ const toolStyle = computed(() =>
     @dblclick.stop
     @wheel.stop
   >
+    <button
+      v-if="cardImageId(item)"
+      :disabled="busy"
+      @click="annotatingCardId = item.id"
+    >
+      批注修图
+    </button>
     <template v-if="'recipe' in item">
       <button
         v-if="item.kind === 'gpt-image'"
@@ -277,8 +284,8 @@ const toolStyle = computed(() =>
     <button
       type="button"
       class="icon-button board-tool-danger"
-      aria-label="删除"
-      title="从画布移除"
+      :aria-label="item.kind === 'page' ? '移出当前画布' : '删除'"
+      :title="item.kind === 'page' ? '移出当前画布' : '从画布移除'"
       :disabled="busy"
       @click="emit('remove')"
     >

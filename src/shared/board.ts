@@ -1,3 +1,4 @@
+import { pageAnnotationSchema } from './annotations'
 import { z } from 'zod'
 import type { Project } from './model'
 
@@ -6,6 +7,7 @@ const unit = z.number().min(0).max(1)
 const resolution = z.number().int().min(64).max(2048).multipleOf(64)
 export const naiV5ReferenceSchema = z.object({
   assetId: id,
+  sourceCardId: id.optional(),
   viewId: id.optional(),
   role: z.enum(['character', 'outfit', 'style']),
   strength: z.number().min(0.01).max(5).default(1),
@@ -33,6 +35,7 @@ export const naiV5RecipeSchema = z.object({
   img2img: z
     .object({
       assetId: id,
+      sourceCardId: id.optional(),
       viewId: id.optional(),
       strength: z.number().min(0.01).max(0.99).default(0.7),
       noise: z.number().min(0).max(0.99).default(0),
@@ -45,7 +48,11 @@ export type NaiV5Recipe = z.infer<typeof naiV5RecipeSchema>
 export type NaiV5Reference = z.infer<typeof naiV5ReferenceSchema>
 export type NaiV5Subject = z.infer<typeof naiV5SubjectSchema>
 
-export const gptImageReferenceSchema = z.object({ assetId: id, viewId: id.optional() })
+export const gptImageReferenceSchema = z.object({
+  assetId: id,
+  viewId: id.optional(),
+  sourceCardId: id.optional(),
+})
 const gptRecipeFields = {
   model: z.string().trim().min(1).max(120),
   prompt: z.string().max(10000),
@@ -74,7 +81,11 @@ const editable = {
 const common = { ...editable, id, z: editable.z.default(0), title: editable.title.optional() }
 const boardText = z.string().max(4000)
 export const boardPlacementSchema = z.object({ ...common, boardId: id.optional() })
+const annotations = z.array(pageAnnotationSchema).max(200).optional()
+const targetPanel = z.object({ pageId: id, panelId: id })
 const runFields = {
+  targetPanel: targetPanel.optional(),
+  annotations,
   runAssetIds: z.array(id).max(50).default([]),
   displayedAssetId: id.optional(),
   status: z.enum(['idle', 'queued', 'running', 'failed']).default('idle'),
@@ -82,7 +93,13 @@ const runFields = {
 }
 export const boardItemSchema = z.discriminatedUnion('kind', [
   z.object({ ...common, kind: z.literal('page'), pageId: id }),
-  z.object({ ...common, kind: z.literal('image'), assetId: id.optional(), viewId: id.optional() }),
+  z.object({
+    ...common,
+    kind: z.literal('image'),
+    annotations,
+    assetId: id.optional(),
+    viewId: id.optional(),
+  }),
   z.object({ ...common, kind: z.literal('text'), text: boardText }),
   z.object({
     ...common,
@@ -97,6 +114,7 @@ export const boardItemPatchSchema = z
     ...editable,
     recipe: naiV5RecipeSchema,
     gptRecipe: z.strictObject(gptRecipeFields).partial(),
+    targetPanel,
     displayedAssetId: id,
     assetId: id,
     viewId: id,
@@ -118,6 +136,34 @@ export type GptImageCard = Extract<BoardElement, { kind: 'gpt-image' }>
 export type GenerationCard = NaiV5Card | GptImageCard
 export function isGenerationCard(item: BoardElement): item is GenerationCard {
   return item.kind === 'nai-v5' || item.kind === 'gpt-image'
+}
+export function isAnnotationCard(
+  item: BoardElement,
+): item is Extract<BoardElement, { kind: 'image' | 'nai-v5' | 'gpt-image' }> {
+  return item.kind === 'image' || isGenerationCard(item)
+}
+export function outputAsset(item: BoardElement) {
+  return isGenerationCard(item)
+    ? (item.displayedAssetId ?? item.runAssetIds.at(-1))
+    : cardImageId(item)
+}
+export function findTargetPanel(project: Project, target?: GenerationCard['targetPanel']) {
+  if (!target) return
+  const page = project.pages.find((entry) => entry.id === target.pageId)
+  const panel = page?.layers.find((entry) => entry.id === target.panelId && entry.kind === 'panel')
+  if (page && panel) return { page, panel }
+}
+export function cardImageId(item: BoardElement) {
+  if (item.kind === 'image') return item.assetId
+  if (isGenerationCard(item)) return item.displayedAssetId
+}
+export function annotationOwners(project: Project) {
+  return [...project.pages, ...allBoardItems(project).filter(isAnnotationCard)]
+}
+export function ownerAnnotation(project: Project, ownerId: string, id: string) {
+  return annotationOwners(project)
+    .find((o) => o.id === ownerId)
+    ?.annotations?.find((a) => a.id === id)
 }
 export function findGptImageCard(project: Project, id: string) {
   return allBoardItems(project).find(
@@ -192,6 +238,15 @@ export function boardAssetIds(project: Project, boardId?: string) {
         ...item.recipe.references.map((ref) => ref.assetId),
       )
     }
+    if (isAnnotationCard(item))
+      for (const a of item.annotations ?? [])
+        add(
+          a.cardSource?.assetId,
+          a.sourceSnapshotAssetId,
+          a.adoptedAssetId,
+          ...a.candidateAssetIds,
+          ...a.references.map((r) => r.assetId),
+        )
     if (item.kind === 'page') {
       const page = project.pages.find((page) => page.id === item.pageId)
       if (!page) {
@@ -222,6 +277,7 @@ export function boardAssetIds(project: Project, boardId?: string) {
         add(
           annotation.adoptedAssetId,
           ...annotation.candidateAssetIds,
+          annotation.sourceSnapshotAssetId,
           ...annotation.references.map((ref) => ref.assetId),
         )
       }
@@ -252,6 +308,20 @@ export function validateBoard(project: Project) {
       throw new Error('工作板卡片编号重复')
     }
     ids.add(item.id)
+    if (isAnnotationCard(item) && item.annotations?.length) {
+      if (
+        project.pages.some((p) => p.id === item.id) ||
+        new Set(item.annotations.map((a) => a.id)).size !== item.annotations.length
+      )
+        throw new Error('批注目标编号重复')
+      for (const a of item.annotations) {
+        if (!a.cardSource || a.panelId) throw new Error('卡片批注缺少原图')
+        checkAsset(a.cardSource.assetId)
+        for (const r of a.references) checkAsset(r.assetId, r.viewId)
+        for (const id of [...a.candidateAssetIds, a.sourceSnapshotAssetId, a.adoptedAssetId])
+          if (id) checkAsset(id)
+      }
+    }
     if (item.kind === 'page' && !project.pages.some((p) => p.id === item.pageId)) {
       throw new Error('工作板引用的页面不存在')
     }
@@ -295,4 +365,15 @@ export function boardImageFillPatch(
 
 export function generatedCardHeight(width: number, image: { width: number; height: number }) {
   return Math.min(8000, Math.max(80, Math.round((width * image.height) / image.width)))
+}
+
+export function fitAspect(
+  bounds: Pick<BoardElement, 'x' | 'y' | 'width' | 'height'>,
+  ratio?: number,
+) {
+  if (!ratio) {
+    return bounds
+  }
+  const width = Math.min(bounds.width, bounds.height * ratio)
+  return { x: bounds.x, y: bounds.y, width, height: width / ratio }
 }

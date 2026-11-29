@@ -1,19 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { Plus, X, Star } from 'lucide-vue-next'
-import { isAdoptedPage, type Page } from '../../../shared/model'
+import { computed, ref } from 'vue'
+import { Plus, X } from 'lucide-vue-next'
 import { openMenu, type MenuItem } from '../context-menu'
 import { execute, state } from '../editor'
 import {
   activeTabId,
-  adoptedPageNumber,
   closeTab,
   openBoardsOverview,
   createBoard,
   deleteBoard,
   openBoardTab,
-  openOverviewTab,
-  openPageTab,
   tabs,
   type ViewTab,
 } from '../session'
@@ -29,77 +25,15 @@ const vFocus = {
   },
 }
 
-function pageById(id: string): Page | undefined {
-  return project.value?.pages.find((entry) => entry.id === id)
-}
-
 function tabLabel(tab: ViewTab): string {
-  if (tab.kind === 'overview') {
-    return '页面总览'
-  }
-  if (tab.kind === 'board') {
-    return tab.name
-  }
-  if (tab.kind === 'page') {
-    const entry = pageById(tab.pageId)
-    if (!entry) {
-      return '漫画页'
-    }
-    const num = adoptedPageNumber(entry)
-    return num ? `P${num} · ${entry.name}` : `[方案] ${entry.name}`
-  }
-  return project.value?.assets.find((a) => a.id === tab.assetId)?.name ?? '参考图'
+  if (tab.kind === 'board') return tab.name
+  if (tab.kind === 'asset')
+    return project.value?.assets.find((a) => a.id === tab.assetId)?.name ?? '参考图'
+  return '总览'
 }
-
-function isVariantTab(tab: ViewTab): boolean {
-  if (tab.kind !== 'page') {
-    return false
-  }
-  const entry = pageById(tab.pageId)
-  return !!entry && !isAdoptedPage(entry)
-}
-
-function hasVariants(tab: ViewTab): boolean {
-  if (tab.kind !== 'page' || !project.value) {
-    return false
-  }
-  const entry = pageById(tab.pageId)
-  return !!entry?.variantGroupId && isAdoptedPage(entry)
-}
-
-let requestedPageId: string | undefined
-watch(activeTabId, () => {
-  requestedPageId = undefined
-})
-watch(
-  () => project.value?.activePageId,
-  (id) => {
-    // The host can publish page.select before its IPC promise resolves.
-    // Activate the open document once that selection has reached the renderer.
-    const shouldActivate = requestedPageId === id || activeTabId.value === 'overview'
-    if (
-      id &&
-      shouldActivate &&
-      tabs.value.some((tab) => tab.kind === 'page' && tab.pageId === id)
-    ) {
-      requestedPageId = undefined
-      openPageTab(id)
-    }
-  },
-  { flush: 'post' },
-)
-function activate(tab: ViewTab): void {
-  requestedPageId = undefined
-  if (tab.kind === 'overview') {
-    openOverviewTab()
-  } else if (tab.kind === 'board') {
-    openBoardTab(tab.boardId)
-  } else if (tab.kind === 'page' && !state.value?.busy) {
-    requestedPageId = tab.pageId
-    openPageTab(tab.pageId)
-  } else if (tab.kind === 'asset') {
-    activeTabId.value = tab.id
-  }
+function activate(tab: ViewTab) {
+  if (tab.kind === 'board') openBoardTab(tab.boardId)
+  else activeTabId.value = tab.id
 }
 
 async function addBoard(): Promise<void> {
@@ -202,7 +136,7 @@ function finishRename(tab: ViewTab): void {
       role="tab"
       :aria-selected="activeTabId === 'boards-overview'"
       :class="{ active: activeTabId === 'boards-overview' }"
-      @click="openBoardsOverview"
+      @click="openBoardsOverview()"
     >
       总览
     </button>
@@ -218,7 +152,7 @@ function finishRename(tab: ViewTab): void {
         v-for="tab in tabs"
         :key="tab.id"
         class="doc-tab"
-        :class="{ active: tab.id === activeTabId, variant: isVariantTab(tab) }"
+        :class="{ active: tab.id === activeTabId }"
         role="tab"
         tabindex="0"
         :aria-selected="tab.id === activeTabId"
@@ -251,12 +185,6 @@ function finishRename(tab: ViewTab): void {
           class="doc-tab-title"
           >{{ tabLabel(tab) }}</span
         >
-        <Star
-          v-if="hasVariants(tab)"
-          :size="11"
-          class="adopted-star"
-          title="正式采用版"
-        />
         <button
           v-if="tab.kind !== 'board' || tab.boardId"
           type="button"
@@ -346,10 +274,6 @@ function finishRename(tab: ViewTab): void {
     background: #ffffff07;
     box-shadow: inset 0 -2px var(--accent);
   }
-
-  &.variant {
-    color: #d7c38a;
-  }
 }
 
 .doc-tab-title {
@@ -362,11 +286,6 @@ function finishRename(tab: ViewTab): void {
   width: 124px;
   padding: 3px 5px;
   border-color: var(--accent);
-}
-
-.adopted-star {
-  color: #e8b86d;
-  flex-shrink: 0;
 }
 
 .tab-close {

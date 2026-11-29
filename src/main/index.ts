@@ -12,7 +12,6 @@ import { testAiConnection } from './ai-connection-test'
 import { localAiSecrets, loadAiSettings, saveAiSettings, publicAiSettings } from './ai-settings'
 
 import { isReference } from '../shared/draft-studio'
-import { registerDraftStudio } from './draft-studio'
 import { registerPressDialog } from './press-dialog'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -31,7 +30,6 @@ import { renderRegionMask } from './region-mask'
 import { frontendInput } from './frontend-input'
 import { startMcp } from './mcp'
 import { createProject, assetKinds, adoptedPages } from '../shared/model'
-import { GenerationService } from './generation'
 
 app.setName('Chiyo Manga')
 if (!app.isPackaged) {
@@ -266,7 +264,9 @@ async function boot(): Promise<void> {
   ipcMain.handle('annotation:enqueue', (_event, pageId, ids) =>
     queue.enqueue(uuid.parse(pageId), z.array(uuid).min(1).max(200).parse(ids)),
   )
-  ipcMain.handle('annotation:cancel', (_event, id) => queue.cancel(uuid.optional().parse(id)))
+  ipcMain.handle('annotation:cancel', (_event, id, pageId) =>
+    queue.cancel(uuid.optional().parse(id), uuid.optional().parse(pageId)),
+  )
   ipcMain.handle('annotation:export-pack', (_event, pageId, id) =>
     queue.exportPack(uuid.parse(pageId), uuid.parse(id)),
   )
@@ -302,31 +302,8 @@ async function boot(): Promise<void> {
     writeFileSync(result.filePath, png)
     return result.filePath
   })
-  registerDraftStudio(() => window, store)
   registerPressDialog(() => window, store)
   registerReprint(() => window, store)
-  const generation = new GenerationService(
-    store,
-    app.getPath('appData'),
-    app.isPackaged
-      ? join(app.getPath('desktop'), 'novel-prompt')
-      : resolve(root, '../novel-prompt'),
-  )
-  ipcMain.handle('provider:precise-token', (_event, token) => generation.setPreciseToken(token))
-  ipcMain.handle('provider:precise-ready', () => generation.preciseReady())
-  ipcMain.handle('provider:status', () => generation.status())
-  ipcMain.handle('generation:run', async (_event, input, revision, operationId) => {
-    await generation.generate(
-      input,
-      z.number().int().parse(revision),
-      z.string().uuid().parse(operationId),
-    )
-    return store.state()
-  })
-  ipcMain.handle('generation:recover', async (_event, id) => {
-    await generation.recover(z.string().uuid().parse(id))
-    return store.state()
-  })
   protocol.handle('chiyo', (request) => {
     try {
       const url = new URL(request.url)
@@ -408,8 +385,13 @@ async function boot(): Promise<void> {
     return store.state()
   })
   const foreground = foregroundService(store)
-  ipcMain.handle('assets:foreground', (_event, recipe, revision, save) =>
-    foreground(recipe, z.number().int().parse(revision), z.boolean().parse(save)),
+  ipcMain.handle('assets:foreground', (_event, recipe, revision, save, target) =>
+    foreground(
+      recipe,
+      z.number().int().parse(revision),
+      z.boolean().parse(save),
+      z.object({ pageId: uuid, layerId: uuid }).optional().parse(target),
+    ),
   )
   ipcMain.handle('assets:import', async (_event, kind, familyId, role, rawOrigin) => {
     const originBoardId = z
@@ -674,7 +656,6 @@ async function boot(): Promise<void> {
       window.show()
       window.focus()
     },
-    generation,
     () => window.webContents.executeJavaScript('window.chiyoRenderPage()'),
     (options) =>
       window.webContents.executeJavaScript(`window.chiyoSetView(${JSON.stringify(options)})`),

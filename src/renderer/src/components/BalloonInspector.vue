@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
+import { composition, openCompositionEditor } from '../board/composition-context'
 import TailAnchorEditor from './TailAnchorEditor.vue'
 import type { Layer } from '../../../shared/model'
 import {
@@ -8,9 +9,22 @@ import {
   defaultTail,
   outlineNodes,
 } from '../../../shared/balloon-geometry'
-import { patchSelected } from '../editor'
+import AppSelect from './AppSelect.vue'
+import { isLayerLocked } from '../../../shared/layers'
+import { execute, page, patchSelected } from '../editor'
 import { layoutBalloonText } from '../balloon-text'
-const props = defineProps<{ layer: Layer }>()
+const props = defineProps<{ layer: Layer; itemId: string }>()
+const partners = computed(() =>
+  (page.value?.layers ?? [])
+    .filter(
+      (l) =>
+        l.kind === 'balloon' &&
+        l.id !== props.layer.id &&
+        !l.lobes?.length &&
+        !isLayerLocked(page.value!.layers, l),
+    )
+    .map((l) => ({ value: l.id, label: l.text.slice(0, 16) || l.name })),
+)
 const overflow = computed(
   () =>
     layoutBalloonText(props.layer).overflow ||
@@ -24,8 +38,10 @@ const overflow = computed(
         ).overflow,
     ),
 )
-function editNodes(): void {
-  window.chiyoSetView({ tool: 'nodes' })
+const openEditor = inject(openCompositionEditor)
+async function editNodes() {
+  await openEditor?.(props.itemId)
+  if (composition.itemId === props.itemId) composition.tool = 'nodes'
 }
 function style(value: Layer['balloonStyle']): void {
   patchSelected({
@@ -49,6 +65,14 @@ function tailWidth(index: number, event: Event): void {
 </script>
 <template>
   <div class="balloon-settings">
+    <label v-if="partners.length && !layer.lobes?.length"
+      >组成连体泡<AppSelect
+        model-value=""
+        :options="partners"
+        @update:model-value="
+          page && execute({ type: 'balloon.merge', pageId: page.id, id: layer.id, otherId: $event })
+        "
+    /></label>
     <div class="section-heading subsection"><h3>气泡样式</h3></div>
     <div class="balloon-presets">
       <button

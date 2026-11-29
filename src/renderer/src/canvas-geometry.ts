@@ -1,14 +1,32 @@
 import type { Layer } from '../../shared/model'
 import { localPoint, panelVertices, validPanel, type Point } from '../../shared/panel-geometry'
+import { soundCurveSchema } from '../../shared/sound-lettering'
+import { motionSchema, defaultMotion } from '../../shared/motion-lines'
 import { outlineNodes } from '../../shared/balloon-geometry'
 
 export interface ShapeHandle {
-  kind: 'vertex' | 'outline' | 'tip' | 'bend' | 'lobe'
+  kind: 'vertex' | 'outline' | 'tip' | 'bend' | 'lobe' | 'sound' | 'motion'
   index: number
   point: Point
   label: string
 }
 export function shapeHandles(layer: Layer): ShapeHandle[] {
+  if (layer.soundCurve)
+    return layer.soundCurve.points.map((point, index) => ({
+      kind: 'sound',
+      index,
+      point,
+      label: ['起点', '中控点', '终点'][index],
+    }))
+  if (layer.kind === 'effect' && layer.effect === 'action') {
+    const motion = layer.motion ?? defaultMotion()
+    return [motion.contact, motion.end].map((point, index) => ({
+      kind: 'motion',
+      index,
+      point,
+      label: index ? '线尾' : '接触点',
+    }))
+  }
   if (layer.kind === 'panel')
     return panelVertices(layer).map((point, index) => ({
       kind: 'vertex',
@@ -51,6 +69,20 @@ export function moveShapeHandle(
   const local = localPoint(layer, position)
   const normalized: Point = [local[0] / layer.width, local[1] / layer.height]
   const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+  const bounded = normalized.map((v) => clamp(v, 0, 1)) as Point
+  if (handle.kind === 'sound') {
+    if (!layer.soundCurve) return {}
+    const curve = soundCurveSchema.parse(layer.soundCurve)
+    curve.points[handle.index] = bounded
+    return soundCurveSchema.safeParse(curve).success ? { soundCurve: curve } : {}
+  }
+  if (handle.kind === 'motion') {
+    const motion = {
+      ...(layer.motion ?? defaultMotion()),
+      [handle.index ? 'end' : 'contact']: bounded,
+    }
+    return motionSchema.safeParse(motion).success ? { motion } : {}
+  }
   if (handle.kind === 'vertex') {
     const vertices = panelVertices(layer).map((point): Point => [...point])
     vertices[handle.index] = normalized.map((v) => clamp(v, 0, 1)) as Point

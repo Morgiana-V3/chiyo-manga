@@ -27,6 +27,22 @@ export const pageAnnotationSchema = z.object({
   id,
   index: z.number().int().min(1),
   panelId: id.nullable(),
+  cardSource: z
+    .object({
+      assetId: id,
+      view: z
+        .object({
+          id,
+          name: z.string(),
+          left: z.number().int().nonnegative(),
+          top: z.number().int().nonnegative(),
+          width: z.number().int().positive(),
+          height: z.number().int().positive(),
+          requirement: z.string().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
   mode: z.enum(['local', 'whole-panel']),
   region: annotationRegionSchema,
   prompt: z.string().max(4000).default(''),
@@ -34,6 +50,7 @@ export const pageAnnotationSchema = z.object({
   references: z.array(annotationReferenceSchema).max(12).default([]),
   sourceMode: z.enum(['canvas', 'draft']).default('canvas'),
   status: z.enum(['draft', 'queued', 'running', 'ready', 'adopted', 'failed']).default('draft'),
+  sourceSnapshotAssetId: id.optional(),
   latestJobId: id.optional(),
   candidateAssetIds: z.array(id).max(30).default([]),
   adoptedAssetId: id.optional(),

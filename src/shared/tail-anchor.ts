@@ -87,7 +87,8 @@ export function resolveAnchor(
     page.layers.some(
       (l) =>
         l.kind === 'panel' &&
-        (l.id === image.parentId || l.id === balloon.parentId) &&
+        ((!image.breakout && l.id === image.parentId) ||
+          (!balloon.breakout && l.id === balloon.parentId)) &&
         outsidePanel(l, position),
     )
   )

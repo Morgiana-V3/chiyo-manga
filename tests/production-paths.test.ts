@@ -1,12 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import sharp from 'sharp'
+import { createHash, randomUUID } from 'node:crypto'
+import { zipSync, strToU8 } from 'fflate'
+import { lineSnapshot, storyAnchor } from '../src/shared/story-links'
+import { draftFrame, panelLayers } from '../src/shared/draft-studio'
 import { applyAction } from '../src/shared/actions'
 import { artworkPages } from '../src/shared/artwork-pages'
 import {
+  adoptedPages,
   assetSchema,
   createProject,
   makeLayer,
@@ -139,4 +144,160 @@ test('沿用纸张等比缩小、居中、拒绝放大；已有原文、参考�
   asset.libraryRole = 'work'
   while (p.pages.length < 100) p.pages.push({ ...page, id: crypto.randomUUID() })
   assert.throws(() => make(p, false), /100/)
+})
+
+test('schema:1 历史底稿、生成素材、对白、校样、批注与连线在另存后完整重开', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'chiyo-legacy-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = { root, dataDirectory: root, mode: 'test', mcpConfig: '' }
+  const png = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#345' } })
+    .png()
+    .toBuffer()
+  const hash = createHash('sha256').update(png).digest('hex')
+  const id = randomUUID()
+  const asset = assetSchema.parse({
+    id,
+    familyId: id,
+    kind: 'artwork',
+    name: '历史生成稿',
+    width: 256,
+    height: 256,
+    sha256: hash,
+    sourceName: 'draft.png',
+    createdAt: '',
+    provenance: '旧工程',
+  })
+  const project = createProject()
+  const page = project.pages[0]
+  const frame = draftFrame(
+    [
+      [4, 8],
+      [200, 8],
+      [160, 190],
+      [4, 190],
+    ],
+    randomUUID(),
+  )
+  const [panel, image] = panelLayers(asset, frame, randomUUID(), 1, page)
+  const balloon = makeLayer('balloon', { text: '翻到下一页。', parentId: panel.id })
+  page.layers = [panel, image, balloon]
+  page.story = balloon.text
+  page.approvedDraft = { assetId: id, sha256: hash, confirmedAt: new Date().toISOString() }
+  page.proofs = [
+    {
+      id: randomUUID(),
+      referenceId: id,
+      referenceHash: hash,
+      pageHash: hash,
+      pageFocus: [0.4, 0.6],
+      referenceFocus: [0.2, 0.7],
+      pageSpan: 64,
+      referenceSpan: 64,
+      verdict: 'match',
+      note: '核对已通过',
+    },
+  ]
+  page.storyLinks = [
+    {
+      id: randomUUID(),
+      targetId: balloon.id,
+      mode: 'literal',
+      anchor: storyAnchor(page.story, 0, page.story.length),
+      snapshot: lineSnapshot(balloon),
+      note: '原句保留',
+    },
+  ]
+  page.annotations = [
+    {
+      id: randomUUID(),
+      index: 1,
+      panelId: panel.id,
+      mode: 'local',
+      region: { shape: 'circle', center: [0.3, 0.5], radius: 0.1 },
+      prompt: '保留对白',
+      references: [],
+      sourceMode: 'draft',
+      status: 'ready',
+      candidateAssetIds: [id],
+      createdAt: '',
+      updatedAt: '',
+    },
+  ]
+  const other = { ...createProject().pages[0], name: '旧书首页' }
+  const alternate = { ...createProject().pages[0], adopted: false }
+  const sourceCardId = randomUUID()
+  const card = { x: 0, y: 0, width: 256, height: 256, z: 0 }
+  const legacy = {
+    ...project,
+    assets: [asset],
+    pages: [other, alternate, page],
+    binding: { direction: 'ltr', firstSingle: false },
+    board: {
+      items: [
+        { ...card, id: sourceCardId, kind: 'image', assetId: id },
+        {
+          ...card,
+          x: 300,
+          id: randomUUID(),
+          kind: 'nai-v5',
+          recipe: { references: [{ assetId: id, sourceCardId, role: 'character', strength: 1 }] },
+        },
+      ],
+    },
+    generations: [
+      {
+        id: randomUUID(),
+        createdAt: '',
+        sourceRevision: 0,
+        resultAssetId: id,
+        status: 'succeeded',
+        message: '完成',
+        receipt: '历史回执',
+        input: { provider: 'comfy-qwen', prompt: '漫画底稿', seed: 42, referenceIds: [id] },
+      },
+    ],
+  }
+  const original = join(root, 'legacy.chiyo')
+  const copy = join(root, 'copy.chiyo')
+  await writeFile(
+    original,
+    zipSync({ 'project.json': strToU8(JSON.stringify(legacy)), ['assets/' + id + '.png']: png }),
+  )
+  const store = new ProjectStore(join(root, 'first'), runtime)
+  store.open(original)
+  function assertContents(p: Project) {
+    assert.deepEqual(p.pages, legacy.pages)
+    assert.deepEqual(
+      adoptedPages(p).map((page) => page.id),
+      [other.id, page.id],
+    )
+    assert.deepEqual(p.assets, [asset])
+    assert.equal(p.generations.length, 1)
+    assert.deepEqual(
+      { ...p.generations[0], input: legacy.generations[0].input },
+      legacy.generations[0],
+    )
+    for (const [key, value] of Object.entries(legacy.generations[0].input))
+      assert.deepEqual(Reflect.get(p.generations[0].input, key), value)
+    const wire = p.board!.items[1]
+    assert.ok(wire.kind === 'nai-v5')
+    assert.deepEqual(wire.recipe.references, [
+      { assetId: id, sourceCardId, role: 'character', strength: 1 },
+    ])
+    assert.equal(p.board!.items[0].id, sourceCardId)
+    assert.ok(!p.board!.items.some((item) => item.kind === 'page'))
+    assert.deepEqual(p.binding, { direction: 'ltr', firstPageSingle: false })
+  }
+  assertContents(store.project)
+  store.execute(
+    { type: 'project.rename', name: '另存校订本' },
+    store.project.revision,
+    randomUUID(),
+  )
+  store.save(copy)
+  const fresh = new ProjectStore(join(root, 'fresh'), runtime)
+  fresh.open(copy)
+  assert.equal(fresh.project.name, '另存校订本')
+  assertContents(fresh.project)
+  assert.deepEqual(await readFile(fresh.assetPath(id)), png)
 })

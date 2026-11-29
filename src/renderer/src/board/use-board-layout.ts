@@ -1,9 +1,9 @@
-import { generatedCardHeight } from '../../../shared/board'
+import { fitAspect, generatedCardHeight } from '../../../shared/board'
 import { outputAsset } from './nai-v5'
 import { shallowReactive } from 'vue'
 import { execute } from '../editor'
 import type { CanvasItem, BoardItems } from './board-items'
-import { fitAspect, type BoardBox as Bounds } from './geometry'
+import type { BoardBox as Bounds } from './geometry'
 
 export function useBoardLayout(model: BoardItems) {
   const preview = shallowReactive(new Map<string, Bounds>())

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppSelect from './AppSelect.vue'
 import DesignComparison from './DesignComparison.vue'
 import { computed, onMounted, ref } from 'vue'
 import { state, assetUrl, execute, page, placeAsset } from '../editor'
@@ -133,17 +134,14 @@ onMounted(() => dialog.value?.showModal())
       class="button-row"
     >
       <label
-        >局部修稿<select v-model="regionId">
-          <option value="">选择需要贴回的选区</option>
-          <option
-            v-for="region in target.regions"
-            :key="region.id"
-            :value="region.id"
-          >
-            {{ region.name }}
-          </option>
-        </select></label
-      >
+        >局部修稿<AppSelect
+          v-model="regionId"
+          aria-label="局部修稿"
+          :options="[
+            { value: '', label: '选择需要贴回的选区' },
+            ...(target.regions ?? []).map((r) => ({ value: r.id, label: r.name })),
+          ]"
+      /></label>
       <button
         :disabled="!regionId || stale || state?.busy"
         @click="applyPatch"

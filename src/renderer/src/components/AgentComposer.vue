@@ -1,25 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-  ArrowUp,
-  AtSign,
-  Check,
-  Frame,
-  Image,
-  Search,
-  Settings2,
-  Square,
-  Type,
-  WandSparkles,
-  X,
-} from 'lucide-vue-next'
+import { ArrowUp, AtSign, Check, Search, Settings2, Square, WandSparkles, X } from 'lucide-vue-next'
 import type {
   WorkspaceAgentReference,
   WorkspaceAgentSegment,
 } from '../../../shared/workspace-agent'
 import type { WorkspaceSkill } from '../../../shared/workspace-skills'
 import { referenceLimit, contextIds, fuzzySearch, hasDraftContent } from '../board/agent-segments'
-import { caretMarker, useComposerField } from '../board/use-composer-field'
+import {
+  caretMarker,
+  useComposerField,
+  elementKinds as icons,
+  elementLabels as labels,
+} from '../board/use-composer-field'
 import AgentSkillPicker from './AgentSkillPicker.vue'
 
 const props = defineProps<{
@@ -42,8 +35,7 @@ const emit = defineEmits<{
 }>()
 
 type Trigger = { kind: 'reference' | 'skill'; query: string; range: Range }
-const icons = { image: Image, page: Frame, text: Type }
-const labels = { image: '图片', page: '构图', text: '文字' }
+const readOnly = defineModel<boolean>('readOnly')
 const root = ref<HTMLElement>()
 const {
   editor,
@@ -436,6 +428,15 @@ defineExpose({ addReferences, focus })
         @click="openSettings"
       >
         {{ model || '选择模型' }}
+      </button>
+      <button
+        type="button"
+        :disabled="busy"
+        :aria-pressed="readOnly"
+        title="切换只读问答与协助编辑"
+        @click="readOnly = !readOnly"
+      >
+        {{ readOnly ? '只读问答' : '协助编辑' }}
       </button>
       <button
         v-if="busy"

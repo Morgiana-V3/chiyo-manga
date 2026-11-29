@@ -36,6 +36,7 @@
 
 .board-card {
   cursor: move;
+  transition: opacity var(--motion-panel) var(--ease-out);
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -582,4 +583,9 @@
 .board-element-tools .stop-button {
   background: #43323c;
   color: #f2c7d6;
+}
+
+.board-stage.is-focused .board-card:not(.is-editing),
+.board-stage.is-focused .board-wires {
+  opacity: 0.32;
 }

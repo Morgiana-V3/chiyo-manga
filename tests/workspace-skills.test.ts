@@ -16,33 +16,35 @@ function fixture(t: TestContext): string {
   return directory
 }
 
-test('技能列表始终包含五个官方技能，且官方技能不可覆盖或删除', (t) => {
+test('技能列表始终包含六个官方技能，且官方技能不可覆盖或删除', (t) => {
   const directory = fixture(t)
   const skills = listWorkspaceSkills(directory)
   assert.deepEqual(
-    skills.map(({ name }) => name),
+    skills.map(({ id }) => id),
     [
-      '分镜与构图策划',
-      '对白润色与排版',
-      '角色与画面连续性检查',
-      '黑白网点与节奏诊断',
-      '脚本拆解与笔记整理',
+      'storyboard-composition',
+      'monochrome-rhythm',
+      'dialogue-lettering',
+      'visual-continuity',
+      'script-notes',
+      'manga-prompt-director',
     ],
   )
   assert.ok(skills.every(({ builtin, prompt }) => builtin && prompt))
   assert.equal(new Set(skills.map(({ id }) => id)).size, skills.length)
-  const { id } = skills[0]
-  assert.throws(
-    () =>
-      saveWorkspaceSkill(directory, {
-        id,
-        name: '覆盖官方',
-        description: '',
-        prompt: '不能保存',
-      }),
-    /官方技能不可修改/,
-  )
-  assert.throws(() => deleteWorkspaceSkill(directory, id), /官方技能不可删除/)
+  for (const { id } of skills) {
+    assert.throws(
+      () =>
+        saveWorkspaceSkill(directory, {
+          id,
+          name: '覆盖官方',
+          description: '',
+          prompt: '不能保存',
+        }),
+      /官方技能不可修改/,
+    )
+    assert.throws(() => deleteWorkspaceSkill(directory, id), /官方技能不可删除/)
+  }
 })
 
 test('自定义技能可保存、更新和删除，并能从磁盘重新读取', (t) => {

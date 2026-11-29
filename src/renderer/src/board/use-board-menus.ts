@@ -19,6 +19,9 @@ import {
 } from 'lucide-vue-next'
 import GptBlossom from './GptBlossom.vue'
 import NovelAiQuill from './NovelAiQuill.vue'
+import { annotatingCardId } from '../editor'
+import { makeAdoptAction } from '../../../shared/result-adoption'
+import { cardImageId, findTargetPanel } from '../../../shared/board'
 import { isGenerating, outputAsset } from './nai-v5'
 import { pinReference } from '../session'
 import { openMenu, type MenuItem } from '../context-menu'
@@ -33,7 +36,6 @@ export function useBoardMenus(
   camera: BoardCamera,
   commands: ReturnType<typeof useBoardCommands>,
   actions: {
-    quoteV5: (item: Extract<CanvasItem, { kind: 'nai-v5' | 'gpt-image' }>) => Promise<void>
     generate: (item: CanvasItem) => Promise<void>
     extract: (item: CanvasItem) => unknown
     prepareMenu: () => void
@@ -144,6 +146,14 @@ export function useBoardMenus(
     const multi = selectedIds.value.length > 1
     const entries: MenuItem[] = []
     if (!multi) {
+      if (cardImageId(item))
+        entries.push({
+          label: '批注修图',
+          disabled,
+          run: () => {
+            annotatingCardId.value = item.id
+          },
+        })
       if ('recipe' in item) {
         entries.push(
           {
@@ -159,6 +169,15 @@ export function useBoardMenus(
             run: () => openItem(item, false),
           },
         )
+        const project = model.project.value
+        const target = project && findTargetPanel(project, item.targetPanel)
+        if (target && project)
+          entries.push({
+            label: '采用到目标格',
+            icon: PanelsTopLeft,
+            disabled: disabled || !outputAsset(item),
+            run: () => execute(makeAdoptAction(project, item, target.page, target.panel)),
+          })
         if (outputAsset(item)) {
           entries.push(
             {
@@ -247,23 +266,13 @@ export function useBoardMenus(
         entries.push({ label: '导出 PNG', icon: Download, disabled, run: () => exportItem(item) })
       }
     }
-    if (!multi && 'recipe' in item) {
-      entries.push({
-        label: outputAsset(item) ? '提取结果并引用到 AI' : '引用提示词到 AI',
-        disabled: disabled || (!outputAsset(item) && !item.recipe.prompt.trim()),
-        run: () => actions.quoteV5(item),
-      })
-    } else {
-      const ids = selection.selectedItems.value
-        .filter((entry) => !('recipe' in entry) && (entry.kind !== 'image' || entry.assetId))
-        .map((entry) => entry.id)
-      entries.push({
-        label: '引用到 AI',
-        icon: AtSign,
-        disabled: !ids.length,
-        run: () => actions.quote(ids),
-      })
-    }
+    const ids = selection.selectedItems.value.map((entry) => entry.id)
+    entries.push({
+      label: '引用到 AI',
+      icon: AtSign,
+      disabled: !ids.length,
+      run: () => actions.quote(ids),
+    })
     if (!multi && item.kind === 'image' && item.assetId) {
       const assetId = item.assetId
       entries.push({
@@ -272,9 +281,9 @@ export function useBoardMenus(
         run: () => pinReference(assetId, item.viewId),
       })
     }
-    let removeLabel = item.kind === 'page' ? '删除构图' : '删除'
+    let removeLabel = item.kind === 'page' ? '移出当前画布' : '删除'
     if (multi) {
-      removeLabel = `删除所选 (${selectedIds.value.length})`
+      removeLabel = `移出当前画布 (${selectedIds.value.length})`
     }
     entries.push({
       label: removeLabel,

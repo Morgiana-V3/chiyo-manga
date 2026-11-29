@@ -23,7 +23,9 @@ const children = computed(() => childrenOf(props.layers, props.folderId))
     v-show="layer.visible"
     :key="layer.id"
     :data-layer="layer.id"
-    :clip-path="layer.parentId ? `url(#${clipPrefix}${layer.parentId})` : undefined"
+    :clip-path="
+      layer.parentId && !layer.breakout ? `url(#${clipPrefix}${layer.parentId})` : undefined
+    "
   >
     <g
       v-if="layer.kind === 'group'"

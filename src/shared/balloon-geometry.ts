@@ -1,5 +1,7 @@
 import polygonClipping, { type Polygon } from 'polygon-clipping'
-import type { Layer } from './model'
+import { isLayerLocked } from './layers'
+import { localPoint } from './panel-geometry'
+import type { Layer, Page } from './model'
 import type { Point } from './panel-geometry'
 
 export const balloonStyles = {
@@ -93,7 +95,12 @@ export function balloonPath(layer: Layer, includeTails = true): string {
   const body = balloonBody(layer)
   const shapes: Polygon[] = [[body]]
   for (const lobe of layer.lobes ?? [])
-    shapes.push([body.map(([x, y]): Point => [lobe.x + x * lobe.width, lobe.y + y * lobe.height])])
+    shapes.push([
+      (lobe.contour ?? body).map(([x, y]): Point => [
+        lobe.x + x * lobe.width,
+        lobe.y + y * lobe.height,
+      ]),
+    ])
   if (includeTails) {
     for (const tail of layer.tails ?? []) {
       if (layer.balloonStyle === 'thought') {
@@ -123,4 +130,49 @@ export function balloonPath(layer: Layer, includeTails = true): string {
       ),
     )
     .join(' ')
+}
+
+// Keep the last speaker in its own coordinate system, including its anchored tail.
+export function mergeBalloons(page: Page, id: string, otherId: string) {
+  const first = page.layers.find((l) => l.id === id)
+  const last = page.layers.find((l) => l.id === otherId)
+  if (
+    !first ||
+    !last ||
+    first === last ||
+    [first, last].some(
+      (l) => l.kind !== 'balloon' || isLayerLocked(page.layers, l) || l.lobes?.length,
+    )
+  )
+    throw new Error('请选择两个独立且未锁定的气泡')
+  const [cx, cy] = localPoint(last, [first.x + first.width / 2, first.y + first.height / 2])
+  const width = Math.max(0.2, Math.min(2, first.width / last.width))
+  const height = Math.max(0.2, Math.min(2, first.height / last.height))
+  // Bring separated bodies into contact along their original direction.
+  const dx = cx / last.width - 0.5
+  const dy = cy / last.height - 0.5
+  const distance = Math.hypot(dx / (1 + width), dy / (1 + height))
+  const scale = distance ? Math.min(1, 0.42 / distance) : 0
+  last.lobes = [
+    {
+      x: 0.5 + (distance ? dx * scale : -width * 0.38) - width / 2,
+      y: 0.5 + dy * scale - height / 2,
+      width,
+      height,
+      text: first.text,
+      contour: balloonBody(first),
+      beforeBody: true,
+    },
+  ]
+  if (!last.balloonStyle) {
+    last.balloonStyle = 'oval'
+    last.tails = [
+      {
+        ...defaultTail(),
+        tip: [0.64 + last.tail / last.width, 1 + Math.abs(last.tail) / last.height],
+      },
+    ]
+  }
+  for (const link of page.storyLinks ?? []) if (link.targetId === id) link.targetId = otherId
+  page.layers = page.layers.filter((l) => l !== first)
 }

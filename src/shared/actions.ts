@@ -1,13 +1,24 @@
-import { allBoards, boardItemPatchSchema, findCanvasBoard } from './board'
+import {
+  cardImageId,
+  isAnnotationCard,
+  allBoardItems,
+  generatedCardHeight,
+  allBoards,
+  boardItemPatchSchema,
+  findCanvasBoard,
+} from './board'
 import { panelLayers, editContext, isReference } from './draft-studio'
 import { storyLinkIssue } from './story-links'
 import { featureIssue, featureTargets, featureKey, visiblePrintLayers } from './design-features'
 import { alignShots } from './continuity'
 import { anchoredLayer, remapTailAnchors } from './tail-anchor'
-import { letteringParts, speakerDesign, speakerName } from './lettering'
+import { letteringBlocks, letteringParts, speakerDesign, speakerName } from './lettering'
 import { applyImageAction } from './region-actions'
-import { applyPanelSplit } from './panel-actions'
-import { adoptVariant, duplicateVariant, removeVariant } from './page-variants'
+import { placeSpread } from './book-spreads'
+import { adjustGutter } from './shared-gutter'
+import { mergeBalloons } from './balloon-geometry'
+import { applyPanelSplit, applyTemplate } from './panel-actions'
+import { adoptVariant, duplicateVariant, removePage, withdrawPage } from './page-variants'
 import { annotationRevisionSlot } from './canvas-panel'
 import {
   activePage,
@@ -26,51 +37,68 @@ import {
   subtreeIds,
 } from './layers'
 
-function editBoard(
-  input: Project,
-  action: Extract<Action, { type: 'board.edit' }>,
-  updatedAt: string,
-): Project {
-  let result = input
-  for (const edit of action.actions) {
-    const board = findCanvasBoard(result, action.boardId)
-    if (action.boardId && !board) {
-      throw new Error('画布不存在')
-    }
-    const items = board?.items ?? []
-    if (edit.type === 'board.item.add') {
-      const item = edit.item
-      if (
-        item.kind === 'page' &&
-        !items.some((entry) => entry.kind === 'page' && entry.pageId === item.pageId)
-      ) {
-        throw new Error('无法在当前画布添加此元素')
-      }
-      result = applyAction(result, { ...edit, boardId: action.boardId }, updatedAt)
-    } else if (edit.type === 'board.item.update' || edit.type === 'board.item.remove') {
-      if (!items.some((item) => item.id === edit.id)) {
-        throw new Error('只能修改当前画布的元素')
-      }
-      result = applyAction(result, { ...edit, boardId: action.boardId }, updatedAt)
-    } else {
-      if (
-        !edit.pageId ||
-        !items.some((item) => item.kind === 'page' && item.pageId === edit.pageId)
-      ) {
-        throw new Error('只能修改当前画布内构图的图层')
-      }
-      result = applyAction(result, edit, updatedAt)
-    }
+export type BoardEditStep = Extract<Action, { type: 'board.edit' }>['actions'][number]
+
+// The caller owns the draft. Validation, history and persistence belong to the outer transaction.
+export function applyBoardEditStep(draft: Project, step: BoardEditStep, boardId?: string) {
+  const edit = structuredClone(step)
+  const board = findCanvasBoard(draft, boardId)
+  if (boardId && !board) throw new Error('画布不存在')
+  const items = board?.items ?? []
+  if (edit.type === 'board.item.add') {
+    const item = edit.item
+    if (
+      item.kind === 'page' &&
+      !items.some((entry) => entry.kind === 'page' && entry.pageId === item.pageId)
+    )
+      throw new Error('无法在当前画布添加此元素')
+    return mutate(draft, { ...edit, boardId }, draft.updatedAt)
   }
-  result.revision = input.revision + 1
-  return result
+  if (edit.type === 'board.item.update' || edit.type === 'board.item.remove') {
+    if (!items.some((item) => item.id === edit.id)) throw new Error('只能修改当前画布的元素')
+    return mutate(draft, { ...edit, boardId }, draft.updatedAt)
+  }
+  if (!edit.pageId || !items.some((item) => item.kind === 'page' && item.pageId === edit.pageId))
+    throw new Error('只能修改当前画布内构图的图层')
+  return mutate(draft, edit, draft.updatedAt)
 }
 
 export function applyAction(input: Project, action: Action, updatedAt = input.updatedAt): Project {
-  if (action.type === 'board.edit') {
-    return editBoard(input, action, updatedAt)
-  }
   const project: Project = structuredClone(input)
+  if (action.type === 'board.edit') {
+    const pages = new Set<Project['pages'][number]>()
+    for (const edit of action.actions) {
+      const page = applyBoardEditStep(project, edit, action.boardId)
+      if (!edit.type.startsWith('board.')) pages.add(page)
+    }
+    validateProject(project)
+    for (const page of pages) {
+      page.layers = orderedLayers(page.layers.map((l) => anchoredLayer(page, project.assets, l)))
+    }
+  } else {
+    const editedPage = mutate(project, action, updatedAt)
+    validateProject(project)
+    if (!action.type.startsWith('board.')) {
+      const affected =
+        action.type === 'asset.update' ||
+        action.type === 'pages.insert' ||
+        action.type === 'page.add'
+          ? project.pages
+          : [editedPage]
+      for (const p of affected) p.layers = p.layers.map((l) => anchoredLayer(p, project.assets, l))
+      editedPage.layers = orderedLayers(editedPage.layers)
+    }
+  }
+  project.revision += 1
+  project.updatedAt = updatedAt
+  return project
+}
+
+function mutate(
+  project: Project,
+  action: Exclude<Action, { type: 'board.edit' }>,
+  updatedAt: string,
+) {
   // Draft confirmation creates a page. Proof actions use pageId as an active-page precondition.
   let targetId: string | undefined
   if (action.type === 'page.duplicate-variant') targetId = action.sourcePageId
@@ -95,6 +123,61 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
   ) {
     const selection = applyImageAction(project, page, action)
     if (editingActivePage && selection) project.selectedId = selection
+  } else if (action.type === 'board.annotation.add' || action.type === 'board.annotation.adopt') {
+    const card = allBoardItems(project).find((c) => c.id === action.cardId)
+    if (!card || !isAnnotationCard(card)) throw new Error('图片卡已移除')
+    if (action.type === 'board.annotation.add') {
+      const a = structuredClone(action.annotation)
+      const source = project.assets.find((s) => s.id === cardImageId(card))
+      const view =
+        card.kind === 'image'
+          ? source?.referenceViews?.find((v) => v.id === card.viewId)
+          : undefined
+      if (
+        !source ||
+        source.id !== a.cardSource?.assetId ||
+        a.cardSource.view?.id !== view?.id ||
+        (['left', 'top', 'width', 'height'] as const).some(
+          (k) => a.cardSource?.view?.[k] !== view?.[k],
+        )
+      )
+        throw new Error('展示版本已改变，请重新标注')
+      a.cardSource = { assetId: source.id, view }
+      a.sourceSnapshotAssetId = source.id
+      a.status = 'draft'
+      a.panelId = null
+      a.candidateAssetIds = []
+      ;(card.annotations ??= []).push(a)
+    } else {
+      const a = card.annotations?.find((a) => a.id === action.annotationId)
+      const result = project.assets.find((s) => s.id === action.assetId)
+      if (
+        !a?.cardSource ||
+        !result ||
+        !a.candidateAssetIds.includes(result.id) ||
+        result.annotationResult?.annotationId !== a.id
+      )
+        throw new Error('请选择本卡片的批注候选')
+      if (card.kind === 'image') {
+        card.assetId = result.id
+        card.viewId = a.cardSource.view?.id
+      } else {
+        if (action.switchDisplay) {
+          card.displayedAssetId = result.id
+          card.height = generatedCardHeight(card.width, result)
+        }
+        const ids = [...new Set([...card.runAssetIds.filter((id) => id !== result.id), result.id])]
+        if (ids.length > 50)
+          ids.splice(
+            ids.findIndex((id) => id !== card.displayedAssetId),
+            1,
+          )
+        card.runAssetIds = ids
+      }
+      a.status = 'adopted'
+      a.adoptedAssetId = result.id
+      a.updatedAt = updatedAt
+    }
   } else if (action.type === 'board.add') {
     project.boards ??= []
     project.boards.push({ id: action.id, name: action.name, items: [] })
@@ -105,6 +188,11 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
       throw new Error('画布不存在')
     }
     boards.splice(index, 1)
+  } else if (action.type === 'board.place-spread') {
+    if (!action.boardId) project.board ??= { items: [] }
+    const board = findCanvasBoard(project, action.boardId)
+    if (!board) throw new Error('画布不存在')
+    placeSpread(project, board.items, action.pageIds, action.newItemIds)
   } else if (action.type === 'board.rename' || action.type === 'board.item.add') {
     if (!action.boardId) {
       project.board ??= { items: [] }
@@ -124,6 +212,7 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
         item.status = 'idle'
         delete item.errorMessage
       }
+      if (isAnnotationCard(item)) delete item.annotations
       board.items.push(item)
     }
   } else if (action.type === 'board.item.update' || action.type === 'board.item.remove') {
@@ -140,7 +229,9 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
       if (
         ('recipe' in patch && item.kind !== 'nai-v5') ||
         ('gptRecipe' in patch && item.kind !== 'gpt-image') ||
-        ('displayedAssetId' in patch && item.kind !== 'nai-v5' && item.kind !== 'gpt-image') ||
+        (('targetPanel' in patch || 'displayedAssetId' in patch) &&
+          item.kind !== 'nai-v5' &&
+          item.kind !== 'gpt-image') ||
         (('assetId' in patch || 'viewId' in patch) && item.kind !== 'image') ||
         ('text' in patch && item.kind !== 'text')
       ) {
@@ -180,6 +271,7 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
       }
       if (panelChanged) {
         annotation.candidateAssetIds = []
+        delete annotation.sourceSnapshotAssetId
         delete annotation.adoptedAssetId
         delete annotation.latestJobId
         delete annotation.errorMessage
@@ -333,6 +425,14 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
       im.referenceIds = [...a.panelEdit.referenceIds]
       if (editingActivePage) project.selectedId = im.id
     }
+  } else if (action.type === 'panel.apply-template') {
+    const id = applyTemplate(page, action)
+    if (editingActivePage) project.selectedId = id
+  } else if (action.type === 'panel.adjust-gutter') {
+    page.layers = adjustGutter(page.layers, action.before, action.after, action.axis, action.delta)
+  } else if (action.type === 'balloon.merge') {
+    mergeBalloons(page, action.id, action.otherId)
+    if (editingActivePage) project.selectedId = action.otherId
   } else if (action.type === 'panel.split') {
     applyPanelSplit(page, action)
     if (editingActivePage) project.selectedId = action.newPanelId
@@ -442,8 +542,12 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
     editedPage = duplicateVariant(project, page, action.newPageId, action.name)
   } else if (action.type === 'page.adopt-variant') {
     adoptVariant(project, page)
-  } else if (action.type === 'page.remove-variant') {
-    removeVariant(project, page)
+  } else if (action.type === 'page.withdraw') {
+    withdrawPage(project, page)
+  } else if (action.type === 'page.remove' || action.type === 'page.remove-variant') {
+    if (action.type === 'page.remove-variant' && page.adopted !== false)
+      throw new Error('只能删除非采用的备选页')
+    removePage(project, page)
     for (const board of allBoards(project)) {
       board.items = board.items.filter((item) => item.kind !== 'page' || item.pageId !== page.id)
     }
@@ -580,9 +684,8 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
       action.after.speaker !== action.before.speaker
     )
       layer.speakerDesignId = nextDesign
-    layer.text = action.after.parts[0]
-    layer.lobes?.forEach((l, i) => {
-      l.text = action.after.parts[i + 1]
+    letteringBlocks(layer).forEach((l, i) => {
+      l.text = action.after.parts[i]
     })
     if (action.after.speaker !== action.before.speaker) layer.speaker = action.after.speaker
     if (action.after.order !== action.before.order) layer.readingOrder = action.after.order
@@ -646,18 +749,5 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
   } else {
     throw new Error('历史操作由宿主管理')
   }
-  validateProject(project)
-  if (!action.type.startsWith('board.')) {
-    const affected =
-      action.type === 'asset.update' || action.type === 'pages.insert' || action.type === 'page.add'
-        ? project.pages
-        : [editedPage]
-    for (const p of affected) {
-      p.layers = p.layers.map((l) => anchoredLayer(p, project.assets, l))
-    }
-    editedPage.layers = orderedLayers(editedPage.layers)
-  }
-  project.revision += 1
-  project.updatedAt = updatedAt
-  return project
+  return editedPage
 }

@@ -1,3 +1,5 @@
+export { fitAspect } from '../../../shared/board'
+
 // The floating rail occupies the first 58 px of the stage, with a 6 px gutter.
 export const railSafeLeft = 64
 
@@ -304,14 +306,6 @@ export function imageSize(source: { width: number; height: number }) {
 export function compositionSize(width: number, height: number) {
   const scale = Math.min(440 / width, 530 / height)
   return { width: limitSize(width * scale), height: limitSize(height * scale) }
-}
-
-export function fitAspect(bounds: BoardBox, ratio?: number): BoardBox {
-  if (!ratio) {
-    return bounds
-  }
-  const width = Math.min(bounds.width, bounds.height * ratio)
-  return { x: bounds.x, y: bounds.y, width, height: width / ratio }
 }
 
 // Keep the group together. Only the requested row and the outer edges of occupied

@@ -4,8 +4,9 @@ import { computed, ref, watch } from 'vue'
 import { findCanvasBoard, type BoardElement } from '../../../shared/board'
 import { assetUrl, execute, importAssets, referenceLibrary, state } from '../editor'
 import { openMenu, type MenuItem } from '../context-menu'
-import { createBoard, deleteBoard, openBoardTab, tabs } from '../session'
+import { createBoard, deleteBoard, openBoardTab, overviewMode, tabs } from '../session'
 import { outputAsset } from '../board/nai-v5'
+import ManuscriptOverview from './ManuscriptOverview.vue'
 import PromptModal from './PromptModal.vue'
 
 const selectedGroup = ref<string | null>()
@@ -113,108 +114,131 @@ async function add() {
 <template>
   <section class="boards-overview">
     <header class="overview-heading">
-      <h1>画布总览</h1>
-      <span>{{ boards.length }} 张画布 · {{ referenceLibrary.length }} 个全局素材</span>
+      <h1>总览</h1>
+      <nav
+        class="segmented"
+        aria-label="总览视图"
+      >
+        <button
+          :aria-pressed="overviewMode === 'boards'"
+          @click="overviewMode = 'boards'"
+        >
+          画布
+        </button>
+        <button
+          :aria-pressed="overviewMode === 'manuscript'"
+          @click="overviewMode = 'manuscript'"
+        >
+          书稿
+        </button>
+      </nav>
+      <span v-if="overviewMode === 'boards'"
+        >{{ boards.length }} 张画布 · {{ referenceLibrary.length }} 个全局素材</span
+      >
       <button
+        v-if="overviewMode === 'boards'"
         :disabled="state?.busy"
         @click="importAssets('artwork', undefined, 'reference')"
       >
         导入全局素材
       </button>
     </header>
-    <nav
-      v-if="groups.length"
-      class="group-filter"
-      aria-label="画布分组"
-    >
-      <button
-        :aria-pressed="selectedGroup === undefined"
-        @click="selectedGroup = undefined"
+    <ManuscriptOverview v-if="overviewMode === 'manuscript'" />
+    <template v-else>
+      <nav
+        v-if="groups.length"
+        class="group-filter"
+        aria-label="画布分组"
       >
-        全部
-      </button>
-      <button
-        v-for="group in groups"
-        :key="group"
-        :aria-pressed="selectedGroup === group"
-        @click="selectedGroup = group"
-      >
-        {{ group }}
-      </button>
-      <button
-        :aria-pressed="selectedGroup === null"
-        @click="selectedGroup = null"
-      >
-        未分组
-      </button>
-    </nav>
-    <div class="boards-grid">
-      <button
-        v-for="board in filtered"
-        :key="board.id"
-        class="overview-card"
-        @click="openBoardTab(board.boardId)"
-        @contextmenu.stop="menu($event, board)"
-      >
-        <span
-          class="overview-preview"
-          :class="{ 'preview-grid': board.previews.length > 1 }"
+        <button
+          :aria-pressed="selectedGroup === undefined"
+          @click="selectedGroup = undefined"
         >
-          <template
-            v-for="preview in board.previews"
-            :key="preview.id"
+          全部
+        </button>
+        <button
+          v-for="group in groups"
+          :key="group"
+          :aria-pressed="selectedGroup === group"
+          @click="selectedGroup = group"
+        >
+          {{ group }}
+        </button>
+        <button
+          :aria-pressed="selectedGroup === null"
+          @click="selectedGroup = null"
+        >
+          未分组
+        </button>
+      </nav>
+      <div class="boards-grid">
+        <button
+          v-for="board in filtered"
+          :key="board.id"
+          class="overview-card"
+          @click="openBoardTab(board.boardId)"
+          @contextmenu.stop="menu($event, board)"
+        >
+          <span
+            class="overview-preview"
+            :class="{ 'preview-grid': board.previews.length > 1 }"
           >
-            <img
-              v-if="preview.asset"
-              :src="assetUrl(preview.asset)"
-              alt=""
-              loading="lazy"
-            />
-            <svg
-              v-else-if="preview.page"
-              :viewBox="'0 0 ' + preview.page.width + ' ' + preview.page.height"
-              aria-hidden="true"
+            <template
+              v-for="preview in board.previews"
+              :key="preview.id"
             >
-              <rect
-                width="100%"
-                height="100%"
-                fill="#bbbac0"
+              <img
+                v-if="preview.asset"
+                :src="assetUrl(preview.asset)"
+                alt=""
+                loading="lazy"
               />
-              <rect
-                v-for="layer in preview.page.layers.filter(
-                  (layer) => layer.kind === 'panel' && layer.visible,
-                )"
-                :key="layer.id"
-                :x="layer.x"
-                :y="layer.y"
-                :width="layer.width"
-                :height="layer.height"
-                fill="#e0dfe2"
-                stroke="#424047"
-                stroke-width="6"
-              />
-            </svg>
-          </template>
-        </span>
-        <span class="card-caption"
-          ><strong>{{ board.name }}</strong
-          ><small v-if="board.group">{{ board.group }}</small></span
+              <svg
+                v-else-if="preview.page"
+                :viewBox="'0 0 ' + preview.page.width + ' ' + preview.page.height"
+                aria-hidden="true"
+              >
+                <rect
+                  width="100%"
+                  height="100%"
+                  fill="#bbbac0"
+                />
+                <rect
+                  v-for="layer in preview.page.layers.filter(
+                    (layer) => layer.kind === 'panel' && layer.visible,
+                  )"
+                  :key="layer.id"
+                  :x="layer.x"
+                  :y="layer.y"
+                  :width="layer.width"
+                  :height="layer.height"
+                  fill="#e0dfe2"
+                  stroke="#424047"
+                  stroke-width="6"
+                />
+              </svg>
+            </template>
+          </span>
+          <span class="card-caption"
+            ><strong>{{ board.name }}</strong
+            ><small v-if="board.group">{{ board.group }}</small></span
+          >
+          <span class="card-count">{{ board.summary }}</span>
+        </button>
+        <button
+          class="create-board"
+          aria-label="新建画布"
+          data-tooltip="新建画布"
+          :disabled="state?.busy"
+          @click="add"
         >
-        <span class="card-count">{{ board.summary }}</span>
-      </button>
-      <button
-        class="create-board"
-        aria-label="新建画布"
-        data-tooltip="新建画布"
-        :disabled="state?.busy"
-        @click="add"
-      >
-        <Plus
-          :size="28"
-          :stroke-width="1.5"
-        />
-      </button>
-    </div>
+          <Plus
+            :size="28"
+            :stroke-width="1.5"
+          />
+        </button>
+      </div>
+    </template>
     <PromptModal
       v-if="editing"
       :title="editing.group ? '设置分组' : '重命名画布'"
@@ -251,7 +275,7 @@ async function add() {
   font-size: 12px;
 }
 
-.overview-heading button {
+.overview-heading > button {
   margin-left: auto;
 }
 

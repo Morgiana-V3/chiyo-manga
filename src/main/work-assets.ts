@@ -1,5 +1,5 @@
 import { isReference } from '../shared/draft-studio'
-import { allBoardItems } from '../shared/board'
+import { isGenerationCard, isAnnotationCard, allBoardItems } from '../shared/board'
 import type { Project } from '../shared/model'
 
 // References in either direction of history must survive a cleanup in the current layout.
@@ -17,6 +17,7 @@ export function retainedAssets(current: Project, history: Project[]) {
       const sources = [
         asset.familyId !== asset.id ? asset.familyId : undefined,
         asset.matte?.sourceId,
+        asset.annotationResult?.sourceSnapshotAssetId,
         asset.panelEdit && 'draftId' in asset.panelEdit ? asset.panelEdit.draftId : undefined,
         ...(asset.panelEdit?.referenceIds ?? []),
       ]
@@ -44,11 +45,25 @@ export function retainedAssets(current: Project, history: Project[]) {
       }
       for (const proof of page.proofs ?? []) add(proof.referenceId)
       for (const a of page.annotations ?? [])
-        add(a.adoptedAssetId, ...a.candidateAssetIds, ...a.references.map((ref) => ref.assetId))
+        add(
+          a.sourceSnapshotAssetId,
+          a.adoptedAssetId,
+          ...a.candidateAssetIds,
+          ...a.references.map((ref) => ref.assetId),
+        )
     }
     for (const item of allBoardItems(project)) {
       if (item.kind === 'image') add(item.assetId)
-      if (item.kind === 'nai-v5')
+      if (isAnnotationCard(item))
+        for (const a of item.annotations ?? [])
+          add(
+            a.cardSource?.assetId,
+            a.adoptedAssetId,
+            a.sourceSnapshotAssetId,
+            ...a.candidateAssetIds,
+            ...a.references.map((r) => r.assetId),
+          )
+      if (isGenerationCard(item))
         add(
           item.displayedAssetId,
           ...item.runAssetIds,

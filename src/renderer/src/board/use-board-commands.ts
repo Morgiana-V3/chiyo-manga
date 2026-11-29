@@ -4,7 +4,6 @@ import {
   boardImageFillPatch,
   gptImageRecipeSchema,
   type GptImageCard,
-  type GptImageReference,
   naiV5RecipeSchema,
   type NaiV5Card,
 } from '../../../shared/board'
@@ -38,7 +37,6 @@ export function useBoardCommands(
   displayBounds: (item: CanvasItem, bounds?: BoardBox) => BoardBox,
   openItem: (item: CanvasItem, focus: boolean) => Promise<void>,
   beginText: (item: Extract<CanvasItem, { kind: 'text' }>) => void,
-  rememberSource: (target: string, reference: GptImageReference, source: string) => void,
 ) {
   const { items, board, boardId, project, nextZ, assetById } = model
   const { selectedItems, setSelection } = selection
@@ -334,7 +332,13 @@ export function useBoardCommands(
         model: settings.gptImageModel,
         references:
           (source?.assetId ?? libraryAssetId)
-            ? [{ assetId: source?.assetId ?? libraryAssetId, viewId: source?.viewId }]
+            ? [
+                {
+                  assetId: source?.assetId ?? libraryAssetId,
+                  viewId: source?.viewId,
+                  sourceCardId: source?.id,
+                },
+              ]
             : [],
       }),
     }
@@ -342,7 +346,6 @@ export function useBoardCommands(
     if (items.value.some((item) => item.id === card.id)) {
       setSelection([card.id])
       if (source && card.recipe.references[0]) {
-        rememberSource(card.id, card.recipe.references[0], source.id)
         camera.focusBox(enclosingBox([displayBounds(source), card])!, 0, zoom.value)
       }
     }
@@ -378,7 +381,9 @@ export function useBoardCommands(
       z: Math.min(100000, nextZ() + Number(includeImage)),
       recipe: naiV5RecipeSchema.parse({
         prompt: '',
-        references: asset ? [defaultReference(asset, image?.viewId)] : [],
+        references: asset
+          ? [{ ...defaultReference(asset, image?.viewId), sourceCardId: image?.id }]
+          : [],
       }),
       runAssetIds: [],
       status: 'idle',
@@ -392,7 +397,6 @@ export function useBoardCommands(
     if (items.value.some((item) => item.id === card.id)) {
       setSelection([card.id])
       if (image && card.recipe.references[0]) {
-        rememberSource(card.id, card.recipe.references[0], image.id)
         const preview = camera.projectBounds(card)
         const view = visibleSize()
         if (view && (preview.x + preview.width > view.left + view.width || preview.x < view.left)) {
@@ -518,7 +522,7 @@ export function useBoardCommands(
         actions: ids.map((id) => ({ type: 'board.item.remove', id })),
       })
       if (!error.value) {
-        notifyUndo(composition ? '已删除构图' : '已删除 ' + ids.length + ' 个画布元素')
+        notifyUndo(composition ? '构图已移出当前画布' : '已删除 ' + ids.length + ' 个画布元素')
       }
     }
   }

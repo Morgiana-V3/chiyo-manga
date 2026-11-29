@@ -225,6 +225,7 @@ export function useBoardCamera(
     stopCameraMotion,
     onWheel,
     fit,
+    applyCamera,
     focusBox,
     setZoom,
   }

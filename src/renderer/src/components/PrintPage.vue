@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import type { Page } from '../../../shared/model'
-import { computed } from 'vue'
-import { artworkLayers, type ArtworkView } from '../../../shared/layers'
+import { state } from '../editor'
+import { computed, useId } from 'vue'
+import { resolvedArtwork, type ArtworkView } from '../../../shared/layers'
 import LayerArtwork from './LayerArtwork.vue'
 import PanelClips from './PanelClips.vue'
 const props = defineProps<{ page: Page; view: ArtworkView }>()
-const layers = computed(() => artworkLayers(props.page.layers, props.view))
+const prefix = 'print-' + useId() + '-'
+const layers = computed(() =>
+  resolvedArtwork(props.page, state.value?.project.assets ?? [], props.view),
+)
 </script>
 <template>
   <svg
@@ -21,11 +25,11 @@ const layers = computed(() => artworkLayers(props.page.layers, props.view))
     />
     <PanelClips
       :panels="page.layers.filter((layer) => layer.kind === 'panel')"
-      prefix="clip-"
+      :prefix="prefix"
     />
     <LayerArtwork
       :layers="layers"
-      clip-prefix="clip-"
+      :clip-prefix="prefix"
     />
   </svg>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppSelect from './AppSelect.vue'
 import { computed, ref } from 'vue'
 import { assetLabels, type Layer } from '../../../shared/model'
 import { assetUrl, page, state } from '../editor'
@@ -38,18 +39,17 @@ const sentCrop = computed(() =>
   >
     <label
       >核对设计稿
-      <select
-        :value="reference.id"
-        @change="chosenId = ($event.target as HTMLSelectElement).value"
-      >
-        <option
-          v-for="asset in references"
-          :key="asset.id"
-          :value="asset.id"
-        >
-          {{ assetLabels[asset.kind] }} · {{ asset.name }} · v{{ asset.version }}
-        </option>
-      </select>
+      <AppSelect
+        aria-label="对照设定图"
+        :model-value="reference.id"
+        :options="
+          references.map((a) => ({
+            value: a.id,
+            label: assetLabels[a.kind] + ' · ' + a.name + ' · v' + a.version,
+          }))
+        "
+        @update:model-value="chosenId = $event"
+      />
     </label>
     <label v-if="sentCrop"
       ><input
