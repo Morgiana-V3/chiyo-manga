@@ -20,6 +20,7 @@ import CardAnnotationEditor from './components/CardAnnotationEditor.vue'
 import AnnotationReviewModal from './components/AnnotationReviewModal.vue'
 import AiSettingsDialog from './components/AiSettingsDialog.vue'
 import McpDialog from './components/McpDialog.vue'
+import ManuscriptExport from './components/ManuscriptExport.vue'
 import {
   activeRegionId,
   aiSettingsOpen,
@@ -30,6 +31,7 @@ import {
   execute,
   file,
   mcpDialogOpen,
+  manuscriptExportFormat,
   notice,
   page,
   reviewingAnnotation,
@@ -309,6 +311,12 @@ onUnmounted(() => {
       @close="mcpDialogOpen = false"
     />
 
+    <ManuscriptExport
+      v-if="state && manuscriptExportFormat"
+      :key="state.project.id"
+      :format="manuscriptExportFormat"
+      @close="manuscriptExportFormat = undefined"
+    />
     <AppMenu
       @fit="workspace?.fit()"
       @zoom="workspace?.setZoom($event)"

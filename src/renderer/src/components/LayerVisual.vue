@@ -10,6 +10,29 @@ import BalloonVisual from './BalloonVisual.vue'
 import ImageArtwork from './ImageArtwork.vue'
 const props = defineProps<{ layer: Layer; pass?: import('../../../shared/layers').ArtworkPass }>()
 const toneId = 'tone-' + useId()
+const toneMaskId = toneId + '-mask'
+const tone = computed(() => {
+  const layer = props.layer
+  const spacing = layer.toneSpacing ?? 10
+  if (layer.toneDensity != null) {
+    return {
+      spacing,
+      radius: spacing * Math.sqrt(layer.toneDensity / Math.PI),
+      center: spacing / 2,
+    }
+  }
+  return { spacing, radius: layer.toneRadius ?? 2, center: spacing * 0.3 }
+})
+const toneMaskPath = computed(() => {
+  const { toneMask, width, height } = props.layer
+  if (!toneMask) {
+    return ''
+  }
+  const outside = toneMask.inverted ? 'M0 0H' + width + 'V' + height + 'H0Z ' : ''
+  return (
+    outside + 'M' + toneMask.points.map(([x, y]) => x * width + ' ' + y * height).join('L') + 'Z'
+  )
+})
 const rays = computed(() => {
   const l = props.layer
   if (l.kind !== 'effect' || l.effect !== 'focus') return []
@@ -87,23 +110,37 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
       stroke-linejoin="round"
     />
     <template v-else-if="layer.kind === 'effect'">
-      <defs
-        ><pattern
+      <defs v-if="layer.effect === 'tone'">
+        <pattern
           :id="toneId"
-          :width="layer.toneSpacing ?? 10"
-          :height="layer.toneSpacing ?? 10"
+          :width="tone.spacing"
+          :height="tone.spacing"
           patternUnits="userSpaceOnUse"
-          ><circle
-            :cx="(layer.toneSpacing ?? 10) * 0.3"
-            :cy="(layer.toneSpacing ?? 10) * 0.3"
-            :r="layer.toneRadius ?? 2"
-            :fill="layer.fill" /></pattern
-      ></defs>
+          :patternTransform="layer.toneAngle ? 'rotate(' + layer.toneAngle + ')' : undefined"
+        >
+          <circle
+            :cx="tone.center"
+            :cy="tone.center"
+            :r="tone.radius"
+            :fill="layer.fill"
+          />
+        </pattern>
+        <clipPath
+          v-if="toneMaskPath"
+          :id="toneMaskId"
+        >
+          <path
+            :d="toneMaskPath"
+            clip-rule="evenodd"
+          />
+        </clipPath>
+      </defs>
       <rect
         v-if="layer.effect === 'tone'"
         :width="layer.width"
         :height="layer.height"
-        :fill="`url(#${toneId})`"
+        :fill="'url(#' + toneId + ')'"
+        :clip-path="toneMaskPath ? 'url(#' + toneMaskId + ')' : undefined"
       />
       <svg
         v-else-if="layer.effect === 'action'"

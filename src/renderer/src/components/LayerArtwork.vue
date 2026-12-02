@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { Layer } from '../../../shared/model'
 import { childrenOf, paintsInPass, type ArtworkPass } from '../../../shared/layers'
 import LayerVisual from './LayerVisual.vue'
+import StoryboardPanelGuide from './StoryboardPanelGuide.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -12,6 +13,7 @@ const props = withDefaults(
     folderId?: string | null
     clipPrefix: string
     interactive?: boolean
+    storyboardGuides?: boolean
   }>(),
   { folderId: null, interactive: false, exportPanel: undefined },
 )
@@ -50,6 +52,7 @@ const children = computed(() =>
         :folder-id="layer.id"
         :clip-prefix="clipPrefix"
         :interactive="interactive"
+        :storyboard-guides="storyboardGuides"
         @down="(event, child) => emit('down', event, child)"
       />
     </g>
@@ -71,6 +74,17 @@ const children = computed(() =>
       <LayerVisual
         :layer="layer"
         :pass="pass"
+      />
+      <StoryboardPanelGuide
+        v-if="
+          storyboardGuides &&
+          pass === 'base' &&
+          layer.kind === 'panel' &&
+          layer.storyboardTechniques?.length &&
+          !layer.sceneCamera
+        "
+        :layer="layer"
+        :clip-path="`url(#${clipPrefix}${layer.id})`"
       />
       <rect
         v-if="interactive && (layer.kind === 'text' || layer.kind === 'effect')"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Ellipsis,
   LockKeyhole,
@@ -20,10 +20,23 @@ import {
   Type,
 } from 'lucide-vue-next'
 import { isLayerLocked } from '../../../shared/layers'
-import { composition, type CompositionTool } from '../board/composition-context'
+import { defaultBinding } from '../../../shared/book-spreads'
+import { findCanvasBoard } from '../../../shared/board'
+import type { Page } from '../../../shared/model'
+import { buildTechniqueLayers, planTechniqueEdits } from '../../../shared/storyboard-application'
+import type { StoryboardTechnique } from '../../../shared/storyboard-techniques'
+import {
+  composition,
+  openCompositionEditor,
+  type CompositionTool,
+} from '../board/composition-context'
+import { pasteOffset } from '../board/geometry'
 import { renameRequest } from '../context-menu'
 import {
   deleteSelection,
+  error,
+  execute,
+  notifyUndo,
   selectedAnnotation,
   page,
   placeAsset as addAssetLayer,
@@ -33,6 +46,9 @@ import {
 import { copyLayer, duplicateLayer, pasteLayers } from '../layer-clipboard'
 import BoardPopover from '../board/BoardPopover.vue'
 import CompositionCreateTools from './CompositionCreateTools.vue'
+import StoryboardTechniquePicker from './StoryboardTechniquePicker.vue'
+import ScriptPlacement from './ScriptPlacement.vue'
+import { placeScriptLine, scriptLineMime } from '../board/script-placement'
 import PrintPage from './PrintPage.vue'
 import PageCanvas from './PageCanvas.vue'
 
@@ -59,6 +75,11 @@ function showMore(event: MouseEvent) {
   more.value = { x: bounds.left, y: bounds.bottom }
 }
 const valueCheck = ref(false)
+const storyboardGuides = ref(true)
+function toggleStoryboardGuides() {
+  storyboardGuides.value = !storyboardGuides.value
+  more.value = undefined
+}
 const root = ref<HTMLElement>()
 const canvas = ref<InstanceType<typeof PageCanvas>>()
 const pageIsActive = computed(() => page.value?.id === props.pageId)
@@ -72,6 +93,119 @@ const activePanel = computed(() =>
       item.kind === 'panel' && (item.id === layer.value?.id || item.id === layer.value?.parentId),
   ),
 )
+const techniquePicker = ref<InstanceType<typeof StoryboardTechniquePicker>>()
+const techniqueBusy = ref(false)
+const techniqueFailure = ref('')
+const readDirection = computed(() => (state.value?.project.binding ?? defaultBinding).direction)
+const openComposition = inject(openCompositionEditor)
+watch(
+  [techniquePicker, () => composition.openTechniques],
+  ([picker, requested]) => {
+    if (picker && requested && composition.pageId === props.pageId) {
+      composition.openTechniques = false
+      void picker.open()
+    }
+  },
+  { flush: 'post' },
+)
+async function applyTechnique(request: {
+  technique: StoryboardTechnique
+  beats: StoryboardTechnique['beats']
+  mode: 'create' | 'apply' | 'new'
+  startId?: string
+  step?: number
+  pageId: string
+  revision: number
+}) {
+  if (techniqueBusy.value) return
+  const source = page.value
+  const host = state.value
+  const boardId = composition.boardId === 'default' ? undefined : composition.boardId
+  const board = host && findCanvasBoard(host.project, boardId)
+  const item = board?.items.find((entry) => entry.id === composition.itemId)
+  if (
+    !host ||
+    !source ||
+    source.id !== request.pageId ||
+    host.project.revision !== request.revision ||
+    !board ||
+    item?.kind !== 'page' ||
+    item.pageId !== source.id ||
+    item.locked ||
+    host.busy
+  ) {
+    techniqueFailure.value = '当前画页已变化或已锁定，请重新读取后再应用。'
+    return
+  }
+  techniqueBusy.value = true
+  techniqueFailure.value = ''
+  try {
+    let newItemId: string | undefined
+    if (request.mode === 'new') {
+      const { width, height, margin, dpi, printRenderer } = source
+      const next: Page = {
+        id: crypto.randomUUID(),
+        name: request.technique.name,
+        width,
+        height,
+        margin,
+        dpi,
+        printRenderer,
+        layers: [],
+      }
+      next.layers = buildTechniqueLayers(
+        next,
+        request.technique,
+        readDirection.value,
+        request.beats,
+      )
+      newItemId = crypto.randomUUID()
+      const { offsetX, offsetY } = pasteOffset([item], board.items, item.width + 32, 0)
+      await execute(
+        {
+          type: 'page.add',
+          page: next,
+          anchor: { id: source.id, side: 'after' },
+          boardPlacement: {
+            id: newItemId,
+            boardId,
+            x: item.x + offsetX,
+            y: item.y + offsetY,
+            width: item.width,
+            height: item.height,
+            z: Math.min(100000, Math.max(...board.items.map((entry) => entry.z)) + 1),
+          },
+        },
+        request.revision,
+      )
+    } else {
+      const edit = planTechniqueEdits(
+        source,
+        request.technique,
+        readDirection.value,
+        request.beats,
+        request.mode,
+        request.startId,
+        request.step,
+      )
+      await execute({ ...edit, boardId }, request.revision)
+    }
+    if (error.value) {
+      techniqueFailure.value = error.value
+      return
+    }
+    techniquePicker.value?.close()
+    if (newItemId) {
+      await nextTick()
+      await openComposition?.(newItemId)
+    }
+    notifyUndo('已应用「' + request.technique.name + '」')
+  } catch (failure) {
+    techniqueFailure.value = failure instanceof Error ? failure.message : String(failure)
+  } finally {
+    techniqueBusy.value = false
+  }
+}
 const zoom = computed(() => {
   if (!page.value) {
     return 1
@@ -109,8 +243,14 @@ const availableTools = computed(() =>
 )
 
 watch(availableTools, (entries) => {
-  if (composition.tool === 'breakout' && layer.value?.kind === 'image' && layer.value.parentId)
+  if (
+    (composition.tool === 'breakout' && layer.value?.kind === 'image' && layer.value.parentId) ||
+    (composition.tool === 'tone-mask' &&
+      layer.value?.kind === 'effect' &&
+      layer.value.effect === 'tone')
+  ) {
     return
+  }
   if (!entries.some((entry) => entry.id === composition.tool)) {
     composition.tool = 'select'
   }
@@ -147,7 +287,7 @@ function handleKey(event: KeyboardEvent): void {
     event.stopPropagation()
     if (composition.templatePreview) composition.templatePreview = undefined
     else if (composition.transforming) canvas.value?.endTransform()
-    else if (!typing && (composition.tool === 'nodes' || composition.tool === 'breakout'))
+    else if (!typing && ['nodes', 'breakout', 'tone-mask'].includes(composition.tool))
       chooseTool('select')
     else if (typing) {
       if (target instanceof HTMLInputElement && target.type === 'number') {
@@ -232,12 +372,13 @@ function sessionKey(e: KeyboardEvent) {
     (composition.templatePreview ||
       composition.transforming ||
       composition.tool === 'nodes' ||
-      composition.tool === 'breakout')
+      composition.tool === 'breakout' ||
+      composition.tool === 'tone-mask')
   const shortcut = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't'
   if (escape || shortcut || (composition.transforming && e.key === 'Enter')) handleKey(e)
 }
 function dragOver(event: DragEvent): void {
-  if (event.dataTransfer?.types.includes(assetMime)) {
+  if (event.dataTransfer?.types.some((type) => type === assetMime || type === scriptLineMime)) {
     event.preventDefault()
     event.stopPropagation()
     canvas.value?.hoverAsset(event.clientX, event.clientY)
@@ -246,6 +387,23 @@ function dragOver(event: DragEvent): void {
 }
 
 function dropAsset(event: DragEvent): void {
+  const script = event.dataTransfer?.getData(scriptLineMime)
+  if (script && pageIsActive.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    const hit = canvas.value?.hoverAsset(event.clientX, event.clientY)
+    canvas.value?.hoverAsset()
+    try {
+      const data: unknown = JSON.parse(script)
+      if (!Array.isArray(data) || data[0] !== props.pageId || typeof data[1] !== 'number' || !hit) {
+        return
+      }
+      void placeScriptLine(data[1], hit, canvas.value?.point(event))
+    } catch {
+      return
+    }
+    return
+  }
   const id = event.dataTransfer?.getData(assetMime)
   if (!id || !pageIsActive.value) {
     return
@@ -312,6 +470,7 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
       :zoom="zoom"
       :board-zoom="boardZoom"
       :show-guides="composition.showGuides"
+      :storyboard-guides="storyboardGuides"
       :split-gap="composition.splitGap"
       @inspect="inspect"
     />
@@ -342,6 +501,19 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
         @wheel.stop
         @keydown="handleKey"
       >
+        <StoryboardTechniquePicker
+          v-if="page && state"
+          ref="techniquePicker"
+          :page="page"
+          :direction="readDirection"
+          :selected-panel-id="activePanel?.id"
+          :revision="state.project.revision"
+          :busy="techniqueBusy || state.busy"
+          :failure="techniqueFailure"
+          @clear-error="techniqueFailure = ''"
+          @apply="applyTechnique"
+        />
+        <ScriptPlacement :panel="activePanel" />
         <CompositionCreateTools
           :hit="(e, whole) => canvas?.presetHit(e, whole)"
           :clear="() => canvas?.clearPreset()"
@@ -419,6 +591,14 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
           label="更多操作"
           @close="more = undefined"
           ><div class="composition-more">
+            <button
+              v-if="page?.layers.some((item) => item.storyboardTechniques?.length)"
+              type="button"
+              :aria-pressed="storyboardGuides"
+              @click="toggleStoryboardGuides"
+            >
+              <PanelsTopLeft :size="14" />分镜指引
+            </button>
             <button
               v-for="entry in tools.filter((t) =>
                 ['panel', 'balloon', 'text', 'white'].includes(t.id),

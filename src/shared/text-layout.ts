@@ -14,11 +14,44 @@ export interface TextUnit {
   text: string
   display: string
   cells: number
-  kind: 'glyph' | 'pair' | 'combined'
+  kind: 'glyph' | 'pair' | 'combined' | 'ruby'
+  reading?: string
 }
 
-export function textUnits(text: string, vertical: boolean, combine: boolean): TextUnit[] {
-  const chars = Array.from(text)
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const ascii = /^[A-Za-z0-9]$/u
+const extendedClosing = '］｝〕〗〙〛】〉》ー〜～‼⁇⁈⁉・｡､'
+const extendedOpening = '［｛〔〖〘〚【〈《'
+const japaneseClosing = 'ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ々ゝゞヽヾ〻'
+
+export function textUnits(
+  text: string,
+  vertical: boolean,
+  combine: boolean,
+  ruby = false,
+): TextUnit[] {
+  if (vertical && ruby) {
+    const result: TextUnit[] = []
+    let end = 0
+    for (const match of text.matchAll(/｜([^｜《》\n]{1,24})《([^｜《》\n]{1,48})》/gu)) {
+      result.push(...textUnits(text.slice(end, match.index), vertical, combine))
+      const base = match[1]
+      const reading = match[2]
+      const baseCount = [...graphemes.segment(base)].length
+      const readingCount = [...graphemes.segment(reading)].length
+      result.push({
+        text: match[0],
+        display: base,
+        cells: Math.max(baseCount, Math.ceil(readingCount * 0.44)),
+        kind: 'ruby',
+        reading,
+      })
+      end = match.index + match[0].length
+    }
+    result.push(...textUnits(text.slice(end), vertical, combine))
+    return result
+  }
+  const chars = [...graphemes.segment(text)].map(({ segment }) => segment)
   const result: TextUnit[] = []
   for (let i = 0; i < chars.length; i++) {
     const c = chars[i]
@@ -29,8 +62,21 @@ export function textUnits(text: string, vertical: boolean, combine: boolean): Te
     } else if (vertical && combine && /^[!?！？]{2}$/u.test(c + next)) {
       result.push({ text: c + next, display: c + next, cells: 1, kind: 'combined' })
       i++
-    } else
+    } else if (vertical && combine && ascii.test(c) && !ascii.test(chars[i - 1] ?? '')) {
+      const run =
+        chars
+          .slice(i, i + 5)
+          .join('')
+          .match(/^[a-z0-9]+/iu)?.[0] ?? c
+      if (/^([0-9]{1,2}|[A-Za-z][A-Za-z0-9]{0,2})$/u.test(run)) {
+        result.push({ text: run, display: run, cells: 1, kind: 'combined' })
+        i += run.length - 1
+      } else {
+        result.push({ text: c, display: c, cells: 1, kind: 'glyph' })
+      }
+    } else {
       result.push({ text: c, display: (vertical && brackets[c]) || c, cells: 1, kind: 'glyph' })
+    }
   }
   return result
 }
@@ -50,18 +96,35 @@ export function layoutText(
   const vertical = layer.vertical
   const max = vertical ? usableHeight : usableWidth
   const spacing = layer.letterSpacing ?? 0
+  const language = layer.verticalLanguage ?? 'basic'
   const paragraphs = text.split('\n').map((p) => {
     const groups: TextUnit[][] = []
-    for (const unit of textUnits(p, vertical, !!layer.tateChuYoko)) {
+    for (const unit of textUnits(p, vertical, !!layer.tateChuYoko, !!layer.verticalRuby)) {
       const prev = groups.at(-1)
-      if (vertical && prev && (open.test(prev.at(-1)!.text) || close.test(unit.text[0])))
+      const last = prev?.at(-1)?.display.at(-1) ?? ''
+      const first = unit.text[0]
+      const extended =
+        language !== 'basic' &&
+        ((last && extendedOpening.includes(last)) || extendedClosing.includes(first))
+      const basic = open.test(prev?.at(-1)?.text ?? '') || close.test(first)
+      if (
+        vertical &&
+        prev &&
+        (basic || extended || (language === 'ja' && japaneseClosing.includes(first)))
+      ) {
         prev.push(unit)
-      else groups.push([unit])
+      } else {
+        groups.push([unit])
+      }
     }
     return groups
   })
+  const hasRuby = paragraphs.some((groups) =>
+    groups.some((group) => group.some((unit) => unit.kind === 'ruby')),
+  )
   function wrap(size: number) {
-    const lineHeight = size * (layer.lineHeight ?? (layer.balloonStyle ? 1.35 : 1.4))
+    const lineHeight =
+      size * Math.max(hasRuby ? 1.55 : 1, layer.lineHeight ?? (layer.balloonStyle ? 1.35 : 1.4))
     const advance = size + spacing
     const lines: TextUnit[][] = []
     const extents: number[] = []

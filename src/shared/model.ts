@@ -19,7 +19,7 @@ export type {
 import { samplers, schedules } from './nai-controls'
 import { z } from 'zod'
 import { approvedDraftSchema, draftFrameSchema, panelEditSchema } from './draft-schema'
-import { templateIds } from './panel-templates'
+import { savedPanelTemplateSchema, templateIds } from './panel-templates'
 import { motionSchema } from './motion-lines'
 import type { PressBook, PrintSettings } from './print-edition'
 import { continuitySchema } from './continuity'
@@ -52,6 +52,16 @@ const sampleSchema = z.object({
 const point = z.tuple([z.number().min(-4).max(5), z.number().min(-4).max(5)])
 export const layerSchema = z.object({
   draftFrame: draftFrameSchema.optional(),
+  storyboardTechniques: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(100),
+        step: z.number().int().min(1).max(6),
+        title: z.string().min(1).max(200),
+      }),
+    )
+    .max(64)
+    .optional(),
   editBrief: z
     .object({ instruction: z.string().max(2500), referenceIds: z.array(identifier).max(15) })
     .optional(),
@@ -156,8 +166,21 @@ export const layerSchema = z.object({
   letterSpacing: z.number().min(-4).max(40).optional(),
   lineHeight: z.number().min(1).max(2.4).optional(),
   tateChuYoko: z.boolean().optional(),
+  verticalLanguage: z.enum(['basic', 'zh', 'ja']).optional(),
+  verticalRuby: z.boolean().optional(),
   toneSpacing: z.number().min(2).max(80).optional(),
   toneRadius: z.number().min(0.25).max(32).optional(),
+  toneAngle: z.number().min(-180).max(180).optional(),
+  toneDensity: z.number().min(0).max(0.78).nullish(),
+  toneMask: z
+    .object({
+      points: z
+        .array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]))
+        .min(3)
+        .max(512),
+      inverted: z.boolean(),
+    })
+    .nullish(),
   focusCenter: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional(),
   focusRadius: z.number().min(0).max(0.49).optional(),
   bleedRestore: z
@@ -504,6 +527,18 @@ const letteringFields = z.object({
   design: identifier.nullish(),
   order: z.number().int().min(1).max(500).nullable(),
 })
+const letteringEdit = z.object({
+  type: z.literal('lettering.edit'),
+  pageId: identifier,
+  id: identifier,
+  before: letteringFields,
+  after: letteringFields,
+})
+const storyLinkSet = z.object({
+  type: z.literal('story.link.set'),
+  pageId: identifier,
+  link: storyLinkSchema,
+})
 const boardItemActions = [
   z.object({
     type: z.literal('board.item.add'),
@@ -526,11 +561,11 @@ const compositionLayerActions = [
   z.object({
     type: z.literal('panel.apply-template'),
     pageId: identifier,
-    templateId: z.enum(templateIds),
+    templateId: z.union([z.enum(templateIds), savedPanelTemplateSchema]),
     mode: z.enum(['overlay', 'remap']).optional(),
     gutterH: z.number().min(0).max(100).optional(),
     gutterV: z.number().min(0).max(100).optional(),
-    newPanelIds: z.array(identifier).max(8).optional(),
+    newPanelIds: z.array(identifier).max(50).optional(),
     gap: z.number().min(0).max(100).optional(),
   }),
   z.object({
@@ -769,7 +804,7 @@ export const actionSchema = z.discriminatedUnion('type', [
     frame: draftFrameSchema,
   }),
   z.object({ type: z.literal('draft.adopt'), pageId: identifier.optional(), assetId: identifier }),
-  z.object({ type: z.literal('story.link.set'), pageId: identifier, link: storyLinkSchema }),
+  storyLinkSet,
   z.object({ type: z.literal('story.link.remove'), pageId: identifier, id: identifier }),
   z.object({ type: z.literal('proof.set'), pageId: identifier, proof: proofSchema }),
   z.object({ type: z.literal('proof.remove'), pageId: identifier, id: identifier }),
@@ -789,12 +824,16 @@ export const actionSchema = z.discriminatedUnion('type', [
       })
       .partial(),
   }),
+  letteringEdit,
   z.object({
-    type: z.literal('lettering.edit'),
+    type: z.literal('lettering.batch'),
+    edits: z.array(letteringEdit).min(1).max(50000),
+  }),
+  z.object({
+    type: z.literal('story.place'),
     pageId: identifier,
-    id: identifier,
-    before: letteringFields,
-    after: letteringFields,
+    layer: layerSchema,
+    link: storyLinkSchema,
   }),
   z.object({ type: z.literal('project.binding'), binding: bindingSchema }),
   z.object({ type: z.literal('project.rename'), name: z.string().min(1).max(200) }),
@@ -869,7 +908,20 @@ export interface CommandRequest {
   expectedRevision: number
   operationId: string
 }
+export interface PsdPreview {
+  ticket: string
+  name: string
+  width: number
+  height: number
+  dpi: number
+  layerCount: number
+  canImportLayers: boolean
+  warnings: { name: string; issues: string[] }[]
+}
+
 export interface ChiyoApi {
+  previewPsd(): Promise<PsdPreview | null>
+  importPsd(ticket: string, mode: 'layers' | 'merged'): Promise<HostState>
   boardRunGptImage(cardId: string): Promise<HostState>
   boardCancelGptImage(cardId?: string): Promise<HostState>
   boardRunNaiV5(cardId: string): Promise<HostState>
@@ -942,6 +994,11 @@ export interface ChiyoApi {
     options: PrintSettings,
   ): Promise<string | null>
   exportBook(): Promise<string | null>
+  exportManuscript(
+    projectId: string,
+    revision: number,
+    settings: import('./print-edition').ManuscriptExportSettings,
+  ): Promise<string | null>
   exportReprint(
     id: string,
     revision: number,

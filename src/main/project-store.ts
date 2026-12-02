@@ -16,9 +16,11 @@ import {
   actionSchema,
   assetSchema,
   createProject,
+  isBlankPage,
   projectSchema,
   validateProject,
   type Project,
+  type Page,
   type HostState,
   type Action,
   type Asset,
@@ -492,6 +494,54 @@ export class ProjectStore {
     this.persist()
     return asset
   }
+  importLayeredPage(
+    page: Page,
+    images: { png: Buffer; width: number; height: number; layerId: string; name: string }[],
+    sourceName: string,
+  ): HostState {
+    const imagesWithAssets = images.map(({ png, width, height, name, layerId }) => ({
+      png,
+      layerId,
+      asset: this.imageAsset({ png, width, height, sourceName }, 'artwork', {
+        name,
+        libraryRole: 'work',
+        provenance: 'PSD 图层导入',
+      }),
+    }))
+    const currentPage = this.project.pages.find((entry) => entry.id === this.project.activePageId)!
+    const sourceIsBlank = isBlankPage(currentPage)
+    if (sourceIsBlank) {
+      page.id = currentPage.id
+    }
+    const files: string[] = []
+    try {
+      this.updateCurrent((project) => {
+        for (const { asset, layerId } of imagesWithAssets) {
+          page.layers.find((layer) => layer.id === layerId)!.assetId = asset.id
+          project.assets.push(asset)
+        }
+        const next = applyAction(project, {
+          type: 'pages.insert',
+          pages: [page],
+          anchor: { id: currentPage.id, side: sourceIsBlank ? 'use-blank' : 'after' },
+        })
+        Object.assign(project, next)
+        for (const { asset, png } of imagesWithAssets) {
+          const file = join(this.directory, 'assets', asset.id + '.png')
+          writeFileSync(file, png, { flag: 'wx' })
+          files.push(file)
+        }
+        return true
+      }, true)
+    } catch (error) {
+      for (const file of files) {
+        unlinkSync(file)
+      }
+      throw error
+    }
+    this.log('素材库', '导入 PSD · ' + sourceName)
+    return this.state()
+  }
   private async decodeImage(path: string | Buffer) {
     if ((typeof path === 'string' ? statSync(path).size : path.length) > 30 * 1024 * 1024) {
       throw new Error('单张图片不能超过 30 MB')
@@ -893,6 +943,8 @@ function describeAction(action: Action): string {
     'proof.set': '记录成页设计核对',
     'proof.remove': '移除成页核对记录',
     'lettering.edit': '校改成页台词',
+    'lettering.batch': '批量替换台词',
+    'story.place': '放入剧本原句',
     'project.binding': '修改试读装订',
     'project.rename': '重命名作品',
     'asset.update': '更新素材',

@@ -6,7 +6,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startTransform, transformAction, transformedLayers } from '../src/shared/free-transform'
 import { layerPaperPoint, resizeLayerFromVisibleHandle } from '../src/shared/panel-geometry'
-import { buildTemplatePanels, templateIds } from '../src/shared/panel-templates'
+import {
+  buildTemplatePanels,
+  capturePanelTemplate,
+  savedPanelTemplateSchema,
+  templateIds,
+} from '../src/shared/panel-templates'
+import { applyTemplate } from '../src/shared/panel-actions'
+import { storyboardTechniques } from '../src/shared/storyboard-techniques'
+import { buildTechniqueLayers } from '../src/shared/storyboard-application'
 import { makeLayer, createProject } from '../src/shared/model'
 import { pageAnnotationSchema } from '../src/shared/annotations'
 import { panelVertices, validPanel } from '../src/shared/panel-geometry'
@@ -39,6 +47,104 @@ test('八套模板适配纸张、边距和从右到左的格序', () => {
       if (id === 'diagonal-clash') assert.ok(frames[1].vertices && frames[2].vertices)
     }
   }
+})
+
+test('先读的小插格在自定模板预览、新页和叠加中保留上层位置；旧模板继续按已存顺序显示', () => {
+  const page = createProject().pages[0]
+  const technique = storyboardTechniques.find((entry) => entry.id === 'inset-detail')!
+  const [main, inset] = buildTechniqueLayers(page, technique, 'rtl', technique.beats)
+  Object.assign(main, { readingOrder: 2, fill: '#ffffff' })
+  Object.assign(inset, { readingOrder: 1, fill: '#383838' })
+  const folder = makeLayer('group')
+  main.folderId = folder.id
+  page.layers.push(folder, main, inset)
+  const template = savedPanelTemplateSchema.parse(
+    JSON.parse(JSON.stringify(capturePanelTemplate(page, '反应插格'))),
+  )
+  assert.deepEqual(
+    template.frames.map((f) => f.readingOrder),
+    [1, 2],
+  )
+  assert.deepEqual(template.stackOrder, [1, 0])
+  assert.deepEqual(
+    buildTemplatePanels(page, template).map((f) => f.fill),
+    ['#ffffff', '#383838'],
+  )
+  assert.ok(!savedPanelTemplateSchema.safeParse({ ...template, stackOrder: [1, 1] }).success)
+
+  const target = createProject().pages[0]
+  const ids = [crypto.randomUUID(), crypto.randomUUID()]
+  const selected = applyTemplate(target, {
+    type: 'panel.apply-template',
+    pageId: target.id,
+    templateId: template,
+    newPanelIds: ids,
+  })
+  assert.equal(selected, ids[0])
+  assert.deepEqual(
+    target.layers.map((p) => [p.id, p.fill, p.readingOrder]),
+    [
+      [ids[1], '#ffffff', 2],
+      [ids[0], '#383838', 1],
+    ],
+  )
+  const existing = structuredClone(target.layers)
+  applyTemplate(target, {
+    type: 'panel.apply-template',
+    mode: 'overlay',
+    pageId: target.id,
+    templateId: template,
+  })
+  assert.deepEqual(target.layers.slice(0, 2), existing)
+  assert.deepEqual(
+    target.layers.slice(2).map((p) => [p.readingOrder, p.fill]),
+    [
+      [2, 'none'],
+      [1, 'none'],
+    ],
+  )
+
+  const legacy = savedPanelTemplateSchema.parse({
+    id: template.id,
+    name: template.name,
+    frames: template.frames,
+  })
+  const empty = createProject().pages[0]
+  applyTemplate(empty, { type: 'panel.apply-template', pageId: empty.id, templateId: legacy })
+  assert.deepEqual(
+    empty.layers.map((p) => p.readingOrder),
+    [1, 2],
+  )
+})
+
+test('重映射按读序匹配原稿并按模板层序安排格框和格内画稿', () => {
+  const source = createProject().pages[0]
+  const main = makeLayer('panel', { readingOrder: 2, width: 1000, height: 1300 })
+  const inset = makeLayer('panel', { readingOrder: 1, width: 220, height: 310, x: 310, y: 140 })
+  source.layers.push(main, inset)
+  const template = capturePanelTemplate(source, '读序不同的两格')
+  const target = createProject().pages[0]
+  const first = makeLayer('panel', { readingOrder: 1, name: '先读的小格' })
+  const second = makeLayer('panel', { readingOrder: 2, name: '后读的大格' })
+  const firstArt = makeLayer('image', { parentId: first.id })
+  const secondArt = makeLayer('image', { parentId: second.id })
+  const caption = makeLayer('text', { text: '独立旁白' })
+  target.layers.push(first, firstArt, caption, second, secondArt)
+  const selection = applyTemplate(target, {
+    type: 'panel.apply-template',
+    pageId: target.id,
+    templateId: template,
+    mode: 'remap',
+  })
+  assert.equal(selection, first.id)
+  assert.ok(Math.abs(first.width - inset.width) < 1e-8)
+  assert.ok(Math.abs(second.width - main.width) < 1e-8)
+  assert.equal(firstArt.parentId, first.id)
+  assert.equal(secondArt.parentId, second.id)
+  assert.deepEqual(
+    target.layers.map((p) => p.id),
+    [second.id, secondArt.id, caption.id, first.id, firstArt.id],
+  )
 })
 
 test('公共沟槽保持间距与外沿，跨行联动并拒绝无效或锁定格', () => {

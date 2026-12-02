@@ -5,7 +5,7 @@ import { open, rename, rm } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import PDFDocument from 'pdfkit'
 import sharp from 'sharp'
-import { adoptedPages, type Project } from '../shared/model'
+import { adoptedPages, type Page, type Project } from '../shared/model'
 import {
   cropLines,
   pressGeometry,
@@ -77,9 +77,28 @@ export async function exportPressPdf(
   if (book.pages.length !== adopted.length) throw new Error('定稿页数已变，请重选 CBZ')
   await differentFromSource(source, target)
   const read = await publishedPages(source, adopted)
-  const layouts = book.pages.map((p) => pressGeometry(p, settings))
+  await writePressPdf(target, project, adopted, book.pages, settings, async (page, index) => {
+    const bytes = await read(page.id)
+    if (digest(bytes) !== book.pages[index].hash) {
+      throw new Error('第 ' + (index + 1) + ' 页成稿自预览后已变，请重选 CBZ')
+    }
+    return bytes
+  })
+}
+
+export async function writePressPdf(
+  target: string,
+  project: Project,
+  pages: Page[],
+  proofPages: Pick<PressPage, 'width' | 'height' | 'dpi' | 'ink' | 'gray'>[],
+  settings: PrintSettings,
+  read: (page: Page, index: number) => Promise<Buffer>,
+) {
+  const layouts = proofPages.map((page) => pressGeometry(page, settings))
   const binding = project.binding ?? defaultBinding
-  const leftFirst = bookSpreads(project, binding)[0][0] === project.pages.indexOf(adopted[0])
+  const firstIndex = project.pages.indexOf(pages[0])
+  const leftFirst =
+    bookSpreads(project, binding).find((pair) => pair.includes(firstIndex))?.[0] === firstIndex
   const pdfOptions = {
     autoFirstPage: false,
     bufferPages: false,
@@ -102,13 +121,13 @@ export async function exportPressPdf(
   const finished = pipeline(doc, handle.createWriteStream())
   void finished.catch(() => {})
   try {
-    for (const [i, p] of adopted.entries()) {
-      if (doc.destroyed) throw new Error('输出已中断')
-      const bytes = await read(p.id)
-      const proof = book.pages[i]
+    for (const [i, page] of pages.entries()) {
+      if (doc.destroyed) {
+        throw new Error('输出已中断')
+      }
+      const bytes = await read(page, i)
+      const proof = proofPages[i]
       const g = layouts[i]
-      if (digest(bytes) !== proof.hash)
-        throw new Error(`第 ${i + 1} 页成稿自预览后已变，请重选 CBZ`)
       doc.addPage({ size: [pt(g.mediaW), pt(g.mediaH)], margin: 0 })
       const box = (edge: number, w: number, h: number) => [edge, edge, edge + w, edge + h].map(pt)
       Object.assign(doc.page.dictionary.data, {

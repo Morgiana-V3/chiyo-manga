@@ -54,6 +54,8 @@ const styleKeys = [
   'fontSize',
   'vertical',
   'tateChuYoko',
+  'verticalLanguage',
+  'verticalRuby',
   'letterSpacing',
   'lineHeight',
 ] as const

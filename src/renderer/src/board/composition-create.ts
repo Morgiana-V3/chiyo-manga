@@ -4,7 +4,7 @@ import {
   buildTemplatePanels,
   templateIds,
   templateNames,
-  type TemplateId,
+  type TemplateChoice,
 } from '../../../shared/panel-templates'
 import { isLayerLocked } from '../../../shared/layers'
 import { defaultSoundCurve } from '../../../shared/sound-lettering'
@@ -14,7 +14,7 @@ import { composition } from './composition-context'
 
 type Style = NonNullable<Layer['balloonStyle']>
 export type Preset =
-  | { kind: 'template'; id: TemplateId; label: string }
+  | { kind: 'template'; id: TemplateChoice; label: string }
   | { kind: 'balloon'; id: Style; label: string }
   | { kind: 'sound'; id: 'impact' | 'slant' | 'ambient'; label: string; text: string }
   | { kind: 'effect'; id: Layer['effect']; label: string }

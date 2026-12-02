@@ -116,6 +116,20 @@ async function editMask(pickTargets = false) {
   composition.pickingBreakoutTargets = pickTargets
   composition.tool = 'breakout'
 }
+async function editToneMask() {
+  if (composition.tool === 'tone-mask') {
+    composition.tool = 'select'
+    return
+  }
+  if (props.itemId) {
+    await openEditor?.(props.itemId)
+  }
+  if (composition.pageId === props.page.id) {
+    composition.transforming = false
+    composition.templatePreview = undefined
+    composition.tool = 'tone-mask'
+  }
+}
 function removePolygon(all = false) {
   const mask = props.layer.breakoutMask
   if (!mask) return
@@ -340,7 +354,7 @@ const soundFields = [
         <button
           v-for="(v, i) in [16, 10, 6]"
           :key="v"
-          @click="patch({ toneSpacing: v, toneRadius: 2 })"
+          @click="patch({ toneSpacing: v, toneRadius: 2, toneDensity: null })"
         >
           {{ ['疏', '中', '密'][i] }}
         </button>
@@ -353,7 +367,7 @@ const soundFields = [
             max="64"
             step=".25"
             :value="2 * (layer.toneRadius ?? 2)"
-            @change="patch({ toneRadius: number($event) / 2 })" /></label
+            @change="patch({ toneRadius: number($event) / 2, toneDensity: null })" /></label
         ><label
           >间距<input
             type="number"
@@ -361,8 +375,55 @@ const soundFields = [
             max="80"
             :value="layer.toneSpacing ?? 10"
             @change="patch({ toneSpacing: number($event) })"
-        /></label></div
-    ></template>
+        /></label>
+        <label
+          >角度 · °<input
+            type="number"
+            min="-180"
+            max="180"
+            :value="layer.toneAngle ?? 0"
+            @change="patch({ toneAngle: number($event) })"
+        /></label>
+        <label
+          >密度 · %<input
+            type="number"
+            min="0"
+            max="78"
+            :value="
+              Math.round(
+                100 *
+                  (layer.toneDensity ??
+                    Math.min(
+                      0.78,
+                      Math.PI * ((layer.toneRadius ?? 2) / (layer.toneSpacing ?? 10)) ** 2,
+                    )),
+              )
+            "
+            @change="patch({ toneDensity: number($event) / 100 })"
+        /></label>
+      </div>
+      <div class="art-options">
+        <button
+          :aria-pressed="composition.tool === 'tone-mask'"
+          @click="editToneMask"
+        >
+          圈选网点范围
+        </button>
+        <button
+          v-if="layer.toneMask"
+          @click="patch({ toneMask: { ...layer.toneMask, inverted: !layer.toneMask.inverted } })"
+        >
+          反选范围
+        </button>
+        <button
+          v-if="layer.toneMask"
+          @click="patch({ toneMask: null })"
+        >
+          清除蒙版
+        </button>
+      </div>
+      <small v-if="composition.tool === 'tone-mask'">在网点层上按住并拖动，圈出保留范围。</small>
+    </template>
     <div
       v-if="layer.effect === 'focus'"
       class="field-grid"

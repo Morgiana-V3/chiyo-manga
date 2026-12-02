@@ -35,6 +35,7 @@ import ShapeHandles from './ShapeHandles.vue'
 import { moveShapeHandle, type ShapeHandle } from '../canvas-geometry'
 import {
   localPoint,
+  area,
   panelPoints,
   resizeLayerFromVisibleHandle,
   splitPanel,
@@ -56,6 +57,7 @@ const props = defineProps<{
   tool: CompositionTool
   zoom: number
   showGuides: boolean
+  storyboardGuides?: boolean
   splitGap: number
   boardZoom?: number
 }>()
@@ -85,6 +87,7 @@ const gesture = ref<{
   gutter?: SharedGutter
   delta?: number
   end?: Point
+  maskPoints?: Point[]
 }>()
 
 const gutterLayers = ref<Layer[]>()
@@ -95,9 +98,11 @@ const templateFrames = computed(() => {
   const p = page.value
   const t = composition.templatePreview
   if (!p || !t || t.pageId !== p.id) return []
-  return buildTemplatePanels(p, t.templateId, { gap: props.splitGap }).map((frame) =>
-    makeLayer('panel', frame),
-  )
+  return buildTemplatePanels(p, t.templateId, {
+    gap: props.splitGap,
+    gutterH: t.gutterH,
+    gutterV: t.gutterV,
+  }).map((frame) => makeLayer('panel', frame))
 })
 const mappedPreview = computed(() => {
   const p = page.value
@@ -465,6 +470,30 @@ function down(event: PointerEvent, layer?: Layer): void {
 
   const currentPageId = page.value.id
 
+  if (props.tool === 'tone-mask') {
+    const target = selected.value
+    if (
+      !target ||
+      target.kind !== 'effect' ||
+      target.effect !== 'tone' ||
+      isLayerLocked(page.value.layers, target)
+    ) {
+      window.chiyo.setEditing(false)
+      return
+    }
+    preview.value = { ...target }
+    gesture.value = {
+      mode: 'tone-mask',
+      pageId: currentPageId,
+      startX: location.x,
+      startY: location.y,
+      layer: target,
+      revision: state.value.project.revision,
+      maskPoints: [toneMaskPoint(target, location)],
+    }
+    return
+  }
+
   if (props.tool === 'annotate') {
     gesture.value = {
       mode: 'annotate',
@@ -650,6 +679,11 @@ function handleDown(event: PointerEvent, handle: ShapeHandle): void {
   preview.value = JSON.parse(JSON.stringify(layer))
 }
 
+function toneMaskPoint(layer: Layer, point: { x: number; y: number }): Point {
+  const [x, y] = localPoint(layer, [point.x, point.y])
+  return [Math.max(0, Math.min(1, x / layer.width)), Math.max(0, Math.min(1, y / layer.height))]
+}
+
 function applyMove(event: PointerEvent): void {
   const current = gesture.value
   if (!current) {
@@ -683,7 +717,23 @@ function applyMove(event: PointerEvent): void {
   }
   const deltaX = location.x - current.startX
   const deltaY = location.y - current.startY
-  if (current.mode.startsWith('frame-')) {
+  if (current.maskPoints) {
+    const points = current.maskPoints
+    const next = toneMaskPoint(current.layer, location)
+    const last = points.at(-1)!
+    if (
+      points.length < 512 &&
+      Math.hypot(
+        (next[0] - last[0]) * current.layer.width,
+        (next[1] - last[1]) * current.layer.height,
+      ) >= 2
+    ) {
+      points.push(next)
+    }
+    if (points.length >= 3) {
+      preview.value.toneMask = { points: [...points], inverted: false }
+    }
+  } else if (current.mode.startsWith('frame-')) {
     preview.value.sourceCrop = crop(
       current.layer,
       [current.startX, current.startY],
@@ -843,7 +893,23 @@ async function up(event: PointerEvent): Promise<void> {
     return
   }
 
-  if (current.mode === 'knife' && current.end) {
+  if (current.maskPoints) {
+    if (
+      current.maskPoints.length >= 3 &&
+      Math.abs(area(current.maskPoints)) * result.width * result.height >= 16
+    ) {
+      await execute(
+        {
+          type: 'layer.update',
+          pageId: current.pageId,
+          id: result.id,
+          patch: { toneMask: result.toneMask },
+        },
+        current.revision,
+      )
+    }
+    emit('update:tool', 'select')
+  } else if (current.mode === 'knife' && current.end) {
     const from: Point = [current.startX, current.startY]
     await run(async () => {
       splitPanel(current.layer!, from, current.end!, props.splitGap)
@@ -1049,6 +1115,7 @@ defineExpose({
         />
         <ArtworkSurface
           :layers="layers"
+          :storyboard-guides="storyboardGuides"
           interactive
           @down="down"
         />
@@ -1324,8 +1391,9 @@ defineExpose({
         >
           <polygon
             v-for="frame in templateFrames"
-            :key="frame.readingOrder ?? 0"
+            :key="frame.id"
             :points="panelPoints(frame, true)"
+            :transform="`rotate(${frame.rotation} ${frame.x + frame.width / 2} ${frame.y + frame.height / 2})`"
           />
         </g>
         <AnnotationOverlay

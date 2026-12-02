@@ -82,6 +82,31 @@ function number(e: Event) {
       type="checkbox"
       :checked="layer.tateChuYoko"
       @change="patchSelected({ tateChuYoko: !layer.tateChuYoko })"
-    />纵中横 · ！？</label
+    />纵中横 · 数字、短英文和双标点</label
   >
+  <label v-if="layer.vertical"
+    >竖排禁则<AppSelect
+      :model-value="layer.verticalLanguage ?? 'basic'"
+      :options="[
+        { value: 'basic', label: '基础' },
+        { value: 'zh', label: '中文' },
+        { value: 'ja', label: '日文' },
+      ]"
+      @update:model-value="
+        patchSelected({ verticalLanguage: $event as Layer['verticalLanguage'] })
+      "
+  /></label>
+  <label v-if="layer.vertical"
+    ><input
+      type="checkbox"
+      :checked="layer.verticalRuby"
+      @change="patchSelected({ verticalRuby: !layer.verticalRuby })"
+    />显示注音</label
+  >
+  <p
+    v-if="layer.vertical && layer.verticalRuby"
+    class="muted"
+  >
+    注音写法：｜漢字《かんじ》
+  </p>
 </template>

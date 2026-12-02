@@ -57,7 +57,11 @@ const api: ChiyoApi = {
   exportPressPdf: (id, rev, ticket, options) =>
     ipcRenderer.invoke('press:export', id, rev, ticket, options),
   exportReprint: (id, revision) => ipcRenderer.invoke('book:reprint', id, revision),
+  previewPsd: () => ipcRenderer.invoke('psd:preview'),
+  importPsd: (ticket, mode) => ipcRenderer.invoke('psd:import', ticket, mode),
   exportBook: () => ipcRenderer.invoke('book:export'),
+  exportManuscript: (id, revision, settings) =>
+    ipcRenderer.invoke('book:export-direct', id, revision, settings),
   exportGrayEdition: (projectId, revision, pageId, fromBook) =>
     ipcRenderer.invoke('book:export', { projectId, revision, pageId, fromBook }),
   proposal: (id, adopt) => ipcRenderer.invoke('proposal:adopt', id, adopt),

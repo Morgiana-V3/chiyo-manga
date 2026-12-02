@@ -2,7 +2,15 @@
 import PromptModal from './PromptModal.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Save, Plug, Undo2, Redo2, Settings2 } from 'lucide-vue-next'
-import { aiSettingsOpen, execute, file, exportManuscript, mcpDialogOpen, state } from '../editor'
+import {
+  aiSettingsOpen,
+  execute,
+  file,
+  exportManuscript,
+  manuscriptExportFormat,
+  mcpDialogOpen,
+  state,
+} from '../editor'
 const emit = defineEmits<{
   fit: []
   zoom: [value: number]
@@ -58,9 +66,13 @@ function openMcp(): void {
   mcpDialogOpen.value = true
 }
 
-function exportFile(format: 'cbz' | 'pdf') {
+function exportFile(format: 'cbz' | 'pdf' | 'confirmed-cbz') {
   menu.value = ''
-  void exportManuscript(format)
+  if (format === 'confirmed-cbz') {
+    void exportManuscript('pdf')
+  } else {
+    manuscriptExportFormat.value = format
+  }
 }
 
 function dismiss() {
@@ -163,7 +175,7 @@ onUnmounted(() => {
                 :disabled="state?.busy"
                 @click="exportFile('cbz')"
               >
-                导出整册 CBZ…
+                导出漫画 CBZ…
               </button>
               <button
                 role="menuitem"
@@ -171,6 +183,13 @@ onUnmounted(() => {
                 @click="exportFile('pdf')"
               >
                 印刷 PDF…
+              </button>
+              <button
+                role="menuitem"
+                :disabled="state?.busy"
+                @click="exportFile('confirmed-cbz')"
+              >
+                从定稿 CBZ 生成印刷 PDF…
               </button>
               <button
                 role="menuitem"

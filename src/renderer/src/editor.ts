@@ -91,6 +91,7 @@ export const showAnnotations = ref(true)
 export const aiSettingsTab = ref<'nai' | 'ai' | 'gpt' | 'storage'>('ai')
 export const aiSettingsOpen = ref(false)
 export const mcpDialogOpen = ref(false)
+export const manuscriptExportFormat = ref<'cbz' | 'pdf'>()
 
 export const candidateReview = ref<{
   assetId: string

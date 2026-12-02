@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@noble/hashes": "1.8.0",
+    "ag-psd": "34.2.3",
     "fflate": "^0.8.2",
     "lucide-vue-next": "^0.468.0",
     "pdfkit": "0.21.0",

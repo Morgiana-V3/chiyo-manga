@@ -13,6 +13,8 @@ import { localAiSecrets, loadAiSettings, saveAiSettings, publicAiSettings } from
 
 import { isReference } from '../shared/draft-studio'
 import { registerPressDialog } from './press-dialog'
+import { registerManuscriptExport } from './manuscript-export'
+import { registerPsdImport } from './psd-dialog'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -303,6 +305,8 @@ async function boot(): Promise<void> {
     return result.filePath
   })
   registerPressDialog(() => window, store)
+  registerManuscriptExport(() => window, store)
+  registerPsdImport(() => window, store)
   registerReprint(() => window, store)
   ipcMain.handle('fonts:import', async (_event, pageId, layerId, revision) => {
     const session = store.projectSession

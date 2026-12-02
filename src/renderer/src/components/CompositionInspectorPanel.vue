@@ -4,6 +4,7 @@ import { Eye, EyeOff, LockKeyhole, UnlockKeyhole, PanelRightClose } from 'lucide
 import { isLayerLocked, isLayerVisible } from '../../../shared/layers'
 import type { Layer } from '../../../shared/model'
 import { panelVertices } from '../../../shared/panel-geometry'
+import { storyboardTechniques } from '../../../shared/storyboard-techniques'
 import { composition } from '../board/composition-context'
 import type { EditingComposition } from '../board/board-items'
 import {
@@ -29,6 +30,9 @@ const activePage = computed(() =>
   props.editing?.pageId === page.value?.id ? page.value : undefined,
 )
 const layer = computed(() => (activePage.value ? selected.value : undefined))
+const techniqueNames = new Map(
+  storyboardTechniques.map((technique) => [technique.id, technique.name]),
+)
 const annotation = computed(() => (activePage.value ? selectedAnnotation.value : undefined))
 const textLayer = computed(() =>
   ['text', 'balloon'].includes(layer.value?.kind ?? '') ? layer.value : undefined,
@@ -146,6 +150,14 @@ function patch(patch: Partial<Layer>): void {
     return
   }
   void execute({ type: 'layer.update', pageId: props.editing.pageId, id: target.id, patch })
+}
+
+function showTechniqueGuide(id: string) {
+  const tags = layer.value?.storyboardTechniques ?? []
+  const tag = tags.find((item) => item.id === id)
+  if (tag && tag !== tags.at(-1)) {
+    patch({ storyboardTechniques: [...tags.filter((item) => item.id !== id), tag] })
+  }
 }
 
 function changeFont(event: Event): void {
@@ -314,6 +326,55 @@ function changeFont(event: Event): void {
               :item-id="editing.itemId"
             />
             <template v-if="layer.kind === 'panel'">
+              <div
+                v-if="layer.storyboardTechniques?.length"
+                class="shot-techniques"
+              >
+                <span
+                  v-for="tag in layer.storyboardTechniques"
+                  :key="tag.id"
+                >
+                  <button
+                    v-if="layer.storyboardTechniques.length > 1"
+                    type="button"
+                    class="guide-choice"
+                    :aria-pressed="tag.id === layer.storyboardTechniques.at(-1)?.id"
+                    :aria-label="'选作画布指引 ' + (techniqueNames.get(tag.id) ?? tag.id)"
+                    title="使用这项技法的构图示意"
+                    @click="showTechniqueGuide(tag.id)"
+                  >
+                    {{ techniqueNames.get(tag.id) ?? tag.id }} · {{ tag.title }}
+                  </button>
+                  <template v-else
+                    >{{ techniqueNames.get(tag.id) ?? tag.id }} · {{ tag.title }}</template
+                  >
+                  <button
+                    type="button"
+                    class="remove-shot-technique"
+                    :aria-label="'移除技法标记 ' + (techniqueNames.get(tag.id) ?? tag.id)"
+                    title="移除标记，保留分镜说明"
+                    @click="
+                      patch({
+                        storyboardTechniques: layer.storyboardTechniques?.filter(
+                          (item) => item.id !== tag.id,
+                        ),
+                      })
+                    "
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+              <label
+                >分镜说明
+                <textarea
+                  :key="layer.id"
+                  rows="3"
+                  maxlength="10000"
+                  :value="layer.prompt"
+                  @change="patch({ prompt: valueOf($event) })"
+                />
+              </label>
               <label
                 >格框形状<AppSelect
                   :model-value="layer.shape"
@@ -427,6 +488,33 @@ function changeFont(event: Event): void {
   </Transition>
 </template>
 <style scoped lang="less">
+.shot-techniques {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.shot-techniques .remove-shot-technique {
+  min-height: 20px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.shot-techniques .guide-choice {
+  min-height: 22px;
+  padding: 0 4px;
+  font: inherit;
+}
+
+.shot-techniques .guide-choice[aria-pressed='true'] {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
 .composition-inspector {
   position: absolute;
   z-index: 8;

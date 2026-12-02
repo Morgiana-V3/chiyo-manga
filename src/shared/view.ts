@@ -14,6 +14,7 @@ export const viewSchema = z.object({
       'breakout',
       'nodes',
       'annotate',
+      'tone-mask',
       'pen',
       'white',
       'region',

@@ -23,6 +23,14 @@ export function letteringBlocks(layer: Layer) {
 export function letteringParts(layer: Layer): string[] {
   return letteringBlocks(layer).map((block) => block.text)
 }
+export function letteringValues(layer: Layer) {
+  return {
+    parts: letteringParts(layer),
+    speaker: speakerName(layer),
+    order: layer.readingOrder ?? null,
+  }
+}
+
 export function pageLettering(page: Page) {
   const layers = artworkLayers(page.layers, 'final')
   const byId = new Map(layers.map((l) => [l.id, l]))

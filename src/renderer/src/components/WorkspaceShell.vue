@@ -4,7 +4,7 @@ import { BotMessageSquare, Crop, PanelLeft, Frame, ImagePlus, Type } from 'lucid
 import GptBlossom from '../board/GptBlossom.vue'
 import NovelAiQuill from '../board/NovelAiQuill.vue'
 import { useSidebarLayout } from '../sidebar-layout'
-import { assetUrl, execute, state } from '../editor'
+import { assetUrl, execute, notice, state } from '../editor'
 import { boardPromptQuote } from '../board/use-composer-field'
 import { isGenerating, outputAsset, statusLabel } from '../board/nai-v5'
 import { usePlacementDrag } from '../board/use-placement-drag'
@@ -266,6 +266,10 @@ watch(
     chooseComposition(target.itemId)
     if (target.annotationId || target.layerId) panel.value = 'layers'
     await canvas.editComposition(target.itemId)
+    if (target.openTechniques && board.value === canvas) {
+      if (composition.itemId === target.itemId) composition.openTechniques = true
+      else notice.value = '请先解锁画布上的漫画页，再选择分镜技法'
+    }
     if (
       board.value === canvas &&
       target.annotationId &&

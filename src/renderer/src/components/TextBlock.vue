@@ -5,6 +5,7 @@ import { fontFamily, fontWeight } from '../../../shared/manga-fonts'
 import { layoutBalloonText } from '../balloon-text'
 const props = defineProps<{ layer: Layer; width?: number; height?: number; text?: string }>()
 const block = computed(() => layoutBalloonText(props.layer, props.width, props.height, props.text))
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const columns = computed(() =>
   block.value.lines.map((line, i) => {
     const b = block.value
@@ -17,7 +18,12 @@ const columns = computed(() =>
       const extent = b.advance * unit.cells
       const center = y + extent / 2
       y += extent
-      return { ...unit, x, y: center, extent }
+      const ruby = [...graphemes.segment(unit.reading ?? '')].map(({ segment }) => segment)
+      const base =
+        unit.kind === 'ruby'
+          ? [...graphemes.segment(unit.display)].map(({ segment }) => segment)
+          : []
+      return { ...unit, x, y: center, extent, ruby, base }
     })
   }),
 )
@@ -35,19 +41,44 @@ const columns = computed(() =>
         v-for="(line, i) in columns"
         :key="i"
       >
-        <text
+        <template
           v-for="(u, j) in line"
           :key="j"
-          :transform="`translate(${u.x} ${u.y})${u.kind === 'pair' ? ' rotate(90)' : ''}`"
-          text-anchor="middle"
-          dominant-baseline="central"
-          :textLength="
-            u.kind === 'combined' ? block.size : u.kind === 'pair' ? u.extent : undefined
-          "
-          lengthAdjust="spacingAndGlyphs"
-          xml:space="preserve"
-          >{{ u.display }}</text
         >
+          <g
+            v-if="u.kind === 'ruby'"
+            text-anchor="middle"
+            dominant-baseline="central"
+          >
+            <text
+              v-for="(character, index) in u.base"
+              :key="index"
+              :x="u.x"
+              :y="u.y + (index - (u.base.length - 1) / 2) * block.advance"
+              >{{ character }}</text
+            >
+            <text
+              v-for="(character, index) in u.ruby"
+              :key="index"
+              :x="u.x + block.size * 0.73"
+              :y="u.y + (index - (u.ruby.length - 1) / 2) * block.size * 0.44"
+              :font-size="block.size * 0.44"
+              >{{ character }}</text
+            >
+          </g>
+          <text
+            v-else
+            :transform="`translate(${u.x} ${u.y})${u.kind === 'pair' ? ' rotate(90)' : ''}`"
+            text-anchor="middle"
+            dominant-baseline="central"
+            :textLength="
+              u.kind === 'combined' ? block.size : u.kind === 'pair' ? u.extent : undefined
+            "
+            lengthAdjust="spacingAndGlyphs"
+            xml:space="preserve"
+            >{{ u.display }}</text
+          >
+        </template>
       </g>
     </template>
     <text

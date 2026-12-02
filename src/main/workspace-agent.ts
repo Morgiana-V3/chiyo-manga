@@ -115,6 +115,7 @@ function compositionDetails(item: CanvasItem, project: Project) {
     prompt: layer.prompt,
     notes: layer.notes,
     readingOrder: layer.readingOrder,
+    storyboardTechniques: layer.storyboardTechniques,
     speaker: layer.speaker,
     text: layer.text,
   }))

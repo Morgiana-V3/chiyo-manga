@@ -10,6 +10,15 @@ export const printSettings = z.object({
   marks: z.boolean(),
 })
 export type PrintSettings = z.infer<typeof printSettings>
+export const manuscriptExportSettings = z.object({
+  format: z.enum(['cbz', 'pdf']),
+  first: z.number().int().min(1).max(100),
+  last: z.number().int().min(1).max(100),
+  gray: z.boolean(),
+  name: z.string().trim().max(150),
+  print: printSettings,
+})
+export type ManuscriptExportSettings = z.infer<typeof manuscriptExportSettings>
 export const defaultPrintSettings: PrintSettings = {
   paper: 'native',
   width: 70,

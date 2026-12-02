@@ -1,6 +1,6 @@
 import { reactive, type InjectionKey } from 'vue'
 
-import type { TemplateId } from '../../../shared/panel-templates'
+import type { TemplateChoice } from '../../../shared/panel-templates'
 
 export type CompositionTool =
   | 'breakout'
@@ -11,6 +11,7 @@ export type CompositionTool =
   | 'balloon'
   | 'text'
   | 'annotate'
+  | 'tone-mask'
   | 'pen'
   | 'white'
 interface CompositionContext {
@@ -22,9 +23,16 @@ interface CompositionContext {
   settingsPage?: string
   inspectPage?: string
   inspectorHidden?: boolean
+  openTechniques?: boolean
   inspectorFocus?: { kind: 'text' | 'annotation'; id: string }
   transforming: boolean
-  templatePreview?: { pageId: string; templateId: TemplateId; mode: 'overlay' | 'remap' }
+  templatePreview?: {
+    pageId: string
+    templateId: TemplateChoice
+    mode: 'overlay' | 'remap'
+    gutterH?: number
+    gutterV?: number
+  }
   focusMode: boolean
   showGuides: boolean
   splitGap: number
@@ -51,6 +59,7 @@ export function setComposition(boardId?: string, itemId?: string, pageId?: strin
     settingsPage: undefined,
     inspectPage: undefined,
     inspectorHidden: false,
+    openTechniques: false,
     focusMode: false,
     showGuides: false,
     splitGap: 20,

@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { isLayerVisible, orderedLayers } from './layers'
 import type { Layer, Page } from './model'
 import type { Point } from './panel-geometry'
 
@@ -22,10 +24,97 @@ export const templateNames: Record<TemplateId, string> = {
   'pacing-pause': '留白停顿',
   'inset-focus': '同刻插格',
 }
+const templateFrameSchema = z.object({
+  x: z.number().min(-40).max(40),
+  y: z.number().min(-40).max(40),
+  width: z.number().positive().max(40),
+  height: z.number().positive().max(40),
+  rotation: z.number().min(-360).max(360),
+  strokeWidth: z.number().min(0).max(40),
+  stroke: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/i)
+    .or(z.literal('none')),
+  fill: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/i)
+    .or(z.literal('none')),
+  shape: z.enum(['rectangle', 'ellipse', 'slant', 'polygon']),
+  readingOrder: z.number().int().min(1).max(500).nullish(),
+  vertices: z
+    .array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]))
+    .min(3)
+    .max(32)
+    .optional(),
+})
+export const savedPanelTemplateSchema = z
+  .object({
+    id: z.string().uuid(),
+    name: z.string().trim().min(1).max(80),
+    frames: z.array(templateFrameSchema).min(1).max(50),
+    // Frames stay in reading order for applying scripts and matching old panels.
+    // Older saved templates only contain frames, in their original stored order.
+    stackOrder: z.array(z.number().int().min(0).max(49)).max(50).optional(),
+  })
+  .refine(
+    ({ frames, stackOrder }) =>
+      !stackOrder ||
+      (stackOrder.length === frames.length &&
+        new Set(stackOrder).size === frames.length &&
+        stackOrder.every((index) => index < frames.length)),
+    { message: '模板叠放顺序与格框不匹配' },
+  )
+export type SavedPanelTemplate = z.infer<typeof savedPanelTemplateSchema>
+export type TemplateChoice = TemplateId | SavedPanelTemplate
+export function capturePanelTemplate(page: Page, name: string) {
+  const stack = orderedLayers(page.layers).filter(
+    (layer) => layer.kind === 'panel' && isLayerVisible(page.layers, layer),
+  )
+  const byReading = [...stack].sort(
+    (a, b) => (a.readingOrder ?? 501) - (b.readingOrder ?? 501) || a.y - b.y || b.x - a.x,
+  )
+  const frames = byReading.map(
+    ({
+      x,
+      y,
+      width,
+      height,
+      rotation,
+      strokeWidth,
+      stroke,
+      fill,
+      shape,
+      readingOrder,
+      vertices,
+    }) => ({
+      x: x / page.width,
+      y: y / page.height,
+      width: width / page.width,
+      height: height / page.height,
+      rotation,
+      strokeWidth,
+      stroke,
+      fill,
+      shape,
+      readingOrder,
+      vertices,
+    }),
+  )
+  if (!frames.length || frames.length > 50) {
+    throw new Error('模板需要 1–50 个可见漫画格')
+  }
+  return savedPanelTemplateSchema.parse({
+    id: crypto.randomUUID(),
+    name,
+    frames,
+    stackOrder: stack.map((layer) => byReading.indexOf(layer)),
+  })
+}
 type Frame = Pick<
   Layer,
   'x' | 'y' | 'width' | 'height' | 'shape' | 'readingOrder' | 'strokeWidth' | 'fill' | 'vertices'
->
+> &
+  Partial<Pick<Layer, 'rotation' | 'stroke'>>
 type Box = [number, number, number, number]
 function row(top: number, bottom: number, cuts: number[]): Box[] {
   const edges = [0, ...cuts, 1]
@@ -58,9 +147,23 @@ const layouts: Record<TemplateId, Box[]> = {
 }
 export function buildTemplatePanels(
   page: Pick<Page, 'width' | 'height' | 'margin'>,
-  templateId: TemplateId,
-  options?: { gap?: number; gutterH?: number; gutterV?: number },
+  templateId: TemplateChoice,
+  options?: { gap?: number; gutterH?: number; gutterV?: number; order?: 'reading' | 'stack' },
 ): Frame[] {
+  if (typeof templateId !== 'string') {
+    const frames =
+      options?.order !== 'reading' && templateId.stackOrder
+        ? templateId.stackOrder.map((index) => templateId.frames[index])
+        : templateId.frames
+    return frames.map((frame) => ({
+      ...frame,
+      vertices: frame.vertices,
+      x: Math.max(-10000, Math.min(10000, frame.x * page.width)),
+      y: Math.max(-10000, Math.min(10000, frame.y * page.height)),
+      width: Math.max(8, Math.min(10000, frame.width * page.width)),
+      height: Math.max(8, Math.min(10000, frame.height * page.height)),
+    }))
+  }
   const w = page.width - 2 * page.margin
   const h = page.height - 2 * page.margin
   const gap = (value?: number) =>

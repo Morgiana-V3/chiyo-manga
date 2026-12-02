@@ -5,8 +5,8 @@ import { draftFrameSchema } from './draft-schema'
 import type { DraftFrame } from './draft-schema'
 import type { AnnotationRegion } from './annotations'
 import type { Action, Layer, Page } from './model'
-import { isLayerLocked } from './layers'
-import { splitPanel, localPoint, type Point } from './panel-geometry'
+import { childrenOf, isLayerLocked, orderedLayers } from './layers'
+import { splitPanel, localPoint, layerPaperPoint, type Point } from './panel-geometry'
 
 function fitDraftPanel(
   original: Layer,
@@ -222,16 +222,51 @@ function remapArtwork(child: Layer, old: Layer, target: Layer) {
       ])
     Object.assign(child, { width, height })
   }
-  child.x = target.x + x - child.width / 2
-  child.y = target.y + y - child.height / 2
-  child.rotation = ((child.rotation - old.rotation + 540) % 360) - 180
+  const [paperX, paperY] = layerPaperPoint(target, [x, y])
+  child.x = paperX - child.width / 2
+  child.y = paperY - child.height / 2
+  child.rotation =
+    ((((child.rotation - old.rotation + target.rotation + 180) % 360) + 360) % 360) - 180
+}
+
+// Keep a remapped frame and the ink clipped to it at the same depth relative
+// to the other remapped frames. Unrelated siblings keep their own positions.
+function stackRemappedFrames(page: Page, backToFront: Layer[]) {
+  const rank = new Map(backToFront.map((panel, index) => [panel.id, index]))
+  const layers = orderedLayers(page.layers)
+  for (const layer of [...layers].reverse()) {
+    if (rank.has(layer.id)) continue
+    const clip = rank.get(layer.parentId ?? '')
+    if (clip !== undefined) rank.set(layer.id, clip)
+    else if (layer.kind === 'group') {
+      const children = childrenOf(layers, layer.id)
+      const first = rank.get(children[0]?.id ?? '')
+      if (first !== undefined && children.every((child) => rank.get(child.id) === first))
+        rank.set(layer.id, first)
+    }
+  }
+  const slots = new Map<string | null, number[]>()
+  for (const [index, layer] of layers.entries()) {
+    if (!rank.has(layer.id)) continue
+    const folder = layer.folderId ?? null
+    const group = slots.get(folder)
+    if (group) group.push(index)
+    else slots.set(folder, [index])
+  }
+  for (const group of slots.values()) {
+    const sorted = group.map((i) => layers[i]).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!)
+    group.forEach((slot, i) => {
+      layers[slot] = sorted[i]
+    })
+  }
+  page.layers = orderedLayers(layers)
 }
 
 export function applyTemplate(
   page: Page,
   action: Extract<Action, { type: 'panel.apply-template' }>,
 ) {
-  const frames = buildTemplatePanels(page, action.templateId, action)
+  const frames = buildTemplatePanels(page, action.templateId, { ...action, order: 'reading' })
   const overlay = action.mode !== 'remap'
   const transparent =
     (overlay && hasTemplateContent(page)) ||
@@ -277,7 +312,7 @@ export function applyTemplate(
       ...(reuse ? old : { id: action.newPanelIds?.[added.length] ?? crypto.randomUUID() }),
       ...frame,
       name: reuse ? old.name : '漫画格 ' + (index + 1),
-      rotation: 0,
+      rotation: frame.rotation ?? 0,
       bleedRestore: undefined,
       fill: transparent || (old && !reuse) ? 'none' : frame.fill,
     })
@@ -294,6 +329,16 @@ export function applyTemplate(
   })
   if (action.newPanelIds && added.length !== action.newPanelIds.length)
     throw new Error('模板新增画格编号数量不匹配')
-  page.layers.push(...added)
+  const stackOrder =
+    typeof action.templateId === 'string' ? undefined : action.templateId.stackOrder
+  if (stackOrder && overlay) page.layers.push(...stackOrder.map((index) => targets[index]))
+  else {
+    page.layers.push(...added)
+    if (stackOrder)
+      stackRemappedFrames(
+        page,
+        stackOrder.map((index) => targets[index]),
+      )
+  }
   return targets[0].id
 }

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { presets, createPreset, type Preset, type PresetHit } from '../board/composition-create'
-import { nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, toRaw } from 'vue'
 import { LayoutTemplate, MessageCircle, AudioLines, Scan } from 'lucide-vue-next'
 import {
   templateNames,
   buildTemplatePanels,
-  type TemplateId,
+  capturePanelTemplate,
+  savedPanelTemplateSchema,
+  type SavedPanelTemplate,
+  type TemplateChoice,
 } from '../../../shared/panel-templates'
 import { execute, page, state, error } from '../editor'
 import { composition } from '../board/composition-context'
@@ -26,27 +29,95 @@ const families = {
   effect: { label: '效果层', icon: Scan },
 }
 const popup = ref<{ x: number; y: number; kind: Preset['kind'] }>()
-async function applyTemplate(id: TemplateId, previewOnly = false) {
+const templateKey = 'chiyo.panel-templates'
+const templateName = ref('')
+const templateGutters = ref<{ gutterH?: number; gutterV?: number }>({})
+function setTemplateGutter(axis: 'gutterH' | 'gutterV', event: Event) {
+  const value = (event.target as HTMLInputElement).valueAsNumber
+  templateGutters.value[axis] = Number.isFinite(value)
+    ? Math.max(0, Math.min(100, value))
+    : undefined
+}
+function storedTemplates(): SavedPanelTemplate[] {
+  try {
+    const values: unknown = JSON.parse(localStorage.getItem(templateKey) ?? '[]')
+    if (Array.isArray(values)) {
+      return values.slice(0, 30).flatMap((value) => {
+        const parsed = savedPanelTemplateSchema.safeParse(value)
+        return parsed.success ? [parsed.data] : []
+      })
+    }
+  } catch {
+    return []
+  }
+  return []
+}
+const templates = ref(storedTemplates())
+const options = computed(() => {
+  const kind = popup.value?.kind
+  const builtIn = presets.filter((preset) => preset.kind === kind)
+  if (kind === 'template') {
+    return [
+      ...builtIn,
+      ...templates.value.map((template): Preset => ({
+        kind,
+        id: toRaw(template),
+        label: template.name,
+      })),
+    ]
+  }
+  return builtIn
+})
+function saveTemplate() {
+  const target = page.value
+  if (!target || !templateName.value.trim()) {
+    return
+  }
+  try {
+    const template = capturePanelTemplate(target, templateName.value)
+    const collection = [
+      ...templates.value.filter((entry) => entry.name !== template.name),
+      template,
+    ]
+    if (collection.length > 30) {
+      throw new Error('最多保存 30 个分镜模板，请先移除一个')
+    }
+    localStorage.setItem(templateKey, JSON.stringify(collection))
+    templates.value = collection
+    templateName.value = ''
+    error.value = ''
+  } catch (failure) {
+    error.value = failure instanceof Error ? failure.message : String(failure)
+  }
+}
+function removeTemplate(id: string) {
+  const collection = templates.value.filter((template) => template.id !== id)
+  localStorage.setItem(templateKey, JSON.stringify(collection))
+  templates.value = collection
+}
+async function applyTemplate(id: TemplateChoice, previewOnly = false) {
   popup.value = undefined
   const target = page.value
   if (!target || target.id !== composition.pageId) return
+  const gutters = { ...templateGutters.value }
   if (!previewOnly && !hasTemplateContent(target)) {
     await execute({
       type: 'panel.apply-template',
       pageId: target.id,
       templateId: id,
       gap: composition.splitGap,
+      ...gutters,
     })
     return
   }
   try {
-    buildTemplatePanels(target, id, { gap: composition.splitGap })
+    buildTemplatePanels(target, id, { gap: composition.splitGap, ...gutters })
   } catch (failure) {
     error.value = failure instanceof Error ? failure.message : String(failure)
     return
   }
   composition.transforming = false
-  composition.templatePreview = { pageId: target.id, templateId: id, mode: 'overlay' }
+  composition.templatePreview = { pageId: target.id, templateId: id, mode: 'overlay', ...gutters }
   await nextTick()
   document.querySelector<HTMLElement>('.board-composition-editor')?.focus({ preventScroll: true })
 }
@@ -59,6 +130,8 @@ async function confirm(mode: 'overlay' | 'remap' | 'new') {
     pageId: source.id,
     templateId: preview.templateId,
     gap: composition.splitGap,
+    gutterH: preview.gutterH,
+    gutterV: preview.gutterV,
   }
   if (mode === 'new') {
     const boardId = composition.boardId === 'default' ? undefined : composition.boardId
@@ -68,7 +141,10 @@ async function confirm(mode: 'overlay' | 'remap' | 'new') {
     const { width, height, dpi, margin, printRenderer } = source
     const next: Page = {
       id: crypto.randomUUID(),
-      name: templateNames[preview.templateId],
+      name:
+        typeof preview.templateId === 'string'
+          ? templateNames[preview.templateId]
+          : preview.templateId.name,
       width,
       height,
       dpi,
@@ -211,19 +287,74 @@ onBeforeUnmount(cancel)
     :label="families[popup.kind].label"
     @close="popup = undefined"
   >
-    <div class="preset-heading">{{ families[popup.kind].label }}</div>
+    <form
+      v-if="popup.kind === 'template'"
+      class="template-save"
+      @submit.prevent="saveTemplate"
+    >
+      <input
+        v-model="templateName"
+        aria-label="分镜模板名称"
+        placeholder="模板名称"
+        maxlength="80"
+      />
+      <button
+        :disabled="!templateName.trim() || !page?.layers.some((layer) => layer.kind === 'panel')"
+      >
+        保存本页格框
+      </button>
+    </form>
+    <p
+      v-if="popup.kind === 'template' && error"
+      role="alert"
+    >
+      {{ error }}
+    </p>
+    <div
+      v-if="popup.kind === 'template'"
+      class="template-gutters"
+    >
+      <label
+        >横向格距 · px<input
+          type="number"
+          min="0"
+          max="100"
+          :value="templateGutters.gutterH ?? composition.splitGap"
+          @change="setTemplateGutter('gutterH', $event)"
+      /></label>
+      <label
+        >纵向格距 · px<input
+          type="number"
+          min="0"
+          max="100"
+          :value="templateGutters.gutterV ?? composition.splitGap"
+          @change="setTemplateGutter('gutterV', $event)"
+      /></label>
+    </div>
     <div
       class="template-grid"
       :class="{ templates: popup.kind === 'template' }"
     >
-      <button
-        v-for="preset in presets.filter((p) => p.kind === popup?.kind)"
-        :key="preset.id"
-        @pointerdown="start($event, preset)"
-        @click="place(preset)"
+      <div
+        v-for="preset in options"
+        :key="typeof preset.id === 'object' ? preset.id.id : preset.id"
+        class="preset-option"
       >
-        <CompositionPresetPreview :preset="preset" /><span>{{ preset.label }}</span>
-      </button>
+        <button
+          @pointerdown="start($event, preset)"
+          @click="place(preset)"
+        >
+          <CompositionPresetPreview :preset="preset" /><span>{{ preset.label }}</span>
+        </button>
+        <button
+          v-if="typeof preset.id === 'object'"
+          type="button"
+          class="remove-template"
+          @click="removeTemplate(preset.id.id)"
+        >
+          移除
+        </button>
+      </div>
     </div>
   </BoardPopover>
   <Teleport to="body"
@@ -255,10 +386,31 @@ onBeforeUnmount(cancel)
   padding: 0 7px;
 }
 
-.preset-heading {
+.template-save {
+  display: flex;
+  gap: 4px;
   margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--text-muted);
+}
+
+.template-gutters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.template-save input {
+  min-width: 0;
+  flex: 1;
+}
+
+.preset-option {
+  display: grid;
+  align-content: start;
+}
+
+.template-grid .remove-template {
+  cursor: pointer;
 }
 
 .template-grid {

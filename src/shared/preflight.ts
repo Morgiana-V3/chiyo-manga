@@ -8,9 +8,10 @@ import { balloonPolygons } from './balloon-geometry'
 import { soundGlyphs } from './sound-lettering'
 import { balloonOverflows, layoutText } from './text-layout'
 import { anchoredLayer } from './tail-anchor'
+import { storyLinkIssue } from './story-links'
 
 export interface PreflightIssue {
-  kind: 'overflow' | 'annotation' | 'empty-panel' | 'gutter'
+  kind: 'overflow' | 'annotation' | 'empty-panel' | 'gutter' | 'story'
   pageId: string
   layerId?: string
   annotationId?: string
@@ -146,6 +147,17 @@ export function preflight(
         ])
       if (polygonClipping.intersection(footprint, [gutter]).length)
         report('gutter', '进入装订侧 6 mm 安全带')
+    }
+    for (const link of page.storyLinks ?? []) {
+      const issue = storyLinkIssue(page, link)
+      if (issue) {
+        issues.push({
+          kind: 'story',
+          pageId: page.id,
+          layerId: link.targetId,
+          label: page.name + ' · ' + issue,
+        })
+      }
     }
     for (const a of page.annotations ?? [])
       if (a.status !== 'adopted')

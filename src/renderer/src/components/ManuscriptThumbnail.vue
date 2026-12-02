@@ -3,7 +3,7 @@ import type { Asset, Page } from '../../../shared/model'
 import { resolvedArtwork } from '../../../shared/layers'
 import ArtworkSurface from './ArtworkSurface.vue'
 
-defineProps<{ page: Page; assets: Asset[]; align?: string }>()
+defineProps<{ page: Page; assets: Asset[]; align?: string; storyboardGuides?: boolean }>()
 </script>
 <template>
   <svg
@@ -17,6 +17,9 @@ defineProps<{ page: Page; assets: Asset[]; align?: string }>()
       :height="page.height"
       fill="white"
     />
-    <ArtworkSurface :layers="resolvedArtwork(page, assets, 'final')" />
+    <ArtworkSurface
+      :layers="resolvedArtwork(page, assets, 'final')"
+      :storyboard-guides="storyboardGuides"
+    />
   </svg>
 </template>

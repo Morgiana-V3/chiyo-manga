@@ -11,7 +11,7 @@ import { reframedMask } from './breakout'
 import { syncSpeakerStyle } from './manga-fonts'
 import { insertCardLayer } from './card-layer'
 import { panelLayers, editContext, isReference } from './draft-studio'
-import { storyLinkIssue } from './story-links'
+import { resolveStoryAnchor, storyLinkIssue } from './story-links'
 import { featureIssue, featureTargets, featureKey, visiblePrintLayers } from './design-features'
 import { alignShots } from './continuity'
 import { anchoredLayer, remapTailAnchors } from './tail-anchor'
@@ -83,8 +83,48 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
     for (const page of pages) {
       page.layers = orderedLayers(page.layers.map((l) => anchoredLayer(page, project.assets, l)))
     }
+  } else if (action.type === 'lettering.batch') {
+    for (const edit of action.edits) {
+      mutate(project, edit, updatedAt)
+    }
+    validateProject(project)
   } else {
-    const editedPage = mutate(project, action, updatedAt)
+    let editedPage
+    if (action.type === 'story.place') {
+      const target = project.pages.find((page) => page.id === action.pageId)
+      const panel = target?.layers.find(
+        (layer) => layer.id === action.layer.parentId && layer.kind === 'panel',
+      )
+      if (!target || !panel || isLayerLocked(target.layers, panel)) {
+        throw new Error('请选择未锁定的漫画格')
+      }
+      if (action.link.targetId !== action.layer.id || action.link.mode !== 'literal') {
+        throw new Error('请重新选择剧本原句')
+      }
+      const source = target.story ?? ''
+      const offset = resolveStoryAnchor(source, action.link.anchor)
+      if (offset < 0) {
+        throw new Error('原文已改，请重新选择台词')
+      }
+      const layerIds = new Set(target.layers.map((layer) => layer.id))
+      target.storyLinks = (target.storyLinks ?? []).filter((link) => {
+        if (resolveStoryAnchor(source, link.anchor) !== offset) {
+          return true
+        }
+        if (layerIds.has(link.targetId)) {
+          throw new Error('这段原文已上页')
+        }
+        return false
+      })
+      mutate(project, { type: 'layer.add', pageId: target.id, layer: action.layer }, updatedAt)
+      editedPage = mutate(
+        project,
+        { type: 'story.link.set', pageId: target.id, link: action.link },
+        updatedAt,
+      )
+    } else {
+      editedPage = mutate(project, action, updatedAt)
+    }
     validateProject(project)
     if (
       !action.type.startsWith('board.') &&
@@ -105,7 +145,7 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
 
 function mutate(
   project: Project,
-  action: Exclude<Action, { type: 'board.edit' }>,
+  action: Exclude<Action, { type: 'board.edit' | 'lettering.batch' | 'story.place' }>,
   updatedAt: string,
 ) {
   // Draft confirmation creates a page. Proof actions use pageId as an active-page precondition.

@@ -16,13 +16,15 @@ import {
   duplicatePageVariant,
   error,
   execute,
-  exportManuscript,
+  manuscriptExportFormat,
   importDraftPage,
   notifyUndo,
   state,
 } from '../editor'
 import { locateComposition, pagePlacement, placeBookSpread } from '../session'
 import ManuscriptThumbnail from './ManuscriptThumbnail.vue'
+import ManuscriptLettering from './ManuscriptLettering.vue'
+import PsdImport from './PsdImport.vue'
 import AppSelect from './AppSelect.vue'
 import { artworkPages } from '../../../shared/artwork-pages'
 import { isReference } from '../../../shared/draft-studio'
@@ -32,6 +34,8 @@ import { assetUrl, importAssets, page as activePage } from '../editor'
 const project = computed(() => state.value?.project)
 const checking = ref(false)
 const showIssues = ref(false)
+const showLettering = ref(false)
+const psdImport = ref<InstanceType<typeof PsdImport>>()
 const results = computed(() =>
   project.value && showIssues.value ? preflight(project.value, layoutBalloonText) : [],
 )
@@ -49,6 +53,12 @@ async function checkBook() {
 const binding = computed(() => project.value?.binding ?? defaultBinding)
 const formalPages = computed(() => (project.value ? adoptedPages(project.value) : []))
 const view = ref<'single' | 'spread'>('single')
+const showStoryboardGuides = ref(true)
+const hasStoryboardGuides = computed(() =>
+  project.value?.pages.some((page) =>
+    page.layers.some((layer) => layer.storyboardTechniques?.length),
+  ),
+)
 const spreads = computed(() => {
   const book = project.value
   if (!book || view.value !== 'spread') return []
@@ -235,6 +245,12 @@ function clearDrag(): void {
       >
         整话预检
       </button>
+      <button
+        :aria-pressed="showLettering"
+        @click="showLettering = !showLettering"
+      >
+        整话台词
+      </button>
       <div
         class="book-view"
         role="group"
@@ -253,6 +269,13 @@ function clearDrag(): void {
           对页
         </button>
       </div>
+      <button
+        v-if="hasStoryboardGuides"
+        :aria-pressed="showStoryboardGuides"
+        @click="showStoryboardGuides = !showStoryboardGuides"
+      >
+        分镜指引
+      </button>
       <button
         :aria-pressed="binding.firstPageSingle"
         :disabled="state?.busy"
@@ -291,17 +314,26 @@ function clearDrag(): void {
       </button>
       <button
         :disabled="state?.busy"
-        @click="exportManuscript('cbz')"
+        @click="psdImport?.choose()"
       >
-        导出整册 CBZ
+        导入 PSD…
       </button>
       <button
         :disabled="state?.busy"
-        @click="exportManuscript('pdf')"
+        @click="manuscriptExportFormat = 'cbz'"
       >
-        印刷 PDF
+        书稿出稿…
       </button>
     </header>
+    <PsdImport
+      :key="project.id"
+      ref="psdImport"
+    />
+    <ManuscriptLettering
+      v-if="showLettering"
+      :key="project.id"
+      :pages="formalPages"
+    />
     <aside
       v-if="showIssues"
       class="preflight-results"
@@ -431,6 +463,7 @@ function clearDrag(): void {
               <ManuscriptThumbnail
                 :page="slot.page"
                 :assets="project.assets"
+                :storyboard-guides="showStoryboardGuides"
                 :align="side === 0 ? 'xMaxYMid' : 'xMinYMid'"
               />
             </button>
@@ -475,6 +508,7 @@ function clearDrag(): void {
           <ManuscriptThumbnail
             :page="page"
             :assets="project.assets"
+            :storyboard-guides="showStoryboardGuides"
           />
         </button>
         <small
@@ -485,6 +519,12 @@ function clearDrag(): void {
           pagePlacement(page.id)?.name ?? '未放置在画布上'
         }}</span>
         <div class="book-actions">
+          <button
+            :disabled="state?.busy"
+            @click="locateComposition(page.id, undefined, undefined, true)"
+          >
+            分镜起稿
+          </button>
           <button
             :disabled="state?.busy"
             @click="locateComposition(page.id)"
