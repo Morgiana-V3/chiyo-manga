@@ -1,3 +1,4 @@
+import { exceedsEditLimit } from './use-board-commands'
 import { computed, onMounted, onBeforeUnmount, ref, type Ref } from 'vue'
 import { techniqueImageDragType } from '../../../shared/technique-reference'
 import { outputAsset } from '../../../shared/board'
@@ -423,6 +424,10 @@ export function useBoardGestures(
         return
       }
       if (!selectedSet.value.has(gesture.item.id)) setSelection([gesture.item.id])
+      if (exceedsEditLimit(gesture.starts.size)) {
+        preview.clear()
+        return
+      }
       await layout.commit(gesture.starts)
       return
     }

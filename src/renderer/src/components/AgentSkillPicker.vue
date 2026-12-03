@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAnimatedDialog } from '../backdrop-close'
 import { inject, type Ref, computed, nextTick, ref, watch } from 'vue'
 import { Check, ChevronRight, Plus, Search, Settings2, WandSparkles, X } from 'lucide-vue-next'
 import { fuzzySearch } from '../board/agent-segments'
@@ -111,9 +112,7 @@ function openDialog(manage: boolean): void {
   emit('close')
 }
 
-function closeDialog(): void {
-  dialog.value?.close()
-}
+const closeDialog = useAnimatedDialog(dialog, () => emit('focusComposer'))
 
 function report(failure: unknown): void {
   error.value =
@@ -307,8 +306,8 @@ defineExpose({ handleKey })
       class="skill-dialog"
       :class="{ 'is-management': management }"
       :aria-label="management ? '管理技能' : '新建技能'"
-      @keydown.esc.stop
-      @close="emit('focusComposer')"
+      @keydown.stop
+      @cancel.prevent="closeDialog()"
     >
       <header class="skill-dialog-header">
         <strong>{{ management ? '管理技能' : '新建技能' }}</strong>
@@ -316,7 +315,7 @@ defineExpose({ handleKey })
           type="button"
           class="icon-button"
           aria-label="关闭技能弹窗"
-          @click="closeDialog"
+          @click="closeDialog()"
         >
           <X :size="16" />
         </button>

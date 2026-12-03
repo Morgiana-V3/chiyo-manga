@@ -98,11 +98,10 @@ export function useBoardCamera(
     if (cameraFrame) {
       cameraOffsetX += deltaX
     }
-    persistCamera()
   }
 
   function setZoom(value: number, point?: Point, animate = false): void {
-    const next = Math.max(0.12, Math.min(4, value))
+    const next = Math.max(0.1, Math.min(4, value))
     const rect = stage.value?.getBoundingClientRect()
     const view = visibleSize()
     let nextPan = pan.value
@@ -123,10 +122,7 @@ export function useBoardCamera(
       return
     }
     const { x: left, y: top, width, height } = bounds
-    const scale = Math.max(
-      0.12,
-      Math.min(1, (view.width - 64) / width, (view.height - 70) / height),
-    )
+    const scale = Math.max(0.1, Math.min(1, (view.width - 64) / width, (view.height - 70) / height))
     applyCamera(
       scale,
       {
@@ -148,7 +144,7 @@ export function useBoardCamera(
       return
     }
     const scale = Math.max(
-      0.12,
+      0.1,
       Math.min(
         maximumZoom,
         (view.width - 112) / bounds.width,
@@ -194,7 +190,9 @@ export function useBoardCamera(
         stageSize.value = { width: element.clientWidth, height: element.clientHeight }
       }
       measure()
-      stageObserver = new ResizeObserver(measure)
+      stageObserver = new ResizeObserver(([entry]) => {
+        stageSize.value = { width: entry.contentRect.width, height: entry.contentRect.height }
+      })
       stageObserver.observe(element)
     }
     const saved = getViewport(viewportKey)

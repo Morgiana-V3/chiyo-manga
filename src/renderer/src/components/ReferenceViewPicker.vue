@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAnimatedDialog } from '../backdrop-close'
 import AppSelect from './AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { fitsImage, type Asset, type ReferenceView } from '../../../shared/model'
@@ -8,6 +9,7 @@ const props = defineProps<{ asset: Asset; label: string }>()
 const selectedId = defineModel<string>({ required: true })
 const current = computed(() => props.asset.referenceViews?.find((v) => v.id === selectedId.value))
 const dialog = ref<HTMLDialogElement>()
+const close = useAnimatedDialog(dialog, closed)
 const draft = ref<ReferenceView>()
 const origin = ref<[number, number]>()
 const message = ref('')
@@ -94,7 +96,7 @@ async function save() {
     return
   }
   selectedId.value = id
-  dialog.value?.close()
+  close()
 }
 </script>
 <template>
@@ -145,12 +147,12 @@ async function save() {
       v-if="draft"
       ref="dialog"
       aria-label="编辑参考图取景"
-      @close="closed"
+      @cancel.prevent="close()"
       @keydown.stop
     >
       <header>
         <h2>{{ asset.name }} · 参考取景</h2>
-        <button @click="dialog?.close()">关闭</button>
+        <button @click="close()">关闭</button>
       </header>
       <p>在设计稿上拖出要发送的区域，可按原图像素微调。</p>
       <svg

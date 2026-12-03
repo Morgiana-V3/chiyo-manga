@@ -27,11 +27,12 @@ import {
   type Activity,
   type Proposal,
 } from '../shared/model'
+import { dialogueContour, profiledBalloon } from '../shared/lettering'
 import { speakerStyleChanges } from '../shared/manga-fonts'
 import { isLayerLocked } from '../shared/layers'
 import { readFont } from './fonts'
 import { readProjectArchive } from './project-archive'
-import { applyAction } from '../shared/actions'
+import { applyAction, applyBoardEditStep, type BoardEditStep } from '../shared/actions'
 import { retainedAssets } from './work-assets'
 import {
   annotationOwners,
@@ -46,6 +47,57 @@ import {
   type BoardElement,
   type NaiV5Card,
 } from '../shared/board'
+
+type BalloonMerge = Extract<Action, { type: 'balloon.merge' }>
+
+function sourceContour(project: Project, merge: BalloonMerge) {
+  const layer = project.pages
+    .find((page) => page.id === merge.pageId)
+    ?.layers.find((layer) => layer.id === merge.id)
+  return layer && profiledBalloon(layer) ? dialogueContour(layer) : undefined
+}
+
+// The merge operation supplies the lobe placement and text. Carry the profiled outline
+// with that lobe in the same transaction, including merges inside a sequence of board edits.
+function applyStoredAction(project: Project, action: Action, updatedAt = project.updatedAt) {
+  if (
+    action.type === 'board.edit' &&
+    action.actions.some((step) => step.type === 'balloon.merge')
+  ) {
+    const draft = structuredClone(project)
+    const actions: BoardEditStep[] = []
+    for (const step of action.actions) {
+      actions.push(step)
+      const contour = step.type === 'balloon.merge' ? sourceContour(draft, step) : undefined
+      const page = applyBoardEditStep(draft, step, action.boardId)
+      if (step.type === 'balloon.merge' && contour) {
+        const lobes = page.layers.find((layer) => layer.id === step.otherId)?.lobes
+        if (lobes?.length) {
+          lobes[0].contour = contour
+          actions.push({
+            type: 'layer.update',
+            pageId: page.id,
+            id: step.otherId,
+            patch: { lobes: structuredClone(lobes) },
+          })
+        }
+      }
+    }
+    return applyAction(project, { ...action, actions }, updatedAt)
+  }
+
+  const next = applyAction(project, action, updatedAt)
+  if (action.type === 'balloon.merge') {
+    const contour = sourceContour(project, action)
+    const lobe = next.pages
+      .find((page) => page.id === action.pageId)
+      ?.layers.find((layer) => layer.id === action.otherId)?.lobes?.[0]
+    if (lobe && contour) {
+      lobe.contour = contour
+    }
+  }
+  return next
+}
 
 interface ImageImportOptions {
   name?: string
@@ -249,7 +301,7 @@ export class ProjectStore {
       to.push(before)
       this.project = next
     } else {
-      this.project = applyAction(before, action, new Date().toISOString())
+      this.project = applyStoredAction(before, action, new Date().toISOString())
       if (!viewOnly) {
         this.past = [...this.past.slice(-39), before]
         this.future = []
@@ -818,7 +870,7 @@ export class ProjectStore {
     if (actions.some(requiresAuthor)) throw new Error('整页底稿须由作者在工作台确认')
     let candidate = this.project
     for (const action of actions) {
-      candidate = applyAction(candidate, action)
+      candidate = applyStoredAction(candidate, action)
     }
     const proposal: Proposal = {
       id: randomUUID(),
@@ -852,7 +904,7 @@ export class ProjectStore {
     const before = structuredClone(this.project)
     let candidate = before
     for (const action of proposal.actions) {
-      candidate = applyAction(candidate, action)
+      candidate = applyStoredAction(candidate, action)
     }
     this.busy = true
     this.proposalBaseline = before
@@ -861,7 +913,7 @@ export class ProjectStore {
     try {
       for (const action of proposal.actions) {
         const previous = this.project
-        this.project = applyAction(previous, action, new Date().toISOString())
+        this.project = applyStoredAction(previous, action, new Date().toISOString())
         this.cancelRemovedCards(previous)
         activity.message = describeAction(action)
         this.notify()

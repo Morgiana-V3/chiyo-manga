@@ -23,7 +23,13 @@ const columns = computed(() =>
         unit.kind === 'ruby'
           ? [...graphemes.segment(unit.display)].map(({ segment }) => segment)
           : []
-      return { ...unit, x, y: center, extent, ruby, base }
+      let textLength: number | undefined
+      if (unit.kind === 'combined') {
+        textLength = b.size
+      } else if (unit.kind === 'pair') {
+        textLength = extent
+      }
+      return { ...unit, x, y: center, textLength, ruby, base }
     })
   }),
 )
@@ -35,6 +41,10 @@ const columns = computed(() =>
     :font-weight="fontWeight(layer)"
     :font-size="block.size"
     :fill="layer.stroke"
+    :stroke="layer.balloonStyle === 'borderless' ? 'white' : undefined"
+    :stroke-width="layer.balloonStyle === 'borderless' ? Math.max(2, block.size * 0.14) : undefined"
+    stroke-linejoin="round"
+    paint-order="stroke fill"
   >
     <template v-if="layer.vertical">
       <g
@@ -68,12 +78,10 @@ const columns = computed(() =>
           </g>
           <text
             v-else
-            :transform="`translate(${u.x} ${u.y})${u.kind === 'pair' ? ' rotate(90)' : ''}`"
+            :transform="`translate(${u.x} ${u.y})${u.rotate ? ' rotate(90)' : ''}`"
             text-anchor="middle"
             dominant-baseline="central"
-            :textLength="
-              u.kind === 'combined' ? block.size : u.kind === 'pair' ? u.extent : undefined
-            "
+            :textLength="u.textLength"
             lengthAdjust="spacingAndGlyphs"
             xml:space="preserve"
             >{{ u.display }}</text

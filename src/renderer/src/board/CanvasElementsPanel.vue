@@ -48,9 +48,10 @@ watch(
     if (kind) collapsed.value.delete(kind)
     await nextTick()
     if (id) {
+      const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
       rows.value
         ?.querySelector<HTMLElement>('[data-outline-id="' + id + '"]')
-        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+        ?.scrollIntoView({ block: 'nearest', behavior })
     }
   },
   { immediate: true },
@@ -246,7 +247,9 @@ watch(
 
 .row-lock {
   opacity: 0;
-  transition: opacity var(--motion-fast) ease;
+  transition:
+    var(--button-transition),
+    opacity var(--motion-fast) var(--ease-standard);
 }
 
 .row-lock:focus-visible,

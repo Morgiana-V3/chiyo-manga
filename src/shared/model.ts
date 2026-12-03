@@ -69,9 +69,9 @@ export const layerSchema = z.object({
   kind: z.enum(['panel', 'image', 'text', 'balloon', 'stroke', 'effect', 'group']),
   name: z.string().min(1).max(200),
   continuityReview: continuitySchema.nullish(),
-  x: z.number().min(-10000).max(10000),
+  x: z.number().min(-10000).max(12000),
   y: z.number().min(-10000).max(10000),
-  width: z.number().min(8).max(10000),
+  width: z.number().min(8).max(12000),
   height: z.number().min(8).max(10000),
   rotation: z.number().min(-360).max(360).default(0),
   visible: z.boolean().default(true),
@@ -101,7 +101,20 @@ export const layerSchema = z.object({
     .min(3)
     .max(32)
     .optional(),
-  balloonStyle: z.enum(['oval', 'organic', 'thought', 'shout', 'whisper', 'caption']).optional(),
+  balloonStyle: z
+    .enum([
+      'oval',
+      'organic',
+      'thought',
+      'shout',
+      'whisper',
+      'caption',
+      'burst',
+      'radio',
+      'tremble',
+      'borderless',
+    ])
+    .optional(),
   outline: z.array(point).length(8).optional(),
   tails: z
     .array(
@@ -168,6 +181,19 @@ export const layerSchema = z.object({
   tateChuYoko: z.boolean().optional(),
   verticalLanguage: z.enum(['basic', 'zh', 'ja']).optional(),
   verticalRuby: z.boolean().optional(),
+  compactPunctuation: z.boolean().optional(),
+  angle: z.number().min(-180).max(180).optional(),
+  density: z.number().int().min(2).max(240).optional(),
+  variance: z.number().min(0).max(1).optional(),
+  taper: z.number().min(0).max(1).optional(),
+  centerX: z.number().min(0).max(1).optional(),
+  centerY: z.number().min(0).max(1).optional(),
+  innerRadius: z.number().min(0).max(0.49).optional(),
+  pattern: z.enum(['dots', 'lines', 'sand']).optional(),
+  gradient: z.boolean().optional(),
+  gradientAngle: z.number().min(-180).max(180).optional(),
+  gradientStart: z.number().min(0).max(1).optional(),
+  gradientEnd: z.number().min(0).max(1).optional(),
   toneSpacing: z.number().min(2).max(80).optional(),
   toneRadius: z.number().min(0.25).max(32).optional(),
   toneAngle: z.number().min(-180).max(180).optional(),
@@ -332,14 +358,15 @@ const storyLinkSchema = z.object({
   note: z.string().max(500),
 })
 export type StoryLink = z.infer<typeof storyLinkSchema>
-export const pageSchema = z.object({
+const pageFields = z.object({
+  spread: z.boolean().optional(),
   variantGroupId: identifier.optional(),
   adopted: z.boolean().optional(),
   annotations: z.array(pageAnnotationSchema).max(200).optional(),
   approvedDraft: approvedDraftSchema.optional(),
   id: identifier,
   name: z.string().min(1).max(200),
-  width: z.number().int().min(256).max(6000),
+  width: z.number().int().min(256).max(12000),
   height: z.number().int().min(256).max(6000),
   dpi: z.number().int().min(72).max(1200),
   margin: z.number().min(0).max(300),
@@ -348,6 +375,10 @@ export const pageSchema = z.object({
   storyLinks: z.array(storyLinkSchema).max(2000).optional(),
   proofs: z.array(proofSchema).max(5000).optional(),
   layers: z.array(layerSchema).max(500),
+})
+export const pageSchema = pageFields.refine((page) => !!page.spread || page.width <= 6000, {
+  path: ['width'],
+  message: '单页宽度最多为 6000 px',
 })
 export type Page = z.infer<typeof pageSchema>
 export function isAdoptedPage(page: Page): boolean {
@@ -364,18 +395,27 @@ export function pageVariants(project: Project, page: Page): Page[] {
     : [page]
 }
 
+export function publicationPages(project: Project) {
+  let next = 1
+  return adoptedPages(project).map((page) => {
+    const start = next
+    next += page.spread ? 2 : 1
+    return { page, start, end: next - 1 }
+  })
+}
+
 export function manuscriptPageRows(project: Project) {
-  const groups = adoptedPages(project).flatMap((page, index) => [
-    { page, number: index + 1 },
+  const groups = publicationPages(project).flatMap(({ page, start, end }) => [
+    { page, number: start, end },
     ...pageVariants(project, page)
       .filter((p) => p.id !== page.id)
-      .map((page) => ({ page, number: index + 1 })),
+      .map((page) => ({ page, number: start, end })),
   ])
   return [
     ...groups,
     ...project.pages
       .filter((p) => !p.variantGroupId && !isAdoptedPage(p))
-      .map((page) => ({ page, number: 0 })),
+      .map((page) => ({ page, number: 0, end: 0 })),
   ]
 }
 
@@ -811,7 +851,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('page.update'),
     pageId: identifier.optional(),
-    patch: pageSchema
+    patch: pageFields
       .omit({
         variantGroupId: true,
         adopted: true,
@@ -998,7 +1038,7 @@ export interface ChiyoApi {
     projectId: string,
     revision: number,
     ticket: string,
-    options: PrintSettings,
+    options: PrintSettings & { direction?: 'rtl' | 'ltr' },
   ): Promise<string | null>
   exportBook(): Promise<string | null>
   exportManuscript(
@@ -1020,6 +1060,31 @@ export interface ChiyoApi {
   onState(listener: (state: HostState) => void): () => void
 }
 
+const balloonPreferencesSchema = z.object({
+  vertical: layerSchema.shape.vertical.removeDefault().optional(),
+  fontFamily: layerSchema.shape.fontFamily,
+})
+const balloonPreferencesKey = 'chiyo.balloon.preferences'
+
+export function balloonPreferences(): z.infer<typeof balloonPreferencesSchema> {
+  if (typeof window === 'undefined') {
+    return {}
+  }
+  try {
+    const value = JSON.parse(window.localStorage.getItem(balloonPreferencesKey) ?? '{}')
+    return balloonPreferencesSchema.safeParse(value).data ?? {}
+  } catch {
+    return {}
+  }
+}
+
+export function saveBalloonPreferences(preferences: z.infer<typeof balloonPreferencesSchema>) {
+  window.localStorage.setItem(
+    balloonPreferencesKey,
+    JSON.stringify(balloonPreferencesSchema.parse(preferences)),
+  )
+}
+
 export function makeLayer(kind: Layer['kind'], patch: Partial<Layer> = {}): Layer {
   const names = {
     panel: '漫画格',
@@ -1038,6 +1103,7 @@ export function makeLayer(kind: Layer['kind'], patch: Partial<Layer> = {}): Laye
     y: 80,
     width: 360,
     height: 260,
+    ...(kind === 'balloon' ? balloonPreferences() : {}),
     ...patch,
   })
 }

@@ -1,3 +1,4 @@
+import { selectionLayout, type LayoutAxis, type LayoutMode } from './selection-layout'
 import { toRaw } from 'vue'
 import { duplicateVariant } from '../../../shared/page-variants'
 import {
@@ -13,6 +14,7 @@ import { makeLayer, type Asset, type Page } from '../../../shared/model'
 import { execute, state, error, run, notice, notifyUndo } from '../editor'
 import {
   compositionSize,
+  constrainMove,
   imageSize,
   limitCoordinate,
   pasteOffset,
@@ -30,6 +32,14 @@ import {
 } from './board-items'
 import type { BoardSelection } from './use-board-selection'
 import type { BoardCamera } from './use-board-camera'
+export function exceedsEditLimit(count: number) {
+  if (count > 120) {
+    notice.value = '单次编辑最多可修改 120 个画布元素，请缩小选区'
+    return true
+  }
+  return false
+}
+
 type ClipboardItem = CanvasItem & { pageSnapshot?: Page }
 export function useBoardCommands(
   model: BoardItems,
@@ -237,6 +247,9 @@ export function useBoardCommands(
       z: Math.min(z + index, 100000),
     }))
     const elements = copies.filter((item) => item.kind !== 'page')
+    if (exceedsEditLimit(elements.length)) {
+      return
+    }
     if (elements.length) {
       await execute({
         type: 'board.edit',
@@ -538,6 +551,9 @@ export function useBoardCommands(
       if (skipped) notice.value = ids.length === 1 ? '请先解锁画布元素' : skipMessage
       return
     }
+    if (exceedsEditLimit(removable.length)) {
+      return
+    }
     await execute({
       type: 'board.edit',
       boardId,
@@ -550,6 +566,61 @@ export function useBoardCommands(
           : `已删除 ${removable.length} 个画布元素`
       notifyUndo(skipped ? deleted + '，' + skipMessage : deleted)
     }
+  }
+
+  function updateSelection(
+    build: (
+      entries: CanvasItem[],
+    ) => { id: string; patch: { x?: number; y?: number; locked?: boolean } }[],
+  ) {
+    const projectId = project.value?.id
+    const ids = new Set(selection.selectedIds.value)
+    return execute(() => {
+      if (project.value?.id !== projectId || state.value?.busy) {
+        return
+      }
+      const updates = build(items.value.filter((item) => ids.has(item.id)))
+      if (!updates.length || exceedsEditLimit(updates.length)) {
+        return
+      }
+      return {
+        type: 'board.edit',
+        boardId,
+        actions: updates.map(({ id, patch }) => ({ type: 'board.item.update', id, patch })),
+      }
+    })
+  }
+
+  function arrange(axis: LayoutAxis, mode: LayoutMode) {
+    return updateSelection((entries) =>
+      selectionLayout(
+        entries.map((item) => ({ ...displayBounds(item), id: item.id, locked: item.locked })),
+        axis,
+        mode,
+      ),
+    )
+  }
+
+  function nudge(dx: number, dy: number) {
+    return updateSelection((entries) => {
+      const movable = entries.filter((item) => !item.locked)
+      if (!movable.length) {
+        return []
+      }
+      const { offsetX, offsetY } = constrainMove(movable, dx, dy)
+      if (!offsetX && !offsetY) {
+        return []
+      }
+      return movable.map(({ id, x, y }) => ({ id, patch: { x: x + offsetX, y: y + offsetY } }))
+    })
+  }
+
+  function setLocked(locked: boolean) {
+    return updateSelection((entries) =>
+      entries
+        .filter((item) => !!item.locked !== locked)
+        .map(({ id }) => ({ id, patch: { locked } })),
+    )
   }
 
   function toggleLock(item: CanvasItem) {
@@ -578,6 +649,9 @@ export function useBoardCommands(
     duplicateItems,
     hasClipboard: () => !!clipboard.length,
     toggleLock,
+    arrange,
+    nudge,
+    setLocked,
     removeItems,
     removeItem,
     saveAsReference,

@@ -34,7 +34,13 @@ provide(openCompositionEditor, async (id) => {
 })
 provide('board-create-gpt', (id: string) => board.value?.createGptFromAsset(id))
 const agentRef = ref<InstanceType<typeof WorkspaceAgent>>()
-const surface = ref<HTMLElement>()
+const dockContent = ref<InstanceType<typeof WorkspaceLeftDock>>()
+async function inspectTechnique(id: string) {
+  switchPanel('library')
+  await nextTick()
+  await dockContent.value?.inspectTechnique(id)
+}
+const leftDock = ref<HTMLElement>()
 const lastPanel = ref<Panel>('layers')
 const panel = ref<Panel>()
 
@@ -57,7 +63,18 @@ function quotePrompt(text: string) {
   promptQuote.value = text
 }
 const docks = useSidebarLayout((side) => (side === 'left' ? !!panel.value : agentOpen.value))
-const leftDock = ref<HTMLElement>()
+const agentToggle = ref<HTMLButtonElement>()
+async function expandAgent() {
+  agentOpen.value = true
+  await nextTick()
+  agentRef.value?.focusConversation()
+}
+
+async function collapseAgent() {
+  agentOpen.value = false
+  await nextTick()
+  agentToggle.value?.focus({ preventScroll: true })
+}
 const { startElementDrag, startAssetDrag, suppressDragClick, cancelElementDrag } = usePlacementDrag(
   board,
   () => {
@@ -117,31 +134,21 @@ watch(canvasKey, () => {
 })
 
 watch(
-  [surface, board],
-  ([element, canvas], _, cleanup) => {
-    if (!element || !canvas) {
+  [leftDock, board],
+  ([dock, canvas], _, cleanup) => {
+    if (!dock || !canvas) {
       return
     }
-    const surfaceElement = element
-    const activeBoard = canvas
-    let previous = surfaceElement.getBoundingClientRect().left
-    function compensate() {
-      const left = surfaceElement.getBoundingClientRect().left
-      if (left !== previous) {
-        activeBoard.shiftViewport(previous - left)
-        previous = left
+    let previous = dock.getBoundingClientRect().width
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width
+      if (width !== previous) {
+        canvas.shiftViewport(previous - width)
+        previous = width
       }
-    }
-    const observer = new ResizeObserver(compensate)
-    observer.observe(element)
-    if (leftDock.value) {
-      observer.observe(leftDock.value)
-    }
-    const stop = watch(panel, compensate, { flush: 'post' })
-    cleanup(() => {
-      observer.disconnect()
-      stop()
     })
+    observer.observe(dock)
+    cleanup(() => observer.disconnect())
   },
   { flush: 'post' },
 )
@@ -284,6 +291,10 @@ watch(
     )
       return
     compositionLocation.value = undefined
+    if (target.focusCard) {
+      canvas.focusElement(target.itemId)
+      return
+    }
     if (target.companionId) {
       canvas.focusSpread(target.itemId, target.companionId)
       return
@@ -314,14 +325,26 @@ watch(
   { flush: 'post' },
 )
 const zoom = computed(() => board.value?.zoom)
-defineExpose({ fit, setZoom, switchPanel, panel, zoom })
+defineExpose({
+  fit,
+  setZoom,
+  switchPanel,
+  panel,
+  zoom,
+  inspectTechnique,
+  focusElement,
+  selectAll: () => board.value?.selectAll(),
+})
 </script>
 
 <template>
   <div
     class="workspace-shell"
     :class="{ 'is-resizing': docks.resizing.value }"
-    :style="{ '--left-width': docks.left.value + 'px', '--agent-width': docks.right.value + 'px' }"
+    :style="{
+      '--left-dock-width': docks.left.value + 'px',
+      '--agent-width': docks.right.value + 'px',
+    }"
     @click.capture="suppressDragClick"
   >
     <div
@@ -332,6 +355,7 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
       :aria-hidden="!panel"
     >
       <WorkspaceLeftDock
+        ref="dockContent"
         :panel="panel ?? lastPanel"
         :editing="layerComposition"
         :outline="outline"
@@ -348,7 +372,7 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
         @asset-pointer="startAssetDrag"
         @edit="board?.editComposition($event)"
         @finish="composition.focusMode ? board?.leaveFocus() : board?.stopComposition()"
-        @create="board?.addComposition()"
+        @create="board?.openCompositionMenu()"
         @generate="board?.createFromAsset($event)"
       />
       <div
@@ -368,10 +392,7 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
         @keydown="docks.key($event, 'left')"
       />
     </div>
-    <div
-      ref="surface"
-      class="canvas-surface"
-    >
+    <div class="canvas-surface">
       <nav
         class="canvas-rail"
         aria-label="画布工具"
@@ -455,13 +476,20 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
       <Transition name="dialog-popup"
         ><button
           v-if="!agentOpen"
+          ref="agentToggle"
           type="button"
           class="canvas-agent-toggle"
-          @click="agentOpen = true"
+          :aria-label="agentRef?.isRunning ? '展开画布 AI，生成中' : '展开画布 AI'"
+          :aria-expanded="false"
+          @click="expandAgent"
         >
           <BotMessageSquare :size="16" /> 画布 AI
-        </button></Transition
-      >
+          <i
+            v-if="agentRef?.isRunning"
+            class="vfive-busy-dot"
+            aria-hidden="true"
+          /></button
+      ></Transition>
     </div>
     <div
       :class="{ 'is-open': agentOpen }"
@@ -492,7 +520,7 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
         :selected-id="selectedId"
         :selected-ids="selectedIds"
         :open="agentOpen"
-        @close="agentOpen = false"
+        @close="collapseAgent"
         @focus="focusElement"
       />
     </div>
@@ -551,7 +579,9 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
   touch-action: none;
   background: transparent;
   border-color: transparent;
-  transition: scale var(--motion-fast) var(--ease-out);
+  transition:
+    var(--button-transition),
+    scale var(--motion-fast) var(--ease-out);
 
   &:hover {
     background: #37303a;
@@ -583,18 +613,14 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
   width: 0;
   min-width: 0;
   height: 100%;
-  flex: 0 1 auto;
+  flex: none;
   overflow: clip;
-  opacity: 0;
   pointer-events: none;
-  transition:
-    width var(--motion-panel) var(--ease-out),
-    opacity var(--motion-fast) ease;
+  transition: width 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .agent-dock.is-open,
 .left-dock.is-open {
-  opacity: 1;
   pointer-events: auto;
 }
 
@@ -602,26 +628,34 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
   position: absolute;
   z-index: 20;
   inset: 12px 12px 12px auto;
-  width: var(--agent-width);
   height: auto;
+  visibility: hidden;
+  transition:
+    width 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s linear 200ms;
   background: var(--surface);
-  border: 1px solid rgb(255 255 255 / 9%);
+  outline: 1px solid rgb(255 255 255 / 9%);
   border-radius: 14px;
   box-shadow:
     0 14px 40px rgb(0 0 0 / 44%),
     0 2px 10px rgb(0 0 0 / 24%);
-  transform: translateX(18px) scale(0.985);
-  transition:
-    transform var(--motion-panel) var(--ease-out),
-    opacity var(--motion-panel) ease;
 }
 
 .agent-dock.is-open {
-  transform: none;
+  visibility: visible;
+  transition-delay: 0s;
+  width: var(--agent-width);
+}
+
+.agent-dock .canvas-agent {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: var(--agent-width);
 }
 
 .left-dock.is-open {
-  width: var(--left-width);
+  width: var(--left-dock-width);
 }
 
 .dock-resizer {
@@ -647,12 +681,16 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
   inset: 0 2px;
   background: var(--text-muted);
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--motion-fast) var(--ease-standard);
 }
 
 .dock-resizer:hover::after,
 .dock-resizer:active::after {
   opacity: 0.65;
+}
+
+.is-resizing {
+  --inspector-position-duration: 0ms;
 }
 
 .is-resizing .left-dock,

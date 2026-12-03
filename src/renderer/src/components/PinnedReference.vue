@@ -45,77 +45,79 @@ function endDrag(): void {
 </script>
 
 <template>
-  <aside
-    v-if="asset"
-    class="pinned-ref"
-    :style="{ left: `${pos.x}px`, top: `${pos.y}px`, width: `${width}px` }"
-    aria-label="钉住的参考大图"
-  >
-    <header
-      class="pinned-header"
-      @pointerdown="startDrag"
-      @pointermove="moveDrag"
-      @pointerup="endDrag"
-      @pointercancel="endDrag"
+  <Transition name="dialog-popup">
+    <aside
+      v-if="asset"
+      class="pinned-ref"
+      :style="{ left: `${pos.x}px`, top: `${pos.y}px`, width: `${width}px` }"
+      aria-label="钉住的参考大图"
     >
-      <span class="pinned-title">
-        参考 · {{ asset.name }}<small v-if="view"> ({{ view.name }})</small>
-      </span>
-      <div class="pinned-tools">
-        <button
-          type="button"
-          class="icon-button"
-          title="缩小浮窗"
-          @click.stop="width = Math.max(200, width - 48)"
-        >
-          <ZoomOut :size="12" />
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          title="放大浮窗"
-          @click.stop="width = Math.min(540, width + 48)"
-        >
-          <ZoomIn :size="12" />
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          title="在独立标签页大图打开"
-          @click.stop="openAssetTab(asset.id)"
-        >
-          <Maximize2 :size="12" />
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          title="关闭浮窗"
-          @click.stop="unpinReference"
-        >
-          <X :size="12" />
-        </button>
+      <header
+        class="pinned-header"
+        @pointerdown="startDrag"
+        @pointermove="moveDrag"
+        @pointerup="endDrag"
+        @pointercancel="endDrag"
+      >
+        <span class="pinned-title">
+          参考 · {{ asset.name }}<small v-if="view"> ({{ view.name }})</small>
+        </span>
+        <div class="pinned-tools">
+          <button
+            type="button"
+            class="icon-button"
+            title="缩小浮窗"
+            @click.stop="width = Math.max(200, width - 48)"
+          >
+            <ZoomOut :size="12" />
+          </button>
+          <button
+            type="button"
+            class="icon-button"
+            title="放大浮窗"
+            @click.stop="width = Math.min(540, width + 48)"
+          >
+            <ZoomIn :size="12" />
+          </button>
+          <button
+            type="button"
+            class="icon-button"
+            title="在独立标签页大图打开"
+            @click.stop="openAssetTab(asset.id)"
+          >
+            <Maximize2 :size="12" />
+          </button>
+          <button
+            type="button"
+            class="icon-button"
+            title="关闭浮窗"
+            @click.stop="unpinReference"
+          >
+            <X :size="12" />
+          </button>
+        </div>
+      </header>
+      <div class="pinned-body">
+        <ReferenceCropPreview
+          v-if="view"
+          :asset="asset"
+          :crop="view"
+          :label="view.name"
+        />
+        <img
+          v-else
+          :src="assetUrl(asset.id)"
+          :alt="asset.name"
+        />
       </div>
-    </header>
-    <div class="pinned-body">
-      <ReferenceCropPreview
-        v-if="view"
-        :asset="asset"
-        :crop="view"
-        :label="view.name"
-      />
-      <img
-        v-else
-        :src="assetUrl(asset.id)"
-        :alt="asset.name"
-      />
-    </div>
-    <p
-      v-if="asset.notes"
-      class="pinned-notes"
-    >
-      {{ asset.notes }}
-    </p>
-  </aside>
+      <p
+        v-if="asset.notes"
+        class="pinned-notes"
+      >
+        {{ asset.notes }}
+      </p>
+    </aside>
+  </Transition>
 </template>
 
 <style scoped lang="less">

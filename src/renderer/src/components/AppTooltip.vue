@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const popup = ref<HTMLElement>()
+const instant = ref(false)
 const message = ref('')
 const shortcut = ref('')
 let anchor: Element | undefined
@@ -74,6 +75,7 @@ function enter(event: Event) {
     if (anchor !== target || !target.isConnected) {
       return
     }
+    instant.value = delay === 0
     message.value = text
     shortcut.value = target.getAttribute('data-shortcut') ?? ''
     await nextTick()
@@ -122,6 +124,7 @@ onBeforeUnmount(() => {
     ><div
       ref="popup"
       class="app-tooltip"
+      :class="{ instant }"
       popover="manual"
       role="tooltip"
     >
@@ -147,8 +150,8 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.app-tooltip:popover-open {
-  animation: tip-in var(--motion-fast) var(--ease-out);
+.app-tooltip:popover-open:not(.instant) {
+  animation: tip-in var(--motion-instant) var(--ease-out);
 }
 
 .app-tooltip kbd {

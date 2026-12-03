@@ -1,5 +1,6 @@
 import { makeLayer, type Layer } from '../../../shared/model'
-import { balloonStyles, defaultTail } from '../../../shared/balloon-geometry'
+import { dialogueStyles } from '../../../shared/lettering'
+import { defaultTail } from '../../../shared/balloon-geometry'
 import {
   buildTemplatePanels,
   templateIds,
@@ -22,10 +23,10 @@ export type PresetHit = { x: number; y: number; panel?: Layer }
 
 export const presets: Preset[] = [
   ...templateIds.map((id) => ({ kind: 'template' as const, id, label: templateNames[id] })),
-  ...(Object.keys(balloonStyles) as Style[]).map((id) => ({
+  ...(Object.keys(dialogueStyles) as Style[]).map((id) => ({
     kind: 'balloon' as const,
     id,
-    label: balloonStyles[id],
+    label: dialogueStyles[id],
   })),
   { kind: 'sound', id: 'impact', label: '冲击黑字白边', text: '轰隆' },
   { kind: 'sound', id: 'slant', label: '斜向大拟声', text: '砰！' },
@@ -43,7 +44,7 @@ function presetLayer(preset: Exclude<Preset, { kind: 'template' }>, width: numbe
     return makeLayer('balloon', {
       ...size,
       balloonStyle: preset.id,
-      tails: [defaultTail()],
+      tails: ['borderless', 'caption'].includes(preset.id) ? [] : [defaultTail()],
       text: '在这里输入对白',
       textPadding: 14,
       autoFit: true,
@@ -72,7 +73,9 @@ export function presetPreview(preset: Preset) {
         makeLayer('panel', { ...frame, fill: '#dad7d9', stroke: '#363339', strokeWidth: 2 }),
     )
   const layer = presetLayer(preset, 120, 70)
-  if (preset.kind === 'balloon') layer.text = ''
+  if (preset.kind === 'balloon') {
+    layer.text = preset.id === 'borderless' ? '心声' : ''
+  }
   return [layer]
 }
 

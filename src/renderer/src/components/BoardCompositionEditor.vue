@@ -6,6 +6,7 @@ import {
   Scaling,
   Focus,
   Contrast,
+  Camera,
   ScanLine,
   CircleCheck,
   Eraser,
@@ -30,13 +31,15 @@ import {
   openCompositionEditor,
   type CompositionTool,
 } from '../board/composition-context'
-import { pasteOffset } from '../board/geometry'
+import { imageSize, limitCoordinate, pasteOffset } from '../board/geometry'
 import { renameRequest } from '../context-menu'
 import {
   deleteSelection,
   error,
   execute,
   notifyUndo,
+  notice,
+  run,
   selectedAnnotation,
   page,
   placeAsset as addAssetLayer,
@@ -73,6 +76,62 @@ const more = ref<{ x: number; y: number }>()
 function showMore(event: MouseEvent) {
   const bounds = (event.currentTarget as Element).getBoundingClientRect()
   more.value = { x: bounds.left, y: bounds.bottom }
+}
+const capturing = ref(false)
+async function capture() {
+  const project = state.value?.project
+  const boardId = composition.boardId === 'default' ? undefined : composition.boardId
+  const board = project && findCanvasBoard(project, boardId)
+  const card = board?.items.find((item) => item.id === composition.itemId)
+  if (
+    !project ||
+    !board ||
+    card?.kind !== 'page' ||
+    card.pageId !== props.pageId ||
+    state.value?.busy ||
+    capturing.value
+  ) {
+    return
+  }
+  capturing.value = true
+  try {
+    await run(async () => {
+      const asset = await window.chiyo.captureComposition(
+        card.pageId,
+        project.revision,
+        undefined,
+        'visible',
+      )
+      if (state.value?.project.id !== project.id) {
+        return
+      }
+      const target = findCanvasBoard(state.value.project, boardId)
+      if (!target) {
+        throw new Error('构图已存为工作图，原画布已关闭')
+      }
+      await execute({
+        type: 'board.item.add',
+        boardId,
+        item: {
+          id: crypto.randomUUID(),
+          kind: 'image',
+          assetId: asset.id,
+          title: asset.name,
+          x: limitCoordinate(card.x + card.width + 48),
+          y: card.y,
+          ...imageSize(asset),
+          z: Math.min(100000, 1 + Math.max(0, ...target.items.map((item) => item.z))),
+        },
+      })
+      if (error.value) {
+        error.value = '构图已存为工作图，放入画布失败：' + error.value
+      } else {
+        notice.value = '已将「' + asset.name + '」放入当前画布'
+      }
+    })
+  } finally {
+    capturing.value = false
+  }
 }
 const valueCheck = ref(false)
 const storyboardGuides = ref(true)
@@ -146,6 +205,7 @@ async function applyTechnique(request: {
       const next: Page = {
         id: crypto.randomUUID(),
         name: request.technique.name,
+        ...(source.spread ? { spread: true } : {}),
         width,
         height,
         margin,
@@ -214,15 +274,15 @@ const zoom = computed(() => {
 })
 
 const tools = [
-  { id: 'select', key: 'v', label: '选择 (V)', icon: MousePointer2 },
-  { id: 'panel', key: 'f', label: '画格 (F)', icon: PanelsTopLeft },
-  { id: 'knife', key: 'k', label: '切分画格 (K)', icon: Scissors },
-  { id: 'nodes', key: 'n', label: '调整节点 (N)', icon: Spline },
-  { id: 'balloon', key: 'b', label: '气泡 (B)', icon: MessageCircle },
-  { id: 'text', key: 't', label: '文字 (T)', icon: Type },
-  { id: 'pen', key: 'p', label: '黑笔 (P)', icon: PenLine },
-  { id: 'white', key: 'e', label: '白笔 (E)', icon: Eraser },
-  { id: 'annotate', key: 'a', label: '批注 (A)', icon: MapPin },
+  { id: 'select', key: 'v', label: '选择', icon: MousePointer2 },
+  { id: 'panel', key: 'f', label: '画格', icon: PanelsTopLeft },
+  { id: 'knife', key: 'k', label: '切分画格', icon: Scissors },
+  { id: 'nodes', key: 'n', label: '调整节点', icon: Spline },
+  { id: 'balloon', key: 'b', label: '气泡', icon: MessageCircle },
+  { id: 'text', key: 't', label: '文字', icon: Type },
+  { id: 'pen', key: 'p', label: '黑笔', icon: PenLine },
+  { id: 'white', key: 'e', label: '白笔', icon: Eraser },
+  { id: 'annotate', key: 'a', label: '批注', icon: MapPin },
 ] as const
 
 const availableTools = computed(() =>
@@ -488,6 +548,7 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
         ><PrintPage
           :page="page"
           view="final"
+          show-spine
         /></aside
     ></Teleport>
     <Teleport
@@ -519,8 +580,10 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
           :clear="() => canvas?.clearPreset()"
         />
         <button
-          title="自由变换 (Ctrl+T)"
-          aria-label="自由变换 (Ctrl+T)"
+          data-tooltip="自由变换"
+          data-shortcut="Ctrl+T"
+          aria-label="自由变换"
+          aria-keyshortcuts="Control+t"
           :aria-pressed="composition.transforming"
           :disabled="state?.busy || !layer || locked"
           @click="canvas?.beginTransform()"
@@ -535,13 +598,13 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
             class="text-control"
             @click="canvas?.endTransform(true)"
           >
-            确认 (Enter)
+            确认 <kbd>Enter</kbd>
           </button>
           <button
             class="text-control"
             @click="canvas?.endTransform()"
           >
-            取消 (Esc)
+            取消 <kbd>Esc</kbd>
           </button>
         </div>
         <button
@@ -551,7 +614,8 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
           :key="entry.id"
           type="button"
           :aria-label="entry.label"
-          :title="entry.label"
+          :data-tooltip="entry.label"
+          :data-shortcut="entry.key.toUpperCase()"
           :aria-pressed="composition.tool === entry.id"
           :disabled="state?.busy || !availableTools.includes(entry)"
           @click="chooseTool(entry.id)"
@@ -569,6 +633,14 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
           @click="emit('toggleLayers')"
         >
           <Layers3 :size="16" />
+        </button>
+        <button
+          :disabled="capturing || state?.busy || composition.transforming"
+          :title="capturing ? '正在捕获…' : '捕获构图到画布'"
+          aria-label="捕获构图到画布"
+          @click="capture"
+        >
+          <Camera :size="16" />
         </button>
         <button
           aria-label="聚焦精修"
@@ -610,7 +682,7 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
               <component
                 :is="entry.icon"
                 :size="14"
-              />{{ entry.label }}
+              />{{ entry.label }} <kbd>{{ entry.key.toUpperCase() }}</kbd>
             </button>
             <button
               :disabled="state?.busy"
@@ -668,7 +740,8 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
           type="button"
           class="finish-composition"
           aria-label="结束构图编辑"
-          title="完成编辑 (Esc)"
+          data-tooltip="完成编辑"
+          data-shortcut="Esc"
           @click="emit('close')"
         >
           <CircleCheck :size="16" />

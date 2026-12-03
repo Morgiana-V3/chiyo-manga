@@ -1,9 +1,11 @@
 import { isLayerLocked, subtreeIds } from '../../shared/layers'
-import { defaultPrintSettings } from '../../shared/print-edition'
-import { computed, ref, watch } from 'vue'
+import type { PressBook } from '../../shared/print-edition'
+import { computed, ref, toRaw, watch } from 'vue'
 import { imageLayer } from '../../shared/card-layer'
+import { scriptPages, storyQuotations, type ScriptShot } from '../../shared/story-layout'
+import { storyAnchor, lineSnapshot } from '../../shared/story-links'
 import { defaultTail } from '../../shared/balloon-geometry'
-import { isReference } from '../../shared/draft-studio'
+import { isReference, panelSignature } from '../../shared/draft-studio'
 import { annotationHitPanel, type PageAnnotation } from '../../shared/annotations'
 import {
   activePage,
@@ -13,12 +15,25 @@ import {
   type ReferenceView,
   type HostState,
   type Layer,
+  type Page,
   type ChiyoApi,
 } from '../../shared/model'
 
 export const state = ref<HostState>()
 export const error = ref('')
 export const notice = ref('')
+export const confirmation = ref<{
+  title: string
+  message: string
+  action: string
+  confirm: () => void
+}>()
+watch(
+  () => state.value?.project.id,
+  () => {
+    confirmation.value = undefined
+  },
+)
 const undoTarget = ref<{ id: string; revision: number; message: string }>()
 export const canUndoNotice = computed(
   () =>
@@ -62,7 +77,42 @@ watch(
   { flush: 'sync' },
 )
 
-export const page = computed(() => (state.value ? activePage(state.value.project) : undefined))
+const sliderPreview = ref<{ id: string; patch: Partial<Layer> }>()
+export function previewLayer(id: string, patch: Partial<Layer>) {
+  sliderPreview.value = { id, patch }
+}
+export function clearLayerPreview() {
+  sliderPreview.value = undefined
+}
+watch(
+  [
+    () => state.value?.project.id,
+    () => state.value?.project.revision,
+    () => state.value?.project.selectedId,
+  ],
+  clearLayerPreview,
+  { flush: 'sync' },
+)
+export async function commitLayerPreview(pageId: string, id: string, patch: Partial<Layer>) {
+  const preview = sliderPreview.value
+  await execute({ type: 'layer.update', pageId, id, patch })
+  if (sliderPreview.value === preview) {
+    clearLayerPreview()
+  }
+}
+export const page = computed(() => {
+  const current = state.value && activePage(state.value.project)
+  const preview = sliderPreview.value
+  if (!current || !preview || state.value?.project.selectedId !== preview.id) {
+    return current
+  }
+  return {
+    ...current,
+    layers: current.layers.map((layer) =>
+      layer.id === preview.id ? { ...layer, ...preview.patch } : layer,
+    ),
+  }
+})
 export const selected = computed(() =>
   page.value?.layers.find((layer) => layer.id === state.value?.project.selectedId),
 )
@@ -91,6 +141,7 @@ export const showAnnotations = ref(true)
 export const aiSettingsTab = ref<'nai' | 'ai' | 'gpt' | 'storage'>('ai')
 export const aiSettingsOpen = ref(false)
 export const mcpDialogOpen = ref(false)
+export const pressProof = ref<{ book: PressBook; projectId: string; revision: number }>()
 export const manuscriptExportFormat = ref<'cbz' | 'pdf'>()
 
 export const candidateReview = ref<{
@@ -147,8 +198,41 @@ async function sendAction(action: Action, expectedRevision?: number) {
     operationId: crypto.randomUUID(),
   })
 }
-export function execute(action: Action, expectedRevision?: number): Promise<void> {
-  return queueEdit(() => sendAction(action, expectedRevision))
+export function execute(
+  action: Action | (() => Action | undefined),
+  expectedRevision?: number,
+): Promise<void> {
+  return queueEdit(async () => {
+    const next = typeof action === 'function' ? action() : action
+    if (next) {
+      await sendAction(next, expectedRevision)
+    }
+  })
+}
+
+// Computed artwork can contain reactive children inside a plain spread object.
+export function cloneEditorSnapshot<T extends Page | Layer>(source: T): T {
+  try {
+    return structuredClone(toRaw(source))
+  } catch (failure) {
+    if (!(failure instanceof DOMException) || failure.name !== 'DataCloneError') {
+      throw failure
+    }
+    return unwrapSnapshot(source) as T
+  }
+}
+
+function unwrapSnapshot(value: unknown): unknown {
+  const raw = toRaw(value)
+  if (Array.isArray(raw)) {
+    return raw.map(unwrapSnapshot)
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.fromEntries(
+      Object.entries(raw).map(([key, child]) => [key, unwrapSnapshot(child)]),
+    )
+  }
+  return raw
 }
 
 export function patchSelected(patch: Partial<Layer>): void {
@@ -238,6 +322,48 @@ export async function importAssets(
   })
 }
 
+export function linkedScriptPages(
+  sequence: ScriptShot[],
+  paper: Page,
+  perPage: number,
+  direction: 'rtl' | 'ltr',
+) {
+  const pages = scriptPages(sequence, paper, '剧本分镜', perPage, 'grid', direction === 'rtl')
+  const byId = new Map(sequence.map((shot) => [shot.id, shot]))
+  for (const page of pages) {
+    const story = page.story!
+    const layers = new Map(page.layers.map((layer) => [layer.id, layer]))
+    let start = 0
+    page.storyLinks = []
+    for (const panel of page.layers.filter((layer) => layer.kind === 'panel')) {
+      const shot = byId.get(panel.id)!
+      page.storyLinks.push({
+        id: crypto.randomUUID(),
+        targetId: panel.id,
+        mode: 'visual',
+        anchor: storyAnchor(story, start, start + shot.source.length),
+        snapshot: panelSignature(page, panel),
+        note: '',
+      })
+      const quotes = storyQuotations(shot.source).filter((quote) => quote.text)
+      for (const [index, line] of shot.lines.entries()) {
+        const quote = quotes[index]
+        const from = start + quote.start + quote.quotation.indexOf(line.text, 1)
+        page.storyLinks.push({
+          id: crypto.randomUUID(),
+          targetId: line.id,
+          mode: 'literal',
+          anchor: storyAnchor(story, from, from + line.text.length),
+          snapshot: lineSnapshot(layers.get(line.id)!),
+          note: '',
+        })
+      }
+      start += shot.source.length + 2
+    }
+  }
+  return pages
+}
+
 export async function importDraftPage(): Promise<void> {
   await run(async () => {
     state.value = await window.chiyo.importDraftPage()
@@ -260,7 +386,15 @@ export async function placeAsset(
     drop,
     referenceLibrary.value.some((a) => a.id === asset.id),
   )
-  await execute({ type: 'layer.add', layer, placeInPanel: destination?.kind === 'panel' })
+  if (grayscale !== undefined) {
+    layer.grayscale = grayscale
+  }
+  await execute({
+    type: 'layer.add',
+    pageId: page.value?.id,
+    layer,
+    placeInPanel: destination?.kind === 'panel',
+  })
   return page.value?.layers.some((item) => item.id === layer.id) ?? false
 }
 
@@ -442,9 +576,15 @@ export async function enqueueAnnotations(
   if (!pageId || !annotationIds.length) {
     return
   }
+  await enqueueAnnotationGroups(new Map([[pageId, annotationIds]]))
+}
+
+export async function enqueueAnnotationGroups(groups: Map<string, string[]>): Promise<void> {
   const projectId = state.value?.project.id
   await queue
-  if (state.value?.project.id !== projectId) return
+  if (!projectId || state.value?.project.id !== projectId || !groups.size) {
+    return
+  }
   await run(async () => {
     const settings = await window.chiyo.aiSettingsGet()
     if (!settings.hasApiKey) {
@@ -452,8 +592,19 @@ export async function enqueueAnnotations(
       aiSettingsOpen.value = true
       throw new Error('请先在 AI 设置中填写 API Key')
     }
-    state.value = await window.chiyo.annotationEnqueue(pageId, annotationIds)
-    notice.value = `已推送 ${annotationIds.length} 条批注到后台队列，你可以继续编辑其他页面`
+    let submitted = 0
+    for (const [ownerId, ids] of groups) {
+      if (state.value?.project.id !== projectId) {
+        return
+      }
+      const next = await window.chiyo.annotationEnqueue(ownerId, ids)
+      if (state.value?.project.id !== projectId || next.project.id !== projectId) {
+        return
+      }
+      state.value = next
+      submitted += ids.length
+    }
+    notice.value = `已推送 ${submitted} 条批注到后台队列，你可以继续编辑其他页面`
   })
 }
 
@@ -463,6 +614,12 @@ export async function cancelAnnotationJobs(
 ): Promise<void> {
   await run(async () => {
     state.value = await window.chiyo.annotationCancel(annotationId, pageId)
+  })
+}
+
+export async function cancelAllAnnotationJobs(): Promise<void> {
+  await run(async () => {
+    state.value = await window.chiyo.annotationCancel()
   })
 }
 
@@ -478,14 +635,44 @@ export async function exportManuscript(format: 'cbz' | 'pdf') {
     if (format === 'cbz') path = await window.chiyo.exportBook()
     else {
       const book = await window.chiyo.choosePressBook(project.id, project.revision)
-      if (!book) return
-      path = await window.chiyo.exportPressPdf(
-        project.id,
-        project.revision,
-        book.ticket,
-        defaultPrintSettings,
-      )
+      if (
+        book &&
+        state.value?.project.id === project.id &&
+        state.value.project.revision === project.revision
+      ) {
+        pressProof.value = { book, projectId: project.id, revision: project.revision }
+      }
+      return
     }
     if (path) notice.value = '已导出：' + path
+  })
+}
+
+export function workAssetCleanupItem() {
+  return {
+    label: '清理未引用工作图…',
+    danger: true,
+    disabled: state.value?.busy,
+    run: confirmWorkAssetCleanup,
+  }
+}
+
+function confirmWorkAssetCleanup() {
+  confirmation.value = {
+    title: '清理未引用工作图',
+    message: '清理整个工程中未引用的工作图？撤销历史所需的素材会保留。',
+    action: '清理工作图',
+    confirm: pruneConfirmed,
+  }
+}
+async function pruneConfirmed() {
+  await run(async () => {
+    const result = await window.chiyo.pruneUnusedAssets()
+    state.value = result.state
+    if (result.removed) {
+      notifyUndo('已清理 ' + result.removed + ' 张工作图')
+    } else {
+      notice.value = '没有可清理的工作图'
+    }
   })
 }

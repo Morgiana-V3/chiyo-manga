@@ -3,6 +3,13 @@ import { findCanvasBoard, type BoardElement } from '../../../shared/board'
 import type { Asset, Page } from '../../../shared/model'
 import { outputAsset, statusLabel } from './nai-v5'
 import { assetUrl, state } from '../editor'
+export const elementTypeLabels = {
+  image: '图片',
+  page: '构图',
+  text: '文字',
+  'nai-v5': 'V5 生图',
+  'gpt-image': 'GPT 生图',
+} as const
 export type CanvasItem = BoardElement
 export type Point = [number, number]
 export type PlacementKind = 'text' | 'image' | 'composition' | 'nai-v5' | 'gpt-image'
@@ -35,18 +42,22 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   const elementList = computed(() =>
     items.value.map((item) => ({
       id: item.id,
-      kind: 'recipe' in item ? ('image' as const) : item.kind,
+      kind: item.kind,
       name: itemTitle(item),
       thumbnailUrl: outputAsset(item) ? assetUrl(outputAsset(item)!) : undefined,
       meta: itemMeta(item),
     })),
   )
+  const assetsById = computed(
+    () => new Map(project.value?.assets.map((asset) => [asset.id, asset])),
+  )
+  const pagesById = computed(() => new Map(project.value?.pages.map((page) => [page.id, page])))
   function assetById(id?: string): Asset | undefined {
-    return project.value?.assets.find((asset) => asset.id === id)
+    return id ? assetsById.value.get(id) : undefined
   }
 
   function pageById(id: string): Page | undefined {
-    return project.value?.pages.find((page) => page.id === id)
+    return pagesById.value.get(id)
   }
 
   function itemCrop(item: CanvasItem) {

@@ -135,7 +135,7 @@ async function inspect(entryId: string) {
       <header>
         <BookOpen :size="19" />
         <h2>分镜资料库</h2>
-        <small>{{ entries.length + Number(presetMatches) }} 条</small>
+        <small>{{ entries.length }} 项技法<span v-if="presetMatches"> · 1 个预设</span></small>
       </header>
       <div class="library-filters">
         <label class="library-search"

@@ -11,7 +11,10 @@ import {
   mcpDialogOpen,
   state,
 } from '../editor'
+import { readerOpen } from '../session'
 const emit = defineEmits<{
+  shortcuts: []
+  jump: []
   fit: []
   zoom: [value: number]
 }>()
@@ -23,7 +26,7 @@ const container = ref<HTMLElement>()
 const pendingProposals = computed(
   () => state.value?.proposals.filter((proposal) => proposal.status === 'pending').length ?? 0,
 )
-const menus = ['文件', '编辑', '画布', '帮助']
+const menus = ['文件', '编辑', '视图', '帮助']
 
 function close(event: Event): void {
   if (!container.value?.contains(event.target as Node)) {
@@ -54,6 +57,20 @@ function view(value: number | 'fit'): void {
   } else {
     emit('zoom', value)
   }
+}
+
+function openCommand(command: 'shortcuts' | 'jump') {
+  menu.value = ''
+  if (command === 'shortcuts') {
+    emit('shortcuts')
+  } else {
+    emit('jump')
+  }
+}
+
+function openReader() {
+  menu.value = ''
+  readerOpen.value = true
 }
 
 function openAiSettings(): void {
@@ -223,6 +240,12 @@ onUnmounted(() => {
             <template v-else-if="name === '帮助'">
               <button
                 role="menuitem"
+                @click="openCommand('shortcuts')"
+              >
+                快捷键速查<kbd>Ctrl+/</kbd>
+              </button>
+              <button
+                role="menuitem"
                 @click="openAiSettings"
               >
                 设置
@@ -235,6 +258,20 @@ onUnmounted(() => {
               </button>
             </template>
             <template v-else>
+              <button
+                role="menuitem"
+                :disabled="!state || state.busy"
+                @click="openReader"
+              >
+                试读阅读器<kbd>F5</kbd>
+              </button>
+              <button
+                role="menuitem"
+                :disabled="!state"
+                @click="openCommand('jump')"
+              >
+                快速跳转<kbd>Ctrl+K</kbd>
+              </button>
               <button
                 role="menuitem"
                 @click="view('fit')"
@@ -300,7 +337,8 @@ onUnmounted(() => {
       </button>
       <button
         aria-label="保存"
-        title="保存 Ctrl+S"
+        data-tooltip="保存"
+        data-shortcut="Ctrl+S"
         :disabled="state?.busy"
         @click="file('save')"
       >

@@ -1,6 +1,7 @@
 import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import { basename, extname } from 'node:path'
 import { z } from 'zod'
+import { defaultBinding } from '../shared/book-spreads'
 import { printSettings, type PressBook } from '../shared/print-edition'
 import { inspectPressBook, exportPressPdf } from './press-pdf'
 import type { ProjectStore } from './project-store'
@@ -47,7 +48,10 @@ export function registerPressDialog(window: () => BrowserWindow, store: ProjectS
           selected.revision !== revision
         )
           throw new Error('请重新选择要出稿的 CBZ')
-        const settings = printSettings.parse(options)
+        const settings = printSettings
+          .extend({ direction: z.enum(['rtl', 'ltr']).optional() })
+          .parse(options)
+        const binding = store.project.binding ?? defaultBinding
         const { source, book } = selected
         const result = await dialog.showSaveDialog(window(), {
           title: '保存印刷 PDF',
@@ -57,7 +61,16 @@ export function registerPressDialog(window: () => BrowserWindow, store: ProjectS
         if (result.canceled || !result.filePath) return null
         if (extname(result.filePath).toLowerCase() !== '.pdf') throw new Error('请选择 .pdf 文件名')
         if (store.filePath) await differentFromSource(store.filePath, result.filePath)
-        await exportPressPdf(source, result.filePath, store.project, book, settings)
+        await exportPressPdf(
+          source,
+          result.filePath,
+          {
+            ...store.project,
+            binding: { ...binding, direction: settings.direction ?? binding.direction },
+          },
+          book,
+          settings,
+        )
         return result.filePath
       }),
   )

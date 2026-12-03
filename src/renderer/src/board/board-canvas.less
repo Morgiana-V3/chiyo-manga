@@ -26,6 +26,10 @@
   cursor: crosshair;
 }
 
+.board-camera.camera-moving {
+  will-change: transform;
+}
+
 .board-camera,
 .board-card {
   position: absolute;
@@ -213,7 +217,7 @@
 }
 
 .board-card.is-flashing .board-artwork {
-  animation: canvas-flash 900ms var(--ease-out);
+  animation: canvas-flash var(--motion-highlight) var(--ease-out);
 }
 
 @keyframes canvas-flash {
@@ -345,7 +349,7 @@
   filter: drop-shadow(0 1px 1px #0008);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 110ms ease;
+  transition: opacity var(--motion-exit) var(--ease-standard);
   content: '';
 }
 
@@ -403,19 +407,6 @@
   box-sizing: content-box;
   border: 1px dashed #777;
   border-radius: 10px;
-}
-
-.board-selection-bounds span {
-  position: absolute;
-  top: 0;
-  left: 0;
-  padding: 3px 6px;
-  color: var(--accent);
-  white-space: nowrap;
-  background: var(--surface);
-  border-radius: 4px;
-  transform: scale(var(--board-tool-scale)) translateY(calc(-100% - 5px));
-  transform-origin: top left;
 }
 
 .board-drop-zone {
@@ -595,7 +586,7 @@
   margin-left: auto;
   background: var(--accent);
   border-radius: 50%;
-  animation: vfive-pulse 1.6s ease-in-out infinite alternate;
+  animation: vfive-pulse var(--motion-pulse) var(--ease-standard) infinite alternate;
 }
 
 @keyframes vfive-pulse {
@@ -634,11 +625,19 @@
 
 .card-lock {
   opacity: 0;
-  transition: opacity var(--motion-fast) ease;
+  transition:
+    var(--button-transition),
+    opacity var(--motion-fast) var(--ease-standard);
 }
 
 .card-lock:focus-visible,
 .card-lock.is-locked,
 .board-card:hover .card-lock {
   opacity: 1;
+}
+
+.board-zoom-input {
+  width: 54px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }

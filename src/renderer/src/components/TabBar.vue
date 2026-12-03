@@ -45,11 +45,7 @@ async function addBoard(): Promise<void> {
   }
 }
 
-async function removeTab(tab: ViewTab) {
-  if (tab.kind !== 'board') {
-    closeTab(tab.id)
-    return
-  }
+async function removeBoard(tab: Extract<ViewTab, { kind: 'board' }>) {
   if (!tab.boardId || state.value?.busy) {
     return
   }
@@ -75,7 +71,7 @@ function tabMenu(event: MouseEvent, tab?: ViewTab) {
         danger: true,
         dividerBefore: true,
         disabled: state.value?.busy,
-        run: () => removeTab(tab),
+        run: () => removeBoard(tab),
       })
     }
     entries.unshift({
@@ -162,7 +158,7 @@ function finishRename(tab: ViewTab): void {
         @keydown.f2.prevent="beginRename(tab)"
         @keydown.enter.prevent="activate(tab)"
         @keydown.space.prevent="activate(tab)"
-        @auxclick.middle.prevent="removeTab(tab)"
+        @auxclick.middle.prevent="closeTab(tab.id)"
       >
         <input
           v-if="renamingId === tab.id"
@@ -186,13 +182,12 @@ function finishRename(tab: ViewTab): void {
           >{{ tabLabel(tab) }}</span
         >
         <button
-          v-if="tab.kind !== 'board' || tab.boardId"
+          v-if="tab.kind === 'asset'"
           type="button"
           class="tab-close"
-          :aria-label="tab.kind === 'board' ? '删除画布' : '关闭标签'"
-          :disabled="tab.kind === 'board' && state?.busy"
+          aria-label="关闭标签"
           @pointerdown.prevent
-          @click.stop="removeTab(tab)"
+          @click.stop="closeTab(tab.id)"
           @keydown.stop
         >
           <X :size="11" />
@@ -267,6 +262,10 @@ function finishRename(tab: ViewTab): void {
   &:hover {
     color: #e3e3e7;
     background: #ffffff05;
+  }
+
+  &:focus-visible {
+    outline-offset: -2px;
   }
 
   &.active {

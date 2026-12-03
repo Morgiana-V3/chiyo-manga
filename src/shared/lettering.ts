@@ -1,6 +1,87 @@
 import type { Asset, Layer, Page } from './model'
 import { artworkLayers, isLayerVisible, orderedLayers } from './layers'
+import {
+  outlineNodes,
+  balloonBody,
+  balloonStyles,
+  balloonPolygons,
+  balloonPath,
+} from './balloon-geometry'
+import type { Point } from './panel-geometry'
 import { storyQuotations } from './story-layout'
+
+export const dialogueStyles = {
+  ...balloonStyles,
+  burst: '爆发',
+  radio: '电波',
+  tremble: '颤抖',
+  borderless: '无框光晕',
+} as const
+
+export function profiledBalloon(layer: Layer) {
+  return (
+    layer.balloonStyle === 'burst' ||
+    layer.balloonStyle === 'radio' ||
+    layer.balloonStyle === 'tremble'
+  )
+}
+
+// Sample the editable eight-node spline, so its profile follows node edits and resizing.
+export function dialogueContour(layer: Layer): Point[] {
+  const body = balloonBody(layer)
+  if (!profiledBalloon(layer)) {
+    return body
+  }
+  return body
+    .map(([x, y], index) => {
+      let scale = 1
+      if (layer.balloonStyle === 'burst') {
+        scale = index % 3 === 0 ? 1 : 0.76 + 0.045 * Math.sin(index * 2.1)
+      } else if (layer.balloonStyle === 'radio') {
+        const phase = index % 12
+        scale = phase < 5 ? 0.93 : 1
+        if (phase === 5) {
+          scale = 0.83
+        }
+        // Straight runs separated by short lightning-shaped steps.
+        if (![0, 4, 5, 6, 11].includes(phase)) {
+          return undefined
+        }
+      } else {
+        scale = 0.96 + 0.026 * Math.sin(index * 1.17) + 0.014 * Math.sin(index * 2.3)
+      }
+      return [0.5 + (x - 0.5) * scale, 0.5 + (y - 0.5) * scale] as Point
+    })
+    .filter((point): point is Point => point !== undefined)
+}
+
+function dialogueGeometry(layer: Layer): Layer {
+  if (layer.balloonStyle === 'borderless') {
+    return { ...layer, tails: [] }
+  }
+  if (!profiledBalloon(layer)) {
+    return layer
+  }
+  const contour = dialogueContour(layer)
+  // Feed the profiled body through the existing contour union alongside tails and lobes.
+  // Its small internal core anchors the tail and is entirely inside the visible contour.
+  return {
+    ...layer,
+    outline: outlineNodes(layer).map(([x, y]) => [0.5 + (x - 0.5) * 0.1, 0.5 + (y - 0.5) * 0.1]),
+    lobes: [
+      { x: 0, y: 0, width: 1, height: 1, text: '', contour },
+      ...(layer.lobes ?? []).map((lobe) => ({ ...lobe, contour: lobe.contour ?? contour })),
+    ],
+  }
+}
+
+export function dialoguePolygons(layer: Layer, includeTails = true) {
+  return balloonPolygons(dialogueGeometry(layer), includeTails)
+}
+
+export function dialoguePath(layer: Layer, includeTails = true) {
+  return balloonPath(dialogueGeometry(layer), includeTails)
+}
 
 export function speakerName(layer: Layer) {
   return layer.speaker ?? layer.name.match(/^(.+?)\s*·\s*对白$/u)?.[1].trim() ?? ''

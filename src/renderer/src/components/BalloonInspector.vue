@@ -3,12 +3,8 @@ import { computed, inject } from 'vue'
 import { composition, openCompositionEditor } from '../board/composition-context'
 import TailAnchorEditor from './TailAnchorEditor.vue'
 import type { Layer } from '../../../shared/model'
-import {
-  balloonStyles,
-  balloonPath,
-  defaultTail,
-  outlineNodes,
-} from '../../../shared/balloon-geometry'
+import { defaultTail, outlineNodes } from '../../../shared/balloon-geometry'
+import { dialogueStyles, dialoguePath } from '../../../shared/lettering'
 import AppSelect from './AppSelect.vue'
 import { isLayerLocked } from '../../../shared/layers'
 import { execute, page, patchSelected, state, error, notice } from '../editor'
@@ -61,9 +57,10 @@ async function editNodes() {
   if (composition.itemId === props.itemId) composition.tool = 'nodes'
 }
 function style(value: Layer['balloonStyle']): void {
+  const tails = props.layer.tails ?? [defaultTail()]
   patchSelected({
     balloonStyle: value,
-    tails: value === 'caption' ? [] : (props.layer.tails ?? [defaultTail()]),
+    tails: value === 'caption' || value === 'borderless' ? [] : tails,
     outline: outlineNodes({ ...props.layer, balloonStyle: value, outline: undefined }),
     textPadding: props.layer.textPadding ?? 14,
     autoFit: props.layer.autoFit ?? true,
@@ -112,7 +109,7 @@ function tailWidth(index: number, event: Event): void {
     <div class="section-heading subsection"><h3>气泡样式</h3></div>
     <div class="balloon-presets">
       <button
-        v-for="(label, key) in balloonStyles"
+        v-for="(label, key) in dialogueStyles"
         :key="key"
         :class="{ active: layer.balloonStyle === key }"
         :title="label"
@@ -123,8 +120,9 @@ function tailWidth(index: number, event: Event): void {
           aria-hidden="true"
         >
           <path
+            v-if="key !== 'borderless'"
             :d="
-              balloonPath({
+              dialoguePath({
                 ...layer,
                 width: 100,
                 height: 70,
@@ -138,7 +136,17 @@ function tailWidth(index: number, event: Event): void {
             stroke="currentColor"
             stroke-width="2"
             :stroke-dasharray="key === 'whisper' ? '5 4' : undefined"
-          /></svg
+          />
+          <text
+            v-else
+            x="50"
+            y="46"
+            text-anchor="middle"
+            font-size="28"
+            fill="currentColor"
+          >
+            心声
+          </text></svg
         >{{ label }}
       </button>
     </div>
@@ -174,6 +182,7 @@ function tailWidth(index: number, event: Event): void {
       </div>
       <div class="button-row">
         <button
+          v-if="layer.balloonStyle !== 'borderless'"
           :disabled="(layer.tails?.length ?? 0) >= 4"
           @click="patchSelected({ tails: [...(layer.tails ?? []), defaultTail()] })"
         >

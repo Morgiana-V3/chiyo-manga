@@ -1,5 +1,5 @@
 import { fitAspect, generatedCardHeight, isGenerationCard, outputAsset } from './board'
-import { adoptedPages, type BoardElement, type Page, type Project } from './model'
+import { adoptedPages, publicationPages, type BoardElement, type Page, type Project } from './model'
 
 type BookBinding = NonNullable<Project['binding']>
 export const defaultBinding: BookBinding = { direction: 'rtl', firstPageSingle: true }
@@ -18,14 +18,59 @@ export function bookSpreads(
   function pair(first: number | null, second: number | null) {
     spreads.push(binding.direction === 'rtl' ? [second, first] : [first, second])
   }
-  if (indices.length && binding.firstPageSingle) {
+  const isNative = (slot: number) => typeof source !== 'number' && source.pages[slot]?.spread
+  if (indices.length && binding.firstPageSingle && !isNative(indices[0])) {
     pair(null, indices[index++])
   }
   while (index < indices.length) {
     const first = indices[index++]
-    pair(first, indices[index++] ?? null)
+    if (isNative(first) || isNative(indices[index])) {
+      pair(first, null)
+    } else {
+      pair(first, indices[index++] ?? null)
+    }
   }
   return spreads
+}
+
+export function folioLabel(start: number, end = start) {
+  return start === end ? `P${start}` : `P${start}–P${end}`
+}
+
+export function bookLayout(project: Project) {
+  const pages = publicationPages(project)
+  const byId = new Map(pages.map((entry) => [entry.page.id, entry]))
+  const spreads = bookSpreads(project).map((pair) => {
+    const slots = pair.map((index) => (index === null ? null : byId.get(project.pages[index].id)!))
+    const entries = slots.filter((entry) => entry !== null)
+    const start = Math.min(...entries.map((entry) => entry.start))
+    const end = Math.max(...entries.map((entry) => entry.end))
+    const native = !!entries[0].page.spread
+    return { slots: native ? entries : slots, start, end, native }
+  })
+  return { pages, spreads, total: pages.at(-1)?.end ?? 0 }
+}
+
+function singlePageWidth(page: Page) {
+  return page.spread ? Math.max(256, Math.round(page.width / 2)) : page.width
+}
+
+export function bookPaperSize(page: Page, spread: boolean) {
+  const width = singlePageWidth(page) * (spread ? 2 : 1)
+  const margin = 2 * page.margin < width ? page.margin : Math.floor((width - 1) / 2)
+  return { width, height: page.height, margin }
+}
+
+export function blankBookPage(paper: Page, start: number, spread: boolean): Page {
+  return {
+    id: crypto.randomUUID(),
+    name: spread ? '跨页构图' : `第 ${start} 页`,
+    ...(spread ? { spread: true } : {}),
+    ...bookPaperSize(paper, spread),
+    dpi: paper.dpi,
+    printRenderer: 'software-v1',
+    layers: [],
+  }
 }
 
 // Paper coordinates include the 3 mm bleed outside the trim line.
@@ -35,14 +80,33 @@ export function bindingSafetyWidth(page: Page) {
 }
 export function bindingEdge(project: Project, pageId: string) {
   const index = project.pages.findIndex((page) => page.id === pageId)
+  if (project.pages[index]?.spread) {
+    return 'center'
+  }
   const spread = bookSpreads(project).find((slots) => slots.includes(index))
-  if (spread) return spread[0] === index ? 'right' : 'left'
+  if (spread) {
+    return spread[0] === index ? 'right' : 'left'
+  }
+}
+
+export function spineGuide(page: Page, edge: ReturnType<typeof bindingEdge>) {
+  if (edge === 'center') {
+    const center = page.width / 2
+    const halfWidth = Math.min(center, (6 * page.dpi) / 25.4)
+    return { x: center - halfWidth, width: 2 * halfWidth, line: center }
+  }
+  if (edge) {
+    const width = bindingSafetyWidth(page)
+    const x = edge === 'left' ? 0 : page.width - width
+    return { x, width, line: edge === 'left' ? width : x }
+  }
 }
 
 export function pageCardSize(page: Page) {
+  const baseWidth = singlePageWidth(page)
   const scale = Math.max(
-    360 / Math.max(page.width, page.height),
-    80 / Math.min(page.width, page.height),
+    360 / Math.max(baseWidth, page.height),
+    80 / Math.min(baseWidth, page.height),
   )
   return { width: Math.max(80, page.width * scale), height: Math.max(80, page.height * scale) }
 }

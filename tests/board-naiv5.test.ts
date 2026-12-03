@@ -731,6 +731,74 @@ test('多图导入作为一步撤销，失败回滚；令牌仅保存于本机�
   assert.deepEqual(store.state().project.board?.items, items)
 })
 
+test('关闭标签和取消确认保留非空画布，确认后只删除目标画布', async (t) => {
+  const { nextTick } = await import('vue')
+  const { state, canUndoNotice } = await import('../src/renderer/src/editor')
+  const { boardDeletion, closeTab, confirmBoardDeletion, deleteBoard } =
+    await import('../src/renderer/src/session')
+  const store = await workspace(t)
+  const boardId = randomUUID()
+  const emptyId = randomUUID()
+  command(store, { type: 'board.add', id: boardId, name: '草稿' })
+  command(store, { type: 'board.add', id: emptyId, name: '空画布' })
+  command(store, {
+    type: 'board.item.add',
+    boardId,
+    item: { ...frame, id: randomUUID(), kind: 'page', pageId: store.project.activePageId },
+  })
+  const preferences = new Map<string, string>()
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: preferences.get.bind(preferences),
+      setItem: preferences.set.bind(preferences),
+    },
+  })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      chiyo: {
+        execute: async ({
+          action,
+          expectedRevision,
+          operationId,
+        }: import('../src/shared/model').CommandRequest) =>
+          store.execute(action, expectedRevision, operationId),
+      },
+    },
+  })
+  t.after(async () => {
+    state.value = undefined
+    await nextTick()
+    Reflect.deleteProperty(globalThis, 'window')
+    if (previousStorage) {
+      Object.defineProperty(globalThis, 'localStorage', previousStorage)
+    } else {
+      Reflect.deleteProperty(globalThis, 'localStorage')
+    }
+  })
+  state.value = store.state()
+  await nextTick()
+  closeTab('board:' + boardId)
+  await deleteBoard(boardId, '草稿')
+  assert.equal(boardDeletion.value?.id, boardId)
+  boardDeletion.value = undefined
+  await confirmBoardDeletion()
+  assert.equal(store.project.boards?.length, 2)
+
+  await deleteBoard(boardId, '草稿')
+  await confirmBoardDeletion()
+  assert.deepEqual(
+    store.project.boards?.map((board) => board.id),
+    [emptyId],
+  )
+  assert.equal(canUndoNotice.value, true)
+  await deleteBoard(emptyId, '空画布')
+  assert.equal(boardDeletion.value, undefined)
+  assert.equal(store.project.boards?.length, 0)
+})
+
 test('删除命名画布后一次撤销完整恢复，主画布和相邻画布不受影响', async (t) => {
   const store = await workspace(t)
   add(store, { kind: 'text', text: '主画布' })

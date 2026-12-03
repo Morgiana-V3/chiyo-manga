@@ -3,6 +3,9 @@ export type WorkspacePanel = 'layers' | 'elements' | 'assets' | 'library'
 </script>
 
 <script setup lang="ts">
+import { computed, ref, nextTick } from 'vue'
+import { techniqueById, techniqueSources } from '../../../shared/storyboard-techniques'
+import TechniqueExample from './TechniqueExample.vue'
 import type { OutlineEntry } from '../board/board-items'
 import { PanelLeftClose } from 'lucide-vue-next'
 import CanvasElementsPanel from '../board/CanvasElementsPanel.vue'
@@ -32,6 +35,15 @@ const emit = defineEmits<{
   insert: [id: string]
   assetPointer: [event: PointerEvent, id: string]
 }>()
+const inspectedId = ref('')
+const detailHeading = ref<HTMLElement>()
+const inspected = computed(() => techniqueById.get(inspectedId.value))
+async function inspectTechnique(id: string) {
+  inspectedId.value = id
+  await nextTick()
+  detailHeading.value?.focus({ preventScroll: true })
+}
+defineExpose({ inspectTechnique })
 const tabs = { layers: '图层', elements: '元素', assets: '素材', library: '资料库' } as const
 </script>
 <template>
@@ -80,6 +92,49 @@ const tabs = { layers: '图层', elements: '元素', assets: '素材', library: 
       @edit="emit('edit', $event)"
       @row-menu="(event, id) => emit('rowMenu', event, id)"
     />
+    <article
+      v-else-if="panel === 'library' && inspected"
+      :key="inspected.id"
+      class="library-jump-detail"
+    >
+      <div class="button-row">
+        <button @click="inspectedId = ''">返回分镜库</button>
+        <button @click="emit('quote', inspected.id)">引用到 AI</button>
+      </div>
+      <small>{{ inspected.group }}</small>
+      <h2
+        ref="detailHeading"
+        tabindex="-1"
+      >
+        {{ inspected.name }}
+      </h2>
+      <p>{{ inspected.use }}</p>
+      <TechniqueExample :id="inspected.id" />
+      <ol>
+        <li
+          v-for="beat in inspected.beats"
+          :key="beat.title"
+        >
+          <strong>{{ beat.title }}</strong>
+          <p>{{ beat.direction }}</p>
+        </li>
+      </ol>
+      <p>{{ inspected.caution }}</p>
+      <details>
+        <summary>参考来源</summary>
+        <p
+          v-for="source in inspected.sources"
+          :key="source"
+        >
+          {{ techniqueSources[source].label }}
+          <input
+            readonly
+            :value="techniqueSources[source].url"
+            aria-label="来源链接"
+          />
+        </p>
+      </details>
+    </article>
     <TechniqueLibrary
       v-else-if="panel === 'library'"
       compact
@@ -89,6 +144,7 @@ const tabs = { layers: '图层', elements: '元素', assets: '素材', library: 
       v-else
       workspace
       :board-id="boardId"
+      :editing-page-id="editing?.pageId"
       :placement-selection="placementSelection"
       @close="emit('close')"
       @generate="emit('generate', $event)"
@@ -100,7 +156,10 @@ const tabs = { layers: '图层', elements: '元素', assets: '素材', library: 
 <style scoped lang="less">
 .workspace-left-dock {
   display: flex;
-  width: var(--left-width);
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: var(--left-dock-width);
   height: 100%;
   min-height: 0;
   min-width: 0;
@@ -108,6 +167,19 @@ const tabs = { layers: '图层', elements: '元素', assets: '素材', library: 
   overflow: hidden;
   background: var(--surface);
   border-right: 1px solid var(--line);
+}
+
+.library-jump-detail {
+  overflow: auto;
+  padding: 12px;
+}
+
+.library-jump-detail h2 {
+  font-size: 16px;
+}
+
+.library-jump-detail .button-row {
+  margin-bottom: 12px;
 }
 
 .dock-header {

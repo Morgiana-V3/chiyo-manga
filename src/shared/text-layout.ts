@@ -9,12 +9,38 @@ const brackets: Record<string, string> = {
   '』': '﹄',
   '（': '︵',
   '）': '︶',
+  '《': '︽',
+  '》': '︾',
+  '〈': '︿',
+  '〉': '﹀',
+  '【': '︻',
+  '】': '︼',
+  '〔': '︹',
+  '〕': '︺',
+  '［': '﹇',
+  '］': '﹈',
+  '｛': '︷',
+  '｝': '︸',
+  '“': '﹃',
+  '”': '﹄',
+  '‘': '﹁',
+  '’': '﹂',
+  '—': '︱',
+  '…': '︙',
+  '，': '︐',
+  '、': '︑',
+  '。': '︒',
+  '！': '︕',
+  '？': '︖',
+  '：': '︓',
+  '；': '︔',
 }
 export interface TextUnit {
   text: string
   display: string
   cells: number
   kind: 'glyph' | 'pair' | 'combined' | 'ruby'
+  rotate?: boolean
   reading?: string
 }
 
@@ -29,12 +55,13 @@ export function textUnits(
   vertical: boolean,
   combine: boolean,
   ruby = false,
+  compact = false,
 ): TextUnit[] {
   if (vertical && ruby) {
     const result: TextUnit[] = []
     let end = 0
     for (const match of text.matchAll(/｜([^｜《》\n]{1,24})《([^｜《》\n]{1,48})》/gu)) {
-      result.push(...textUnits(text.slice(end, match.index), vertical, combine))
+      result.push(...textUnits(text.slice(end, match.index), vertical, combine, false, compact))
       const base = match[1]
       const reading = match[2]
       const baseCount = [...graphemes.segment(base)].length
@@ -48,7 +75,7 @@ export function textUnits(
       })
       end = match.index + match[0].length
     }
-    result.push(...textUnits(text.slice(end), vertical, combine))
+    result.push(...textUnits(text.slice(end), vertical, combine, false, compact))
     return result
   }
   const chars = [...graphemes.segment(text)].map(({ segment }) => segment)
@@ -57,7 +84,7 @@ export function textUnits(
     const c = chars[i]
     const next = chars[i + 1] ?? ''
     if (vertical && next && (c === '—' || c === '…') && c === next) {
-      result.push({ text: c + next, display: c + next, cells: 2, kind: 'pair' })
+      result.push({ text: c + next, display: c + next, cells: 2, kind: 'pair', rotate: true })
       i++
     } else if (vertical && combine && /^[!?！？]{2}$/u.test(c + next)) {
       result.push({ text: c + next, display: c + next, cells: 1, kind: 'combined' })
@@ -75,7 +102,13 @@ export function textUnits(
         result.push({ text: c, display: c, cells: 1, kind: 'glyph' })
       }
     } else {
-      result.push({ text: c, display: (vertical && brackets[c]) || c, cells: 1, kind: 'glyph' })
+      result.push({
+        text: c,
+        display: (vertical && brackets[c]) || c,
+        cells: vertical && compact && '，。、'.includes(c) ? 0.75 : 1,
+        kind: 'glyph',
+        rotate: vertical && (c === '～' || c === '〜'),
+      })
     }
   }
   return result
@@ -99,19 +132,21 @@ export function layoutText(
   const language = layer.verticalLanguage ?? 'basic'
   const paragraphs = text.split('\n').map((p) => {
     const groups: TextUnit[][] = []
-    for (const unit of textUnits(p, vertical, !!layer.tateChuYoko, !!layer.verticalRuby)) {
+    for (const unit of textUnits(
+      p,
+      vertical,
+      !!layer.tateChuYoko,
+      !!layer.verticalRuby,
+      !!layer.compactPunctuation,
+    )) {
       const prev = groups.at(-1)
-      const last = prev?.at(-1)?.display.at(-1) ?? ''
+      const last = prev?.at(-1)?.text.at(-1) ?? ''
       const first = unit.text[0]
       const extended =
         language !== 'basic' &&
         ((last && extendedOpening.includes(last)) || extendedClosing.includes(first))
       const basic = open.test(prev?.at(-1)?.text ?? '') || close.test(first)
-      if (
-        vertical &&
-        prev &&
-        (basic || extended || (language === 'ja' && japaneseClosing.includes(first)))
-      ) {
+      if (prev && (basic || extended || (language === 'ja' && japaneseClosing.includes(first)))) {
         prev.push(unit)
       } else {
         groups.push([unit])

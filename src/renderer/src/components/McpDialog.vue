@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { useAnimatedDialog } from '../backdrop-close'
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, Copy, X } from 'lucide-vue-next'
 import { notice, run, state } from '../editor'
 
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const closeDialog = useAnimatedDialog(dialog, () => emit('close'))
+
+const copied = ref(false)
+let resetTimer: ReturnType<typeof setTimeout> | undefined
+defineExpose({ dialog })
+onBeforeUnmount(() => clearTimeout(resetTimer))
 
 async function adopt(id: string, accepted: boolean): Promise<void> {
   await run(async () => {
@@ -18,6 +23,13 @@ async function copyConfiguration(): Promise<void> {
   await run(async () => {
     await navigator.clipboard.writeText(state.value?.runtime.mcpConfig ?? '')
     notice.value = '已复制当前实例的 MCP 配置'
+    if (dialog.value) {
+      copied.value = true
+      clearTimeout(resetTimer)
+      resetTimer = setTimeout(() => {
+        copied.value = false
+      }, 1500)
+    }
   })
 }
 
@@ -42,7 +54,12 @@ onMounted(() => dialog.value?.showModal())
     <section class="mcp-section">
       <div class="section-heading">
         <h3>连接配置</h3>
-        <button @click="copyConfiguration"><Copy :size="14" />复制 JSON</button>
+        <button @click="copyConfiguration">
+          <component
+            :is="copied ? Check : Copy"
+            :size="14"
+          />{{ copied ? '已复制' : '复制 JSON' }}
+        </button>
       </div>
       <pre class="mcp-config">{{ state?.runtime.mcpConfig }}</pre>
     </section>

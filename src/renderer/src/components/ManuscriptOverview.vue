@@ -5,14 +5,14 @@ import { ensureFont } from '../font-loader'
 import { computed, nextTick, ref, watch } from 'vue'
 import { ChevronDown, Ellipsis, Plus } from 'lucide-vue-next'
 import { contextMenu, type MenuItem } from '../context-menu'
+import { manuscriptPageRows, isAdoptedPage, pageVariants, type Page } from '../../../shared/model'
 import {
-  manuscriptPageRows,
-  adoptedPages,
-  isAdoptedPage,
-  pageVariants,
-  type Page,
-} from '../../../shared/model'
-import { bookSpreads, defaultBinding } from '../../../shared/book-spreads'
+  blankBookPage,
+  bookLayout,
+  defaultBinding,
+  folioLabel,
+  bookPaperSize,
+} from '../../../shared/book-spreads'
 import {
   adoptPageVariant,
   duplicatePageVariant,
@@ -23,9 +23,16 @@ import {
   notifyUndo,
   state,
 } from '../editor'
-import { locateComposition, pagePlacement, placeBookSpread } from '../session'
+import {
+  locateComposition,
+  pagePlacement,
+  placeBookSpread,
+  readerOpen,
+  requestedStoryBatch,
+} from '../session'
 import ManuscriptThumbnail from './ManuscriptThumbnail.vue'
 import ManuscriptLettering from './ManuscriptLettering.vue'
+import StoryBatchDialog from './StoryBatchDialog.vue'
 import PsdImport from './PsdImport.vue'
 import AppSelect from './AppSelect.vue'
 import { artworkPages } from '../../../shared/artwork-pages'
@@ -34,6 +41,13 @@ import { isBlankPage } from '../../../shared/model'
 import { assetUrl, importAssets, page as activePage } from '../editor'
 
 const project = computed(() => state.value?.project)
+const storyAnchorPage = ref<Page>()
+watch(
+  () => project.value?.id,
+  () => {
+    storyAnchorPage.value = undefined
+  },
+)
 const checking = ref(false)
 const showIssues = ref(false)
 const showLettering = ref(false)
@@ -53,7 +67,8 @@ async function checkBook() {
   }
 }
 const binding = computed(() => project.value?.binding ?? defaultBinding)
-const formalPages = computed(() => (project.value ? adoptedPages(project.value) : []))
+const layout = computed(() => project.value && bookLayout(project.value))
+const formalPages = computed(() => layout.value?.pages.map(({ page }) => page) ?? [])
 const view = ref<'single' | 'spread' | 'variants'>('single')
 const showStoryboardGuides = ref(true)
 const hasStoryboardGuides = computed(() =>
@@ -62,28 +77,20 @@ const hasStoryboardGuides = computed(() =>
   ),
 )
 const spreads = computed(() => {
-  const book = project.value
-  if (!book || view.value !== 'spread') return []
-  const numbers = new Map(formalPages.value.map((page, index) => [page.id, index + 1]))
-  return bookSpreads(book, binding.value).map((pair, index) => {
-    const slots = pair.map((slot) => {
-      if (slot === null) return null
-      const page = book.pages[slot]
-      return { page, number: numbers.get(page.id)! }
-    })
-    const [left, right] = slots
-    const pageIds: [string, string] | undefined =
-      left && right ? [left.page.id, right.page.id] : undefined
-    const label =
-      index === 0 && binding.value.firstPageSingle
-        ? '封面/首页 P1'
-        : slots
-            .flatMap((slot) => (slot ? [slot.number] : []))
-            .sort((a, b) => a - b)
-            .map((n) => 'P' + n)
-            .join(' — ')
-    return { slots, pageIds, label }
-  })
+  return (
+    layout.value?.spreads.map((group) => {
+      const [left, right] = group.slots
+      const pageIds: [string, string] | undefined =
+        left && right ? [left.page.id, right.page.id] : undefined
+      let label = folioLabel(group.start, group.end)
+      if (group.native) {
+        label += ' · 跨页'
+      } else if (group.start === 1 && binding.value.firstPageSingle) {
+        label = '封面/首页 P1'
+      }
+      return { ...group, pageIds, label }
+    }) ?? []
+  )
 })
 const variants = computed(() =>
   project.value ? manuscriptPageRows(project.value).filter(({ page }) => !isAdoptedPage(page)) : [],
@@ -91,8 +98,15 @@ const variants = computed(() =>
 const visibleRows = computed(() =>
   view.value === 'variants'
     ? variants.value
-    : formalPages.value.map((page, index) => ({ page, number: index + 1 })),
+    : (layout.value?.pages.map(({ page, start, end }) => ({ page, number: start, end })) ?? []),
 )
+function rowLabel(start: number, end: number) {
+  if (!start) {
+    return '独立备选'
+  }
+  const range = folioLabel(start, end)
+  return view.value === 'variants' ? range + ' 的备选' : range
+}
 watch(variants, (rows) => {
   if (!rows.length && view.value === 'variants') view.value = 'single'
 })
@@ -183,35 +197,55 @@ async function remove(page: Page) {
   await execute({ type: 'page.remove', pageId: page.id })
   if (!error.value) notifyUndo('已删除页面「' + page.name + '」')
 }
-async function addPage() {
+async function addPage(spread: boolean) {
   if (!project.value) {
     return
   }
-  const refPage = formalPages.value.at(-1)
-  const id = crypto.randomUUID()
-  await execute({
-    type: 'page.add',
-    page: {
-      id,
-      name: `第 ${formalPages.value.length + 1} 页`,
-      width: refPage?.width ?? 1200,
-      height: refPage?.height ?? 1800,
-      dpi: refPage?.dpi ?? 300,
-      margin: refPage?.margin ?? 60,
-      printRenderer: 'software-v1',
-      layers: [],
-    },
-  })
-  if (!error.value) await revealPage(id, 'single')
+  const paper = formalPages.value.at(-1)
+  if (!paper || !layout.value) {
+    return
+  }
+  const page = blankBookPage(paper, layout.value.total + 1, spread)
+  await execute({ type: 'page.add', page })
+  if (!error.value) {
+    await revealPage(page.id, 'single')
+  }
 }
 
 function buttonMenu(event: MouseEvent, items: MenuItem[]) {
   const anchor = (event.currentTarget as HTMLElement).getBoundingClientRect()
   contextMenu.value = { x: anchor.left, y: anchor.bottom + 4, items }
 }
+function startStoryBatch() {
+  if (
+    activePage.value &&
+    formalPages.value.length &&
+    project.value &&
+    project.value.pages.length < 100
+  ) {
+    storyAnchorPage.value = isAdoptedPage(activePage.value)
+      ? activePage.value
+      : formalPages.value.at(-1)
+  }
+}
+watch(
+  requestedStoryBatch,
+  (projectId) => {
+    if (projectId && projectId === project.value?.id) {
+      requestedStoryBatch.value = undefined
+      startStoryBatch()
+    }
+  },
+  { immediate: true },
+)
 function importMenu(event: MouseEvent) {
   buttonMenu(event, [
     { label: '导入整页底稿…', run: importDraftPage },
+    {
+      label: '从剧本批量建页…',
+      disabled: !formalPages.value.length || project.value!.pages.length >= 100,
+      run: startStoryBatch,
+    },
     { label: '从图片批量建页…', run: openBatch },
     { label: '导入分层 PSD…', run: () => psdImport.value?.choose() },
   ])
@@ -244,6 +278,7 @@ async function duplicate(page: Page) {
   if (id) await revealPage(id, 'variants')
 }
 function pageMenu(event: MouseEvent, page: Page) {
+  const revision = project.value!.revision
   const disabled = state.value?.busy
   const items: MenuItem[] = [
     {
@@ -252,6 +287,24 @@ function pageMenu(event: MouseEvent, page: Page) {
       run: () => duplicate(page),
     },
   ]
+  if (isBlankPage(page)) {
+    items.push({
+      label: page.spread ? '转为单页' : '转为跨页',
+      disabled,
+      run: () =>
+        execute(
+          {
+            type: 'page.update',
+            pageId: page.id,
+            patch: {
+              spread: !page.spread,
+              ...bookPaperSize(page, !page.spread),
+            },
+          },
+          revision,
+        ),
+    })
+  }
   if (isAdoptedPage(page)) {
     const index = formalPages.value.findIndex((p) => p.id === page.id)
     const moveBeside = (anchor: Page, side: 'before' | 'after') =>
@@ -352,7 +405,7 @@ function clearDrag(): void {
           :aria-pressed="view === 'single'"
           @click="view = 'single'"
         >
-          正稿 · {{ formalPages.length }}
+          正稿 · {{ layout?.total }} 页
         </button>
         <button
           :aria-pressed="view === 'spread'"
@@ -372,9 +425,22 @@ function clearDrag(): void {
         <button
           class="primary"
           :disabled="state?.busy || project.pages.length >= 100"
-          @click="addPage"
+          @click="addPage(false)"
         >
           <Plus :size="15" /> 新建空白页
+        </button>
+        <button
+          :disabled="state?.busy || project.pages.length >= 100"
+          @click="addPage(true)"
+        >
+          新建跨页
+        </button>
+        <button
+          :disabled="state?.busy"
+          title="试读阅读器（F5）"
+          @click="readerOpen = true"
+        >
+          试读阅读器
         </button>
         <button
           aria-haspopup="menu"
@@ -399,6 +465,14 @@ function clearDrag(): void {
         </button>
       </div>
     </header>
+    <StoryBatchDialog
+      v-if="storyAnchorPage"
+      :key="project.id"
+      :paper="storyAnchorPage"
+      :direction="binding.direction"
+      @close="storyAnchorPage = undefined"
+      @inserted="revealPage($event, 'single')"
+    />
     <PsdImport
       :key="project.id"
       ref="psdImport"
@@ -547,7 +621,10 @@ function clearDrag(): void {
         :key="spread.label"
       >
         <strong>{{ spread.label }}</strong>
-        <div class="spread-leaves">
+        <div
+          class="spread-leaves"
+          :class="{ native: spread.native }"
+        >
           <div
             v-for="(slot, side) in spread.slots"
             :key="side"
@@ -555,7 +632,9 @@ function clearDrag(): void {
             <button
               v-if="slot"
               class="thumb"
-              :aria-label="'定位到画布 · P' + slot.number + ' · ' + slot.page.name"
+              :aria-label="
+                '定位到画布 · ' + folioLabel(slot.start, slot.end) + ' · ' + slot.page.name
+              "
               :disabled="state?.busy"
               @click="locateComposition(slot.page.id)"
             >
@@ -567,7 +646,8 @@ function clearDrag(): void {
               />
             </button>
             <small v-if="slot"
-              >P{{ slot.number }} · {{ slot.page.name }} · {{ panelProgress(slot.page) }}</small
+              >{{ folioLabel(slot.start, slot.end) }} · {{ slot.page.name }} ·
+              {{ panelProgress(slot.page) }}</small
             >
           </div>
         </div>
@@ -586,9 +666,10 @@ function clearDrag(): void {
       class="book-grid"
     >
       <article
-        v-for="{ page, number } in visibleRows"
+        v-for="{ page, number, end } in visibleRows"
         :key="page.id"
         :data-page-id="page.id"
+        :class="{ 'native-page': page.spread }"
         :draggable="isAdoptedPage(page) && !state?.busy"
         :data-drop="dropTarget?.id === page.id ? dropTarget.side : undefined"
         @dragstart="dragStart($event, page.id)"
@@ -597,9 +678,7 @@ function clearDrag(): void {
         @dragend="clearDrag"
       >
         <header>
-          <small class="folio">{{
-            view === 'variants' ? (number ? 'P' + number + ' 的备选' : '独立备选') : 'P' + number
-          }}</small>
+          <small class="folio">{{ rowLabel(number, end) }}</small>
           <strong :title="page.name">{{ page.name }}</strong>
           <button
             class="page-options"
@@ -738,8 +817,22 @@ article header {
   background: var(--surface-raised);
 }
 
+.spread-leaves.native {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .spread-leaves > div + div {
   border-left: 1px dashed var(--text-muted);
+}
+
+section {
+  container-type: inline-size;
+}
+
+@container (min-width: 454px) {
+  .native-page {
+    grid-column: span 2;
+  }
 }
 
 .book-grid {

@@ -13,7 +13,12 @@ import {
   planTechniqueEdits,
   techniquePanels,
 } from '../src/shared/storyboard-application'
-import { storyboardTechniques, type StoryboardTechnique } from '../src/shared/storyboard-techniques'
+import {
+  storyboardTechniques,
+  techniqueById,
+  type StoryboardTechnique,
+} from '../src/shared/storyboard-techniques'
+import { techniqueArt } from '../src/shared/technique-art'
 
 function workingProject() {
   const project = createProject()
@@ -119,6 +124,62 @@ test('主格、叠格、长格、留白、出血、斜框与无框实际改变�
   assert.equal(frames('bleed', 1)[0].width, page.width)
   assert.equal(frames('borderless', 1)[0].strokeWidth, 0)
   assert.ok(frames('diagonal', 3).every((layer) => layer.shape === 'polygon'))
+})
+
+test('新图鉴按镜头顺序生成折返、遮挡、跨页、页侧全身像和平行斜格', () => {
+  const project = workingProject()
+  const page = project.pages[0]
+  function frames(id: string) {
+    const technique = techniqueById.get(id)!
+    const action = planTechniqueEdits(page, technique, 'ltr', technique.beats, 'create')
+    return applyAction(project, actionSchema.parse(action)).pages[0].layers
+  }
+  const [first, turn, below, end] = frames('serpentine')
+  assert.ok(first.x < turn.x && below.x > end.x)
+  assert.equal(turn.x, below.x)
+  assert.ok(below.y > turn.y)
+  const [back, front] = frames('overlap-panels')
+  assert.ok(back.x < front.x && front.x < back.x + back.width)
+  assert.ok(back.y < front.y && front.y < back.y + back.height)
+  assert.ok(front.x + front.width > back.x + back.width)
+  assert.notEqual(front.fill, 'none')
+  const [wide, left, right] = frames('double-spread')
+  assert.ok(wide.width > left.width + right.width && wide.height > left.height)
+  assert.ok(wide.y < left.y && left.y === right.y)
+  const [portrait, ...side] = frames('style-ga')
+  assert.equal(portrait.strokeWidth, 0)
+  assert.ok(
+    side.every(
+      (slot) => slot.x > portrait.x && slot.height < portrait.height && slot.strokeWidth > 0,
+    ),
+  )
+  const strips = frames('parallel-diagonal-play')
+  assert.ok(strips.every((slot) => slot.shape === 'polygon' && slot.width === strips[0].width))
+  assert.ok(strips[0].y < strips[1].y && strips[1].y < strips[2].y)
+  const [lineA, lineB, nextA, nextB, merge] = frames('parallel-strands-merge')
+  assert.equal(lineA.x, nextA.x)
+  assert.equal(lineB.x, nextB.x)
+  assert.ok(merge.y > nextA.y && merge.width > lineA.width + lineB.width)
+})
+
+test('跨页案例经画布导入后保留原图和节点的宽高比', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'chiyo-spread-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new ProjectStore(root, { root, dataDirectory: root, mode: 'test', mcpConfig: '' })
+  const technique = techniqueById.get('double-spread')!
+  const path = join(process.cwd(), 'src/renderer/public/reference', techniqueArt[technique.id].file)
+  await store.importBoardImages(
+    [{ path, name: technique.name, provenance: '分镜资料库 · ' + technique.name }],
+    50,
+    80,
+  )
+  const node = store.project.board?.items.find((item) => item.kind === 'image')
+  assert.ok(node && node.kind === 'image')
+  const asset = store.project.assets.find((item) => item.id === node.assetId)
+  assert.ok(asset)
+  assert.deepEqual([asset.width, asset.height], [1216, 832])
+  assert.equal(node.width / node.height, asset.width / asset.height)
+  assert.deepEqual([node.x, node.y], [50, 80])
 })
 
 test('保留剧本的空页通过书稿事务生成画格、撤销、重做、重开，并拒绝旧版本写入', async (t) => {

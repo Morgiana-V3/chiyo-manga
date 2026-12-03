@@ -1,12 +1,25 @@
 <script setup lang="ts">
 import { restoreChatModel } from './board/workspace-chat-model'
 import { useBackdropClose } from './backdrop-close'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeMount,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+  type Directive,
+} from 'vue'
 import { X } from 'lucide-vue-next'
 import { composition } from './board/composition-context'
 import { allBoardItems } from '../../shared/board'
 import AppTooltip from './components/AppTooltip.vue'
+import QuickJumpDialog from './components/QuickJumpDialog.vue'
+import ShortcutHelpDialog from './components/ShortcutHelpDialog.vue'
+import MangaReaderModal from './components/MangaReaderModal.vue'
 import AppMenu from './components/AppMenu.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
 import TabBar from './components/TabBar.vue'
 import BoardsOverview from './components/BoardsOverview.vue'
 import WorkspaceShell from './components/WorkspaceShell.vue'
@@ -20,18 +33,21 @@ import CardAnnotationEditor from './components/CardAnnotationEditor.vue'
 import AnnotationReviewModal from './components/AnnotationReviewModal.vue'
 import AiSettingsDialog from './components/AiSettingsDialog.vue'
 import McpDialog from './components/McpDialog.vue'
+import PressPdfDialog from './components/PressPdfDialog.vue'
 import ManuscriptExport from './components/ManuscriptExport.vue'
 import {
   activeRegionId,
   aiSettingsOpen,
   candidateReview,
   canUndoNotice,
+  confirmation,
   undoNotice,
   error,
   execute,
   file,
   mcpDialogOpen,
   manuscriptExportFormat,
+  pressProof,
   notice,
   page,
   reviewingAnnotation,
@@ -39,9 +55,32 @@ import {
   selected,
   state,
 } from './editor'
-import { activeTab } from './session'
+import {
+  activeTab,
+  boardDeletion,
+  confirmBoardDeletion,
+  locateComposition,
+  readerOpen,
+  returnToBoard,
+} from './session'
 import { contextMenu, openMenu } from './context-menu'
 import { renderWorkspacePage } from './print-page'
+
+// Batch 1A provides a fixed board-deletion template. Supply action-specific text
+// at the mount point while retaining its focus, dismissal and confirmation behavior.
+const vConfirmationText: Directive<HTMLDialogElement, NonNullable<typeof confirmation.value>> = (
+  dialog,
+  { value },
+) => {
+  dialog.querySelector('h2')!.textContent = value.title
+  dialog.querySelector('p')!.textContent = value.message
+  dialog.querySelector('button.danger')!.textContent = value.action
+}
+function confirmAction() {
+  const request = confirmation.value
+  confirmation.value = undefined
+  request?.confirm()
+}
 
 document.documentElement.spellcheck = false
 watch(
@@ -88,7 +127,13 @@ watch(
 const workspace = ref<InstanceType<typeof WorkspaceShell>>()
 let unsubscribe: (() => void) | undefined
 
-const visibleNotice = computed(() => (notice.value.startsWith('已复制') ? '' : notice.value))
+const mcp = ref<InstanceType<typeof McpDialog>>()
+const toastTarget = computed(() => {
+  if (mcp.value?.dialog) {
+    return mcp.value.dialog
+  }
+  return activeTab.value?.kind === 'board' && state.value && page.value ? '.canvas-surface' : 'body'
+})
 function dismissToast() {
   notice.value = ''
   error.value = ''
@@ -137,8 +182,49 @@ const reviewTarget = computed(() => {
   return target && annotation ? { pageId: target.pageId, annotation } : undefined
 })
 
+const reader = ref<InstanceType<typeof MangaReaderModal>>()
+function readerShortcut(event: KeyboardEvent) {
+  // Some drawing tools listen during window capture, before dialog events bubble.
+  if (reader.value?.containsTarget(event.target)) {
+    event.stopImmediatePropagation()
+    reader.value.handleKey(event)
+  }
+}
+onBeforeMount(() => window.addEventListener('keydown', readerShortcut, true))
+onUnmounted(() => window.removeEventListener('keydown', readerShortcut, true))
+
+const quickJumpOpen = ref(false)
+const shortcutsOpen = ref(false)
+async function showTechnique(id: string) {
+  returnToBoard()
+  await nextTick()
+  await workspace.value?.inspectTechnique(id)
+}
+
 function shortcut(event: KeyboardEvent): void {
-  if (contextMenu.value) {
+  if (
+    contextMenu.value ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    document.querySelector('dialog[open]')
+  ) {
+    return
+  }
+  const modified = event.ctrlKey || event.metaKey
+  const key = event.key.toLowerCase()
+  if (key === 'f5' && !modified && !event.altKey && state.value && !state.value.busy) {
+    event.preventDefault()
+    readerOpen.value = true
+    return
+  }
+  if (modified && !event.altKey && !event.shiftKey && state.value && (key === 'k' || key === '/')) {
+    event.preventDefault()
+    if (key === 'k') {
+      quickJumpOpen.value = true
+    } else {
+      shortcutsOpen.value = true
+    }
     return
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -157,8 +243,19 @@ function shortcut(event: KeyboardEvent): void {
   ) {
     return
   }
-  if (event.ctrlKey || event.metaKey) {
-    const key = event.key.toLowerCase()
+  if (!modified && !event.altKey && key === '?') {
+    event.preventDefault()
+    shortcutsOpen.value = true
+    return
+  }
+  if (modified && !event.altKey) {
+    if (workspace.value && ['+', '=', '-'].includes(key)) {
+      event.preventDefault()
+      workspace.value.setZoom((workspace.value.zoom ?? 1) * (key === '-' ? 1 / 1.2 : 1.2))
+    }
+    if (key === 'a' && !event.shiftKey && workspace.value?.selectAll()) {
+      event.preventDefault()
+    }
     if (event.key === '0') {
       event.preventDefault()
       const view = workspace.value
@@ -286,6 +383,27 @@ onUnmounted(() => {
     <AppTooltip />
     <ContextMenu />
     <PinnedReference />
+    <ConfirmDialog
+      v-if="confirmation"
+      :key="confirmation.title"
+      v-confirmation-text="confirmation"
+      name=""
+      @cancel="confirmation = undefined"
+      @confirm="confirmAction"
+    />
+    <ConfirmDialog
+      v-else-if="boardDeletion"
+      :key="boardDeletion.projectId + boardDeletion.id"
+      :name="boardDeletion.name"
+      @cancel="boardDeletion = undefined"
+      @confirm="confirmBoardDeletion"
+    />
+    <PressPdfDialog
+      v-if="pressProof"
+      :key="pressProof.book.ticket"
+      v-bind="pressProof"
+      @close="pressProof = undefined"
+    />
     <CandidateReview
       v-if="candidateReview"
       v-bind="candidateReview"
@@ -309,6 +427,7 @@ onUnmounted(() => {
     />
     <McpDialog
       v-if="mcpDialogOpen"
+      ref="mcp"
       @close="mcpDialogOpen = false"
     />
 
@@ -318,7 +437,31 @@ onUnmounted(() => {
       :format="manuscriptExportFormat"
       @close="manuscriptExportFormat = undefined"
     />
+    <MangaReaderModal
+      v-if="readerOpen && state"
+      ref="reader"
+      :key="state.project.id"
+      :project="state.project"
+      :initial-page-id="activeTab?.kind === 'board' ? composition.pageId : undefined"
+      :busy="state.busy"
+      @close="readerOpen = false"
+      @edit="locateComposition"
+    />
+    <QuickJumpDialog
+      v-if="quickJumpOpen && state"
+      :key="state.project.id"
+      @close="quickJumpOpen = false"
+      @help="shortcutsOpen = true"
+      @element="workspace?.focusElement($event)"
+      @technique="showTechnique"
+    />
+    <ShortcutHelpDialog
+      v-if="shortcutsOpen"
+      @close="shortcutsOpen = false"
+    />
     <AppMenu
+      @shortcuts="shortcutsOpen = true"
+      @jump="quickJumpOpen = true"
       @fit="workspace?.fit()"
       @zoom="workspace?.setZoom($event)"
     />
@@ -357,34 +500,35 @@ onUnmounted(() => {
     </div>
     <Teleport
       defer
-      :disabled="activeTab?.kind !== 'board' || !state || !page"
-      :to="activeTab?.kind === 'board' && state && page ? '.canvas-surface' : 'body'"
+      :to="toastTarget"
     >
       <div class="notification-stack">
-        <div
-          v-if="error || visibleNotice"
-          class="message-bar"
-          :class="{ error: !!error }"
-          :role="error ? 'alert' : 'status'"
-          @mouseenter="hoverToast(true)"
-          @mouseleave="hoverToast(false)"
-        >
-          <span :title="error || visibleNotice">{{ error || visibleNotice }}</span>
-          <button
-            v-if="canUndoNotice"
-            :disabled="state?.busy"
-            @click="undoNotice"
+        <Transition name="toast-pop">
+          <div
+            v-if="error || notice"
+            class="message-bar"
+            :class="{ error: !!error }"
+            :role="error ? 'alert' : 'status'"
+            @mouseenter="hoverToast(true)"
+            @mouseleave="hoverToast(false)"
           >
-            撤销
-          </button>
-          <button
-            class="icon-button"
-            aria-label="关闭提示"
-            @click="dismissToast"
-          >
-            <X :size="14" />
-          </button>
-        </div>
+            <span :title="error || notice">{{ error || notice }}</span>
+            <button
+              v-if="canUndoNotice"
+              :disabled="state?.busy"
+              @click="undoNotice"
+            >
+              撤销
+            </button>
+            <button
+              class="icon-button"
+              aria-label="关闭提示"
+              @click="dismissToast"
+            >
+              <X :size="14" />
+            </button>
+          </div>
+        </Transition>
       </div>
     </Teleport>
   </div>
@@ -395,5 +539,24 @@ onUnmounted(() => {
   display: flex;
   flex: 1;
   min-height: 0;
+}
+
+.toast-pop-enter-active {
+  transition:
+    opacity var(--motion-panel) var(--ease-out),
+    transform var(--motion-panel) var(--ease-out);
+}
+
+.toast-pop-leave-active {
+  pointer-events: none;
+  transition:
+    opacity var(--motion-exit) var(--ease-in),
+    transform var(--motion-exit) var(--ease-in);
+}
+
+.toast-pop-enter-from,
+.toast-pop-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
 }
 </style>

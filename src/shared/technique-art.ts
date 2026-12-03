@@ -44,7 +44,8 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   },
   'spanning-panel': {
     file: 'v5-spanning-panel.webp',
-    caption: '右侧长格把灯柱和女孩的全身收在一起，贯穿左边两行；左上切近灯面，左下才看女孩的目光。',
+    caption:
+      '右边的长格从信号灯一直画到女孩脚下，左上单独取灯面，左下才切近她仰看的脸。三个画格里的视线都能找到同一盏灯。',
     steps: [
       'v5-spanning-panel-step-1.webp',
       'v5-spanning-panel-step-2.webp',
@@ -64,7 +65,7 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   'open-border': {
     file: 'v5-open-border.webp',
     caption:
-      '女孩侧过脸，发梢、嘴角和领线把她从纸白中勾出来。整页只有一个人，四周的留白承担了格框的作用。',
+      '上方时钟和下方列车各有格框，中间坐在长椅上的女孩四周留白。目光可以从钟面经过她的侧脸，再落到离站的车上。',
   },
   'edge-bleed': {
     file: 'v5-edge-bleed.webp',
@@ -73,7 +74,7 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   'splash-page': {
     file: 'v5-splash-page.webp',
     caption:
-      '整页只留一次相逢。大面积屋顶、层层梁柱和长椅拉出站台纵深，近处蹲下的女孩和小猫是唯一的叙事焦点。',
+      '站台顶棚和地砖占满整页，女孩蹲下与猫相望。从顶棚到地面都在同一个画面里，相逢的一刻占了一整页。',
   },
   'break-frame': {
     file: 'v5-break-frame.webp',
@@ -93,7 +94,8 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   },
   'establish-space': {
     file: 'v5-establish-space.webp',
-    caption: '门框先把右边的女生、左边长凳上的猫和墙上的钟收进同一个远景，下格才切近女生回头的脸。',
+    caption:
+      '远景把长椅上的猫、墙上的钟和右侧柱边的女生收在一起。下格切近她的脸，视线仍朝着长椅那一边。',
   },
   'distance-change': {
     file: 'v5-distance-change.webp',
@@ -102,7 +104,8 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   },
   'over-shoulder': {
     file: 'v5-over-shoulder.webp',
-    caption: '上格从女生的马尾和肩后看见戴帽男子开口，下格以男子的后脑和帽檐作前景，接住女生的笑。',
+    caption:
+      '上格越过女生的肩看见戴眼镜的长者回头，下格换到长者肩后，看清女生回应的笑容。前景里的背影交代了机位的交换。',
   },
   'clean-reverse': {
     file: 'v5-clean-reverse.webp',
@@ -111,7 +114,8 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   },
   'subjective-view': {
     file: 'v5-subjective-view.webp',
-    caption: '女生俯身望向缝隙，中格沿着她的视线看见猫爪压住纸片，末格再回到她停住的表情。',
+    caption:
+      '女孩先低头往长椅下找，中格沿她的眼位从两根板条之间看见压着纸票的小猫，末格回到她放松下来的脸。',
   },
   'high-low-angle': {
     file: 'v5-high-low-angle.webp',
@@ -125,7 +129,8 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   },
   'foreground-framing': {
     file: 'v5-foreground-framing.webp',
-    caption: '左侧的柜门、上方的隔板和右侧的衣物挡住视野，女生拿纸条的脸和手刚好落在中央的亮缝里。',
+    caption:
+      '从储物柜里向外看，近处的柜边、上沿和衣物围住亮处。女生低头读膝上的信，脸和信纸都留在这片开口内。',
   },
   'eyeline-match': {
     file: 'v5-eyeline-match.webp',
@@ -153,7 +158,7 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   'motion-phases': {
     file: 'v5-motion-phases.webp',
     caption:
-      '先留出鞋尖与足球的一小段距离，中格让鞋和球碰到一起，下格沿用同一机位，球已经飞到画面最右端。',
+      '第一格里女孩收腿对准足球，中格切近鞋面碰球的位置，末格拉远，球已向右飞开，踢出的腿还没有收回。',
   },
   'tempo-shift': {
     file: 'v5-tempo-shift.webp',
@@ -167,7 +172,7 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   'anticipation-reaction': {
     file: 'v5-anticipation-reaction.webp',
     caption:
-      '上格近看手与绳，中格气球脱离掌握，末格切近张口的脸和举起的手，绳、事件、反应分别清楚。',
+      '先见捏着气球绳的手，再见气球越过屋檐升远，最后才切到女孩仰起的脸。目光指出她也看到了刚发生的事。',
   },
   'emotion-reversal': {
     file: 'v5-emotion-reversal.webp',
@@ -202,7 +207,7 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   crosscut: {
     file: 'v5-crosscut.webp',
     caption:
-      '右列等待上车的女孩摊开手，左列窗口的站员将桌上拾起的车票递向对应的画外位置；两条线通过车票和接应动作关联。',
+      '右上女生在列车旁翻找，左上站员在另一间屋里发现车票。右下女生在车门旁伸手，左下她拿着车票，站员也出现在身后。',
   },
   'contrast-montage': {
     file: 'v5-contrast-montage.webp',
@@ -237,11 +242,12 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   'balloon-flow': {
     file: 'v5-balloon-flow.webp',
     caption:
-      '两条竖格右女孩、左站员；右上问句和左下答句分别在各自人物所在格内，读序明确，文字可辨。',
+      '两人同站在一格里。女生身边右上的「Mine?」先入眼，站员身侧左下的「Yours.」接住问句，两个气泡之间留出了看表情的空间。',
   },
   'offscreen-voice': {
     file: 'v5-offscreen-voice.webp',
-    caption: '女孩嘴闭合，右上 MISS! 气泡尾线沿右边缘朝外，画内只有听者，声音的来向明确。',
+    caption:
+      '女孩侧脸看向右侧门口，嘴唇闭着。右上的「MISS!」有一条指向画外的尾线，读者先看见听者，发话者仍在框外。',
   },
   'sound-bridge': {
     file: 'v5-sound-bridge.webp',
@@ -250,7 +256,7 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   'silent-beat': {
     file: 'v5-silent-beat.webp',
     caption:
-      '女孩看向车上的男孩，随后举起手，男孩也举手微笑；同一机位和两条视线保持，双方手指和表情可读。',
+      '女生先望向车窗里的同伴，中格低头鞠躬，末格站在原地目送列车离开。姿态和逐渐空出的站台说完了这次告别。',
   },
   'sound-graphic': {
     file: 'v5-sound-graphic.webp',
@@ -258,7 +264,8 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   },
   'balloon-tangency': {
     file: 'v5-balloon-tangency.webp',
-    caption: '小白气泡处在宽黑墙中，泡身和发梢、窗框隔开，尾线在女孩开口前停住，人物剪影清晰。',
+    caption:
+      '「Hi!」的白气泡落在左上方均匀的灰底上，尾尖朝向女孩。尾尖与发梢之间还能看见一段灰色空隙。',
   },
   'scroll-reveal': {
     file: 'v5-scroll-reveal.webp',
@@ -287,11 +294,117 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   'silhouette-staging': {
     file: 'v5-silhouette-staging.webp',
     caption:
-      '女孩伸直一只手臂，把三角旗举到身体右侧。手臂下方和旗面周围的白地让动作轮廓清楚，缩成小图也能认出她正举旗。',
+      '逆光把窗边伸懒腰的猫连成一块黑形。前爪伸远、后背抬高、尾巴上弯，腿与腹部之间的亮处让姿势一眼可辨。',
   },
   'deep-staging': {
     file: 'v5-deep-staging.webp',
     caption:
-      '近处敞着的空猫笼先交代了问题，女孩蹲在笼旁查看，远处窗台上的黑猫给出了答案。笼门、人脸和猫的侧影都能同时看清。',
+      '左下的空猫笼占着近景，中景的女孩坐在凳上，后面窗台上蜷着黑猫。笼、侧脸与猫的轮廓互相错开，三层同时可读。',
+  },
+  'single-panel-sequence': {
+    file: 'v5-single-panel-sequence.webp',
+    caption:
+      '黑尾白猫从右上墙头起跳，伸爪穿过半空，在左下石地落下。连续的墙面把三个姿态连成一次跳跃。',
+  },
+  'action-star': {
+    file: 'v5-action-star.webp',
+    caption: '气球贴近仙人掌，下一格黑底上只剩白色星芒。末格的球皮挂在刺上，补全了爆裂的一瞬。',
+  },
+  'whisper-balloon': {
+    file: 'v5-whisper-balloon.webp',
+    caption: '女孩靠近同伴耳边，用手拢住嘴。上方写着 Psst 的虚线气泡把这句耳语和普通对白区分开。',
+  },
+  'three-way-dialogue': {
+    file: 'v5-three-way-dialogue.webp',
+    caption: '站务员举起失物问「Yours?」，黑发女生转向身侧答「Hers.」，浅发女生笑着认领「Mine!」。',
+    steps: [
+      'v5-three-way-dialogue-step-1.webp',
+      'v5-three-way-dialogue-step-2.webp',
+      'v5-three-way-dialogue-step-3.webp',
+    ],
+  },
+  'ensemble-reestablish': {
+    file: 'v5-ensemble-reestablish.webp',
+    caption:
+      '先看长椅上的两人和门边的长者，再切近女生转头。回到全景时，同伴还坐着，女生已站在长者面前。',
+    steps: [
+      'v5-ensemble-reestablish-step-1.webp',
+      'v5-ensemble-reestablish-step-2.webp',
+      'v5-ensemble-reestablish-step-3.webp',
+    ],
+  },
+  'three-person-handoff': {
+    file: 'v5-three-person-handoff.webp',
+    caption:
+      '纸飞机先从男生手里飞出，中格由马尾女生接住，末格到了短发女生手里。同一处折角串起三次持有关系。',
+  },
+  'cooperative-blocking': {
+    file: 'v5-cooperative-blocking.webp',
+    caption: '左前方的女生举起相机，后方同伴各执横幅一端。镜头朝向横幅，两组人的动作合成一次拍照。',
+  },
+  'paired-reactions-grid': {
+    file: 'v5-paired-reactions-grid.webp',
+    caption:
+      '左列男孩举起、挤压气球，最后手间只剩碎片。右列女孩依次注视、捂耳、笑起来，每行都能横向对照。',
+  },
+  'parallel-strands-merge': {
+    file: 'v5-parallel-strands-merge.webp',
+    caption:
+      '左列女生端起蛋糕，右列男生带上礼物。最下方一格横跨两列，两件东西终于出现在同一张生日桌前。',
+  },
+  'parallel-diagonal-play': {
+    file: 'v5-parallel-diagonal-play.webp',
+    caption:
+      '从上到下，球依次经过垫球的前臂、托球的双手和网前队员的掌边。两道同向斜缝把接力分成三拍。',
+  },
+  'divisional-panels': {
+    file: 'v5-divisional-panels.webp',
+    caption: '三道竖幅取自同一幅水族馆全景。观众分居水槽前，鳐鱼、水面和栏杆越过格沟后仍能接起来。',
+    steps: [
+      'v5-divisional-panels-step-1.webp',
+      'v5-divisional-panels-step-2.webp',
+      'v5-divisional-panels-step-3.webp',
+    ],
+  },
+  'double-spread': {
+    file: 'v5-double-spread.webp',
+    caption:
+      '樱树的枝冠越过中缝，连起两边的村屋和小桥。下排左格的女孩伸手接花瓣，右格收进枝头的小鸟和旁边孩子的脸。',
+  },
+  manscape: {
+    file: 'v5-manscape.webp',
+    caption: '摊主在街边递出点心，另一侧的女孩围着鱼盆。街道和棚檐把各自忙碌的人们连在一个场景里。',
+  },
+  'metonymic-framing': {
+    file: 'v5-metonymic-framing.webp',
+    caption:
+      '泳者站在池沿，下一格只画水花和涟漪，最后才看见戴泳帽的脸浮在水面。水花替读者补上入水的一拍。',
+  },
+  'onomatopoeic-substitution': {
+    file: 'v5-onomatopoeic-substitution.webp',
+    caption: '女生身旁是一扇关着的门，中格只写 KNOCK!，末格门口有人出现。敲门的手始终留在画外。',
+  },
+  'overlap-panels': {
+    file: 'v5-overlap-panels.webp',
+    caption:
+      '女生所在的格框在左上，祖母的格框从右下压住它的一角。两人的脸各自在交叠区外，两个画框都伸出对方。',
+    steps: ['v5-overlap-panels-step-1.webp', 'v5-overlap-panels-step-2.webp'],
+  },
+  'style-ga': {
+    file: 'v5-style-ga.webp',
+    caption: '页左女生从领巾到鞋都完整可见。右侧三个小格依次画同伴递信、女生接信和读信时的笑容。',
+  },
+  serpentine: {
+    file: 'v5-serpentine.webp',
+    caption: '从左上完整的蛋读到右上的裂口，向下看右下探出身子的小鸡，再向左读到离开蛋壳的小鸡。',
+  },
+  'poof-cloud': {
+    file: 'v5-poof-cloud.webp',
+    caption:
+      '圆桌上的黑猫藏进一团烟，烟散后变成白兔。桌边和窗框都没动，两种形态还戴着同一只波点领结。',
+  },
+  'radio-balloon': {
+    file: 'v5-radio-balloon.webp',
+    caption: '收音机上方的 GOOD MORNING! 带着锯齿边和闪电形尾巴，尾尖落向机身。下格女生在旁微笑。',
   },
 }

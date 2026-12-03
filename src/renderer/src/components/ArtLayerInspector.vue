@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import { toggleBreakoutTarget } from '../../../shared/breakout'
-import { inject } from 'vue'
+import { computed, inject, ref } from 'vue'
+import { validToneArea } from '../../../shared/regions'
+import ForegroundCutoutDialog from './ForegroundCutoutDialog.vue'
 import { composition, openCompositionEditor } from '../board/composition-context'
 import { defaultSoundCurve, type SoundCurve, validSoundText } from '../../../shared/sound-lettering'
 import { defaultMotion } from '../../../shared/motion-lines'
 import { makeLayer, type Layer, type Page } from '../../../shared/model'
 import { panelVertices, layerPaperPoint } from '../../../shared/panel-geometry'
 import { annotationHitPanel } from '../../../shared/annotations'
-import { execute, notice, state, run } from '../editor'
+import {
+  execute,
+  notice,
+  state,
+  previewLayer,
+  clearLayerPreview,
+  commitLayerPreview,
+} from '../editor'
 import AppSelect from './AppSelect.vue'
 const props = defineProps<{ layer: Layer; page: Page; itemId?: string }>()
 function patch(patch: Partial<Layer>) {
@@ -154,21 +163,56 @@ function toggleEdge(i: number, panel: Layer) {
     },
   })
 }
-async function foreground(partial = false) {
-  const source = state.value?.project.assets.find((a) => a.id === props.layer.assetId)
-  if (!source || !state.value) return
-  const revision = state.value.project.revision
-  const id = props.layer.id
-  const pageId = props.page.id
-  await run(async () => {
-    await window.chiyo.extractForeground(
-      { sourceId: source.id, sourceHash: source.sha256, threshold: 242, gap: 1, marks: [] },
-      revision,
-      pageId,
-      id,
+const cutout = ref<{ partial: boolean; revision: number; layerId: string; pageId: string }>()
+const source = computed(() =>
+  state.value?.project.assets.find((asset) => asset.id === props.layer.assetId),
+)
+function foreground(partial = false) {
+  if (source.value && state.value) {
+    cutout.value = {
       partial,
-    )
-  })
+      revision: state.value.project.revision,
+      layerId: props.layer.id,
+      pageId: props.page.id,
+    }
+  }
+}
+const tonePoints = computed(() => {
+  if (props.layer.detailTone) {
+    return props.layer.detailTone.points
+  }
+  const mask = props.layer.imageMask
+  if (
+    props.layer.sourceCrop &&
+    mask &&
+    !mask.inverted &&
+    mask.points.length <= 64 &&
+    validToneArea(mask.points)
+  ) {
+    return mask.points
+  }
+  return undefined
+})
+const inkFields = [
+  { key: 'inkBlackPoint', label: '黑场', min: 0, max: 220, step: 1 },
+  { key: 'inkDensity', label: '墨量', min: 0, max: 1, step: 0.01 },
+  { key: 'detailTone', label: '局部明暗', min: -100, max: 100, step: 1 },
+] as const
+type InkField = (typeof inkFields)[number]['key']
+function inkValue(field: InkField) {
+  return (field === 'detailTone' ? props.layer.detailTone?.amount : props.layer[field]) ?? 0
+}
+function adjustInk(field: InkField, event: Event, commit = false) {
+  const value = number(event)
+  const update: Partial<Layer> =
+    field === 'detailTone'
+      ? { detailTone: { points: tonePoints.value!, amount: value } }
+      : { [field]: value }
+  if (commit) {
+    void commitLayerPreview(props.page.id, props.layer.id, update)
+  } else {
+    previewLayer(props.layer.id, update)
+  }
 }
 const soundFields = [
   { id: 'outline', label: '描边宽', min: 0, max: 16, step: 0.5 },
@@ -177,6 +221,39 @@ const soundFields = [
 ] as const
 </script>
 <template>
+  <ForegroundCutoutDialog
+    v-if="cutout && source && cutout.layerId === layer.id"
+    :key="cutout.layerId"
+    v-bind="cutout"
+    :source="source"
+    @close="cutout = undefined"
+  />
+  <details v-if="layer.kind === 'image'">
+    <summary>黑白与墨色精修</summary>
+    <label
+      ><input
+        type="checkbox"
+        :checked="layer.grayscale"
+        @change="patch({ grayscale: !layer.grayscale })"
+      />去色</label
+    >
+    <label
+      v-for="field in inkFields.filter((field) => field.key !== 'detailTone' || tonePoints)"
+      :key="field.key"
+      >{{ field.label }} · {{ inkValue(field.key) }}
+      <input
+        type="range"
+        :min="field.min"
+        :max="field.max"
+        :step="field.step"
+        :value="inkValue(field.key)"
+        :disabled="field.key === 'inkBlackPoint' && !layer.grayscale"
+        @input="adjustInk(field.key, $event)"
+        @change="adjustInk(field.key, $event, true)"
+        @pointercancel="clearLayerPreview"
+        @blur="clearLayerPreview"
+    /></label>
+  </details>
   <div
     v-if="layer.kind === 'panel'"
     class="art-options"
@@ -222,7 +299,7 @@ const soundFields = [
       v-if="layer.kind === 'image' && !layer.breakoutMask"
       @click="foreground()"
     >
-      一键前景破框
+      前景抠图…
     </button>
   </div>
   <template v-if="layer.kind === 'image' && layer.parentId">

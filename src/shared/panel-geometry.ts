@@ -104,6 +104,7 @@ export function resizeLayerFromVisibleHandle(
   handle: ResizeHandle,
   targetPagePoint: Point,
   proportional = false,
+  maxWidth = 10000,
 ): Pick<Layer, 'x' | 'y' | 'width' | 'height'> {
   const bounds = visibleLocalBounds(layer)
   const east = handle.endsWith('e')
@@ -115,22 +116,22 @@ export function resizeLayerFromVisibleHandle(
   if (vertical) anchor[1] = south ? bounds.minY : bounds.maxY
   const anchorPage = layerPaperPoint(layer, anchor)
   const target = localPoint(layer, targetPagePoint)
-  function extent(full: number, visible: number, distance: number) {
-    return Math.min(10000, Math.max(8, (Math.max(8, distance) * full) / visible))
+  function extent(full: number, visible: number, distance: number, limit: number) {
+    return Math.min(limit, Math.max(8, (Math.max(8, distance) * full) / visible))
   }
   let width = !horizontal
     ? layer.width
-    : extent(layer.width, bounds.width, (target[0] - anchor[0]) * (east ? 1 : -1))
+    : extent(layer.width, bounds.width, (target[0] - anchor[0]) * (east ? 1 : -1), maxWidth)
   let height = !vertical
     ? layer.height
-    : extent(layer.height, bounds.height, (target[1] - anchor[1]) * (south ? 1 : -1))
+    : extent(layer.height, bounds.height, (target[1] - anchor[1]) * (south ? 1 : -1), 10000)
   if (proportional) {
     const factorX = width / layer.width
     const factorY = height / layer.height
     const factor = Math.abs(factorX - 1) > Math.abs(factorY - 1) ? factorX : factorY
     const scale = Math.max(
       8 / Math.min(layer.width, layer.height),
-      Math.min(10000 / Math.max(layer.width, layer.height), factor),
+      Math.min(maxWidth / layer.width, 10000 / layer.height, factor),
     )
     width = layer.width * scale
     height = layer.height * scale

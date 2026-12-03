@@ -12,6 +12,7 @@ interface Slot {
   right: number
   bottom: number
   vertices?: Point[]
+  borderless?: boolean
 }
 
 // Work in reading order (the leading edge is 0). Mirror once, including polygon vertices,
@@ -57,6 +58,46 @@ function diagonal(count: number): Slot[] {
 }
 
 function layoutSlots(layout: TechniqueLayout, count: number): Slot[] {
+  if (layout === 'overlap') {
+    if (count !== 2) {
+      throw new Error('格框叠置需要前后两个画格')
+    }
+    return [
+      { left: 0, top: 0, right: 0.64, bottom: 0.62 },
+      { left: 0.36, top: 0.4, right: 1, bottom: 1 },
+    ]
+  }
+  if (layout === 'spread') {
+    if (count !== 3) {
+      throw new Error('跨页版式需要一幅通栏和两个细节格')
+    }
+    return [...row(1, 0, 0.65), ...row(2, 0.65, 1)]
+  }
+  if (layout === 'portrait-sidebar') {
+    if (count !== 4) {
+      throw new Error('全身造型画需要一幅全身像和三个旁格')
+    }
+    return [
+      { left: 0, top: 0, right: 0.5, bottom: 1, borderless: true },
+      ...stack(3).map((slot) => ({ ...slot, left: 0.5 })),
+    ]
+  }
+  if (layout === 'serpentine') {
+    if (count !== 4) {
+      throw new Error('蛇形四格需要两行各两个画格')
+    }
+    return [...row(2, 0, 0.5), ...row(2, 0.5, 1).reverse()]
+  }
+  if (layout === 'diagonal-strips') {
+    // Transpose the side-by-side polygons into stacked strips and retain their winding.
+    return diagonal(count).map(({ left, right, vertices }) => ({
+      left: 0,
+      top: left,
+      right: 1,
+      bottom: right,
+      vertices: vertices?.map(([x, y]): Point => [y, x]).reverse(),
+    }))
+  }
   if (layout === 'inset') {
     if (count !== 2) throw new Error('插格需要主格和细节格两个步骤')
     return [...row(1, 0, 1), { left: 0.6, top: 0.61, right: 0.965, bottom: 0.955 }]
@@ -144,7 +185,7 @@ export function buildTechniqueLayers(
       width: right - left,
       height: bottom - top,
       ...(vertices ? { shape: 'polygon' as const, vertices } : {}),
-      ...(technique.layout === 'borderless' || technique.layout === 'bleed'
+      ...(slot.borderless || technique.layout === 'borderless' || technique.layout === 'bleed'
         ? { stroke: 'none', strokeWidth: 0 }
         : {}),
       readingOrder: i + 1,

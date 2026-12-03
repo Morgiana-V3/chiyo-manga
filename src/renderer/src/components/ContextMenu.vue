@@ -5,7 +5,7 @@ import { contextMenu, type MenuItem } from '../context-menu'
 const menu = ref<HTMLElement>()
 const submenu = ref<HTMLElement>()
 const parentItem = shallowRef<MenuItem>()
-const subPosition = ref({ left: '0px', top: '0px' })
+const subPosition = ref({ left: '0px', top: '0px', transformOrigin: 'top left' })
 let anchor: HTMLButtonElement | undefined
 let hoverTimer: ReturnType<typeof setTimeout> | undefined
 function clearHover() {
@@ -31,9 +31,11 @@ async function expand(item: MenuItem, button: HTMLButtonElement, focus = false) 
   const right = menu.value!.getBoundingClientRect().right
   const left =
     right + panel.offsetWidth + 8 <= innerWidth ? right : rect.left - panel.offsetWidth - 5
+  const top = Math.max(8, Math.min(rect.top - 5, innerHeight - panel.offsetHeight - 8))
   subPosition.value = {
     left: Math.max(8, left) + 'px',
-    top: Math.max(8, Math.min(rect.top - 5, innerHeight - panel.offsetHeight - 8)) + 'px',
+    top: top + 'px',
+    transformOrigin: `${left === right ? 'left' : 'right'} ${rect.top + rect.height / 2 - top}px`,
   }
   if (focus) {
     moveFocus(panel.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? undefined)
@@ -45,7 +47,7 @@ function hover(item: MenuItem, event: PointerEvent) {
   hoverTimer = setTimeout(() => void expand(item, button), 80)
 }
 const keyboardItem = ref<string>()
-const position = ref({ left: '0px', top: '0px' })
+const position = ref({ left: '0px', top: '0px', transformOrigin: 'top left' })
 let previousFocus: HTMLElement | null = null
 let pointerOpened = false
 function close(restore = false): void {
@@ -63,7 +65,7 @@ watch(contextMenu, async (value) => {
   keyboardItem.value = undefined
   const usePointerFocus = pointerOpened
   previousFocus = document.activeElement as HTMLElement
-  position.value = { left: `${value.x}px`, top: `${value.y}px` }
+  position.value = { left: `${value.x}px`, top: `${value.y}px`, transformOrigin: 'top left' }
   await nextTick()
   if (contextMenu.value !== value) {
     return
@@ -72,9 +74,12 @@ watch(contextMenu, async (value) => {
   if (!bounds) {
     return
   }
+  const left = Math.max(8, Math.min(value.x, innerWidth - bounds.offsetWidth - 8))
+  const top = Math.max(44, Math.min(value.y, innerHeight - bounds.offsetHeight - 8))
   position.value = {
-    left: `${Math.max(8, Math.min(value.x, innerWidth - bounds.offsetWidth - 8))}px`,
-    top: `${Math.max(44, Math.min(value.y, innerHeight - bounds.offsetHeight - 8))}px`,
+    left: left + 'px',
+    top: top + 'px',
+    transformOrigin: `${Math.max(0, value.x - left)}px ${Math.max(0, value.y - top)}px`,
   }
   if (usePointerFocus) {
     menu.value?.focus({ preventScroll: true })

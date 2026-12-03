@@ -12,20 +12,22 @@ import {
   LayoutDashboard,
   ChevronDown,
 } from 'lucide-vue-next'
+import { composition } from '../board/composition-context'
+import { isLayerLocked } from '../../../shared/layers'
 import ReferenceViewPicker from './ReferenceViewPicker.vue'
 import { assetKinds, assetLabels, type Asset } from '../../../shared/model'
 import AppSelect from './AppSelect.vue'
 import { boardAssetIds } from '../../../shared/board'
 import { isReference } from '../../../shared/draft-studio'
 import {
-  notice,
-  notifyUndo,
+  workAssetCleanupItem,
   run,
   assetUrl,
   bindReference,
   candidateReview,
   execute,
   importAssets,
+  page,
   placeAsset,
   selected,
   selectedAnnotation,
@@ -37,7 +39,12 @@ import GptBlossom from '../board/GptBlossom.vue'
 import NovelAiQuill from '../board/NovelAiQuill.vue'
 import { openMenu, type MenuItem } from '../context-menu'
 
-const props = defineProps<{ boardId?: string; workspace?: boolean; placementSelection?: boolean }>()
+const props = defineProps<{
+  boardId?: string
+  workspace?: boolean
+  editingPageId?: string
+  placementSelection?: boolean
+}>()
 const emit = defineEmits<{
   close: []
   generate: [id: string]
@@ -116,6 +123,32 @@ async function sendToBoard(asset: Asset): Promise<void> {
   openBoardTab()
 }
 
+const editingLayer = computed(() => {
+  const current = page.value
+  const layer = selected.value
+  if (
+    !current ||
+    !layer ||
+    composition.pageId !== current.id ||
+    props.editingPageId !== current.id ||
+    composition.boardId !== (props.boardId ?? 'default') ||
+    isLayerLocked(current.layers, layer) ||
+    selectedAnnotation.value
+  ) {
+    return undefined
+  }
+  return layer
+})
+function reviewAsset(asset: Asset) {
+  const target = props.workspace ? editingLayer.value : selected.value
+  if (target?.kind === 'image' && target.assetId) {
+    candidateReview.value = {
+      assetId: asset.id,
+      targetLayerId: target.id,
+      sourceAssetId: target.assetId,
+    }
+  }
+}
 function menu(event: MouseEvent, asset: Asset): void {
   inspectedId.value = asset.id
   const items: MenuItem[] = [
@@ -148,7 +181,48 @@ function menu(event: MouseEvent, asset: Asset): void {
         },
       ],
     })
+    const panel = editingLayer.value?.kind === 'panel' ? editingLayer.value : undefined
     items.push(
+      {
+        label: '设为采用版',
+        disabled: asset.adopted || state.value?.busy,
+        run: () => execute({ type: 'asset.update', id: asset.id, patch: { adopted: true } }),
+      },
+      {
+        label: '绑定为当前格参考',
+        disabled:
+          !panel ||
+          scope.value !== 'reference' ||
+          state.value?.busy ||
+          panel.referenceIds.includes(asset.id),
+        run: () => {
+          if (panel && editingLayer.value?.id === panel.id) {
+            bindReference(asset)
+          }
+        },
+      },
+      {
+        label: '黑白铺入当前格',
+        disabled: !panel || state.value?.busy,
+        run: () => {
+          if (panel && editingLayer.value?.id === panel.id) {
+            return placeAsset(
+              asset,
+              panel,
+              asset.referenceViews?.find((view) => view.id === viewId.value),
+              true,
+            )
+          }
+        },
+      },
+      {
+        label: '与当前画稿对比审图',
+        disabled:
+          editingLayer.value?.kind !== 'image' ||
+          state.value?.busy ||
+          editingLayer.value.assetId === asset.id,
+        run: () => reviewAsset(asset),
+      },
       {
         label: scope.value === 'work' ? '加入全局素材' : '移至本画布',
         disabled: state.value?.busy,
@@ -156,13 +230,8 @@ function menu(event: MouseEvent, asset: Asset): void {
       },
       { label: '导出 PNG', run: () => exportAsset(asset) },
     )
-    if (cleanupCandidates().includes(asset.id)) {
-      items.push({
-        label: '清理未引用工作图…',
-        danger: true,
-        disabled: state.value?.busy,
-        run: prune,
-      })
+    if (scope.value === 'work') {
+      items.push(workAssetCleanupItem())
     }
     openMenu(event, items)
     return
@@ -178,13 +247,7 @@ function menu(event: MouseEvent, asset: Asset): void {
     {
       label: '与当前画稿比较',
       disabled: selected.value?.kind !== 'image' || state.value?.busy,
-      run: () => {
-        candidateReview.value = {
-          assetId: asset.id,
-          targetLayerId: selected.value?.id,
-          sourceAssetId: selected.value?.assetId,
-        }
-      },
+      run: () => reviewAsset(asset),
     },
     {
       label: '设为采用版',
@@ -194,40 +257,6 @@ function menu(event: MouseEvent, asset: Asset): void {
   ])
 }
 
-function cleanupCandidates() {
-  const project = state.value?.project
-  if (!project) {
-    return []
-  }
-  // The host also checks undo/redo snapshots before removing anything.
-  const used = new Set<string>()
-  JSON.stringify(
-    [project.pages, project.board, project.boards, project.generations],
-    (_key, value) => {
-      if (typeof value === 'string') {
-        used.add(value)
-      }
-      return value
-    },
-  )
-  return project.assets
-    .filter((asset) => !used.has(asset.id) && !isReference(project, asset))
-    .map((asset) => asset.id)
-}
-async function prune() {
-  if (!window.confirm('清理整个工程中未引用的工作图？撤销历史所需的素材会保留。')) {
-    return
-  }
-  await run(async () => {
-    const result = await window.chiyo.pruneUnusedAssets()
-    state.value = result.state
-    if (result.removed) {
-      notifyUndo('已清理 ' + result.removed + ' 张工作图')
-    } else {
-      notice.value = '没有可清理的工作图'
-    }
-  })
-}
 async function exportAsset(asset: Asset) {
   await run(async () => {
     const png = await inlineAsset(assetUrl(asset.id))
@@ -249,9 +278,7 @@ function blankMenu(event: MouseEvent) {
       },
     },
   ]
-  if (cleanupCandidates().length) {
-    entries.push({ label: '清理未引用工作图…', disabled: state.value?.busy, run: prune })
-  }
+  entries.push(workAssetCleanupItem())
   if (props.workspace) {
     entries.push({ label: '收起左侧栏', run: () => emit('close') })
   }
@@ -829,6 +856,11 @@ function importSelected(): void {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   margin: 0;
+}
+
+.asset-entry {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 80px;
 }
 
 .is-workspace .asset-entry {

@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createProject, type Asset } from '../src/shared/model'
+import { linkedScriptPages } from '../src/renderer/src/editor'
+import { resolveStoryAnchor, storyLinkIssue } from '../src/shared/story-links'
 import { applyAction } from '../src/shared/actions'
 import { parseStory, scriptPages, splitScriptShot } from '../src/shared/story-layout'
 test('中文原文保留，重句能按顺序拆镜，分页、右读顺序及角色引用可直接进入工程', () => {
@@ -51,4 +53,37 @@ test('中文原文保留，重句能按顺序拆镜，分页、右读顺序及�
   assert.equal(inserted.activePageId, result[0].id)
   assert.throws(() => applyAction(project, { ...action, pages: [result[0], result[0]] }), /重复/)
   assert.equal(project.pages.length, 1)
+})
+
+test('整话批量建页保留每个镜头和重句的原文位置，翻页不打断绑定', () => {
+  const project = createProject()
+  const paper = project.pages[0]
+  const shots = parseStory('开门。“ 好 ”“好”\n\n她回头。\n\n「好」')
+  shots[2].pageBreakBefore = true
+  for (const direction of ['rtl', 'ltr'] as const) {
+    const pages = linkedScriptPages(shots, paper, 4, direction)
+    assert.equal(pages.length, 2)
+    const panels = pages[0].layers.filter((layer) => layer.kind === 'panel')
+    assert.equal(panels[0].x > panels[1].x, direction === 'rtl')
+    const result = applyAction(project, {
+      type: 'pages.insert',
+      pages,
+      anchor: { id: paper.id, side: 'after' },
+    })
+    assert.equal(result.revision, project.revision + 1)
+    for (const page of result.pages.slice(1)) {
+      assert.deepEqual(
+        new Set(page.storyLinks?.map((link) => link.targetId)),
+        new Set(page.layers.map((layer) => layer.id)),
+      )
+      for (const link of page.storyLinks ?? []) {
+        assert.equal(resolveStoryAnchor(page.story!, link.anchor), link.anchor.at)
+        assert.equal(storyLinkIssue(page, link), '')
+      }
+    }
+    assert.deepEqual(
+      pages[0].storyLinks?.filter((link) => link.mode === 'literal').map((link) => link.anchor.at),
+      [5, 9],
+    )
+  }
 })

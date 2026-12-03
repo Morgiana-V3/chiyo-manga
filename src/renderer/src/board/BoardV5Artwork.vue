@@ -200,6 +200,7 @@ const status = computed(() => {
   padding: 2px;
   border-radius: inherit;
   pointer-events: none;
+  contain: layout paint;
   container-type: size;
   mask:
     linear-gradient(#000 0 0) content-box,
@@ -222,7 +223,8 @@ const status = computed(() => {
     #9b9abc 80%,
     transparent 94%
   );
-  animation: vfive-spin 2.4s linear infinite;
+  will-change: transform;
+  animation: vfive-spin var(--motion-spin) linear infinite;
 }
 
 @keyframes vfive-spin {
@@ -233,6 +235,7 @@ const status = computed(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .vfive-ring::before {
+    will-change: auto;
     animation: none;
   }
 }

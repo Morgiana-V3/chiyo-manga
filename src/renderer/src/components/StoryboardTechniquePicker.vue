@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { useAnimatedDialog } from '../backdrop-close'
+import { computed, nextTick, ref, toRaw, watch } from 'vue'
 import { Clapperboard, Search, X } from 'lucide-vue-next'
 import type { Layer, Page } from '../../../shared/model'
 import { isLayerLocked } from '../../../shared/layers'
@@ -19,6 +20,20 @@ import {
   type StoryboardTechnique,
   type TechniqueLayout,
 } from '../../../shared/storyboard-techniques'
+
+import {
+  capturePanelTemplate,
+  savedPanelTemplateSchema,
+  templateIds,
+  templateNames,
+  type SavedPanelTemplate,
+} from '../../../shared/panel-templates'
+import { applyTemplate } from '../../../shared/panel-actions'
+import { findCanvasBoard } from '../../../shared/board'
+import { pasteOffset } from '../board/geometry'
+import { composition } from '../board/composition-context'
+import { cloneEditorSnapshot, execute, state, error } from '../editor'
+import ManuscriptThumbnail from './ManuscriptThumbnail.vue'
 
 type Beat = StoryboardTechnique['beats'][number]
 type Mode = 'create' | 'apply' | 'new'
@@ -67,8 +82,157 @@ const layoutOptions: { id: TechniqueLayout; name: string; min: number; max: numb
   { id: 'inset', name: '主格加插格', min: 2, max: 2 },
   { id: 'vertical-span', name: '纵格跨行', min: 3, max: 3 },
   { id: 'diagonal', name: '斜格并列', min: 2, max: 3 },
+  { id: 'diagonal-strips', name: '平行斜格', min: 2, max: 6 },
+  { id: 'spread', name: '跨页通栏与双格', min: 3, max: 3 },
+  { id: 'overlap', name: '格框叠置', min: 2, max: 2 },
+  { id: 'portrait-sidebar', name: '全身像与旁格', min: 4, max: 4 },
+  { id: 'serpentine', name: '蛇形四格', min: 4, max: 4 },
   { id: 'pause', name: '留白停顿', min: 2, max: 6 },
 ]
+const section = ref<'techniques' | 'templates'>('techniques')
+const templateError = ref('')
+const templateId = ref<string>('')
+const templateMode = ref<'overlay' | 'remap' | 'new'>('overlay')
+const templateKey = 'chiyo.panel-templates'
+const templateName = ref('')
+const templateGutters = ref<{ gutterH?: number; gutterV?: number }>({})
+function setTemplateGutter(axis: 'gutterH' | 'gutterV', event: Event) {
+  const value = (event.target as HTMLInputElement).valueAsNumber
+  templateGutters.value[axis] = Number.isFinite(value)
+    ? Math.max(0, Math.min(100, value))
+    : undefined
+}
+function storedTemplates(): SavedPanelTemplate[] {
+  try {
+    const values: unknown = JSON.parse(localStorage.getItem(templateKey) ?? '[]')
+    if (Array.isArray(values)) {
+      return values.slice(0, 30).flatMap((value) => {
+        const parsed = savedPanelTemplateSchema.safeParse(value)
+        return parsed.success ? [parsed.data] : []
+      })
+    }
+  } catch {
+    return []
+  }
+  return []
+}
+const templates = ref<SavedPanelTemplate[]>([])
+function saveTemplate() {
+  const target = props.page
+  if (!target || !templateName.value.trim()) {
+    return
+  }
+  try {
+    const template = capturePanelTemplate(target, templateName.value)
+    const collection = [
+      ...templates.value.filter((entry) => entry.name !== template.name),
+      template,
+    ]
+    if (collection.length > 30) {
+      throw new Error('最多保存 30 个分镜模板，请先移除一个')
+    }
+    localStorage.setItem(templateKey, JSON.stringify(collection))
+    templates.value = collection
+    templateId.value = template.id
+    templateName.value = ''
+    templateError.value = ''
+  } catch (failure) {
+    templateError.value = failure instanceof Error ? failure.message : String(failure)
+  }
+}
+function removeTemplate(id: string) {
+  const collection = templates.value.filter((template) => template.id !== id)
+  localStorage.setItem(templateKey, JSON.stringify(collection))
+  templates.value = collection
+}
+
+const templateOptions = computed(() => [
+  ...templates.value.map((template) => ({
+    id: template.id,
+    label: template.name,
+    choice: toRaw(template),
+  })),
+  ...templateIds.map((id) => ({ id, label: templateNames[id], choice: id })),
+])
+const chosenTemplate = computed(
+  () =>
+    templateOptions.value.find((entry) => entry.id === templateId.value) ??
+    templateOptions.value[0],
+)
+const templatePreview = computed(() => {
+  if (!isOpen.value || section.value !== 'templates' || !chosenTemplate.value) {
+    return
+  }
+  const source = props.page
+  const { width, height, dpi, margin, printRenderer } = source
+  const previewPage: Page =
+    templateMode.value === 'new'
+      ? {
+          id: crypto.randomUUID(),
+          name: chosenTemplate.value.label,
+          width,
+          height,
+          dpi,
+          margin,
+          printRenderer,
+          layers: [],
+        }
+      : cloneEditorSnapshot(source)
+  const action = {
+    type: 'panel.apply-template' as const,
+    pageId: previewPage.id,
+    templateId: chosenTemplate.value.choice,
+    mode: templateMode.value === 'remap' ? ('remap' as const) : ('overlay' as const),
+    gap: composition.splitGap,
+    ...templateGutters.value,
+  }
+  try {
+    applyTemplate(previewPage, action)
+    return { page: previewPage, action }
+  } catch (failure) {
+    return { error: failure instanceof Error ? failure.message : String(failure) }
+  }
+})
+async function submitTemplate() {
+  const preview = templatePreview.value
+  if (!preview?.page || !state.value || props.busy || props.page.id !== composition.pageId) {
+    return
+  }
+  if (templateMode.value === 'new') {
+    const boardId = composition.boardId === 'default' ? undefined : composition.boardId
+    const board = findCanvasBoard(state.value.project, boardId)
+    const item = board?.items.find((entry) => entry.id === composition.itemId)
+    if (!board || !item) {
+      return
+    }
+    const { offsetX, offsetY } = pasteOffset([item], board.items, item.width + 32, 0)
+    await execute(
+      {
+        type: 'page.add',
+        activate: false,
+        page: preview.page,
+        anchor: { id: props.page.id, side: 'after' },
+        boardPlacement: {
+          boardId,
+          id: crypto.randomUUID(),
+          width: item.width,
+          height: item.height,
+          x: item.x + offsetX,
+          y: item.y + offsetY,
+          z: Math.min(100000, Math.max(...board.items.map((entry) => entry.z)) + 1),
+        },
+      },
+      props.revision,
+    )
+  } else {
+    await execute(preview.action, props.revision)
+  }
+  if (error.value) {
+    templateError.value = error.value
+  } else {
+    close()
+  }
+}
 const mode = ref<Mode>('create')
 const requestedStep = ref(0)
 const startId = ref('')
@@ -156,6 +320,10 @@ function readPage() {
 }
 async function open() {
   if (isOpen.value || props.busy) return
+  section.value = 'techniques'
+  templates.value = storedTemplates()
+  templateError.value = ''
+  templateMode.value = 'overlay'
   group.value = ''
   query.value = ''
   selectedId.value = storyboardTechniques[0]?.id ?? ''
@@ -171,11 +339,10 @@ async function open() {
   dialog.value?.showModal()
   search.value?.focus()
 }
-function close() {
-  dialog.value?.close()
+const close = useAnimatedDialog(dialog, () => {
   isOpen.value = false
   void nextTick(() => trigger.value?.focus({ preventScroll: true }))
-}
+})
 defineExpose({ open, close })
 watch(
   () => current.value?.id,
@@ -245,12 +412,25 @@ function previewNumber(layer: Layer) {
       @wheel.stop
     >
       <header class="picker-heading">
-        <h2>分镜技法</h2>
+        <nav aria-label="分镜工具">
+          <button
+            :aria-pressed="section === 'techniques'"
+            @click="section = 'techniques'"
+          >
+            分镜技法
+          </button>
+          <button
+            :aria-pressed="section === 'templates'"
+            @click="section = 'templates'"
+          >
+            自定义模板
+          </button>
+        </nav>
         <button
           type="button"
           aria-label="关闭分镜技法"
           :disabled="busy"
-          @click="close"
+          @click="close()"
         >
           <X
             :size="18"
@@ -258,7 +438,71 @@ function previewNumber(layer: Layer) {
           />
         </button>
       </header>
-      <div class="picker-body">
+      <div
+        v-if="section === 'templates'"
+        class="picker-body"
+      >
+        <aside class="template-browser">
+          <form
+            class="template-save"
+            @submit.prevent="saveTemplate"
+          >
+            <input
+              v-model="templateName"
+              aria-label="模板名称"
+              placeholder="模板名称"
+              maxlength="80"
+            />
+            <button
+              :disabled="
+                busy || !templateName.trim() || !page.layers.some((layer) => layer.kind === 'panel')
+              "
+            >
+              保存本页格框
+            </button>
+          </form>
+          <h3>已保存模板</h3>
+          <p v-if="!templates.length">暂无自定义模板</p>
+          <div
+            v-for="entry in templates"
+            :key="entry.id"
+            class="template-row"
+          >
+            <button
+              :aria-pressed="chosenTemplate.id === entry.id"
+              @click="templateId = entry.id"
+            >
+              {{ entry.name }}
+            </button>
+            <button
+              :aria-label="'删除模板 ' + entry.name"
+              @click="removeTemplate(entry.id)"
+            >
+              删除
+            </button>
+          </div>
+          <h3>内置模板</h3>
+          <button
+            v-for="id in templateIds"
+            :key="id"
+            :aria-pressed="chosenTemplate.id === id"
+            @click="templateId = id"
+          >
+            {{ templateNames[id] }}
+          </button>
+        </aside>
+        <div class="template-preview">
+          <ManuscriptThumbnail
+            v-if="templatePreview?.page && state"
+            :page="templatePreview.page"
+            :assets="state.project.assets"
+          />
+        </div>
+      </div>
+      <div
+        v-else
+        class="picker-body"
+      >
         <aside class="technique-browser">
           <div class="technique-filters">
             <label class="search-field">
@@ -464,7 +708,51 @@ function previewNumber(layer: Layer) {
           </details>
         </section>
       </div>
-      <footer class="picker-footer">
+      <footer
+        v-if="section === 'templates'"
+        class="picker-footer"
+      >
+        <div class="apply-controls">
+          <label
+            v-for="(label, axis) in { gutterH: '横向格缝', gutterV: '纵向格缝' }"
+            :key="axis"
+          >
+            {{ label }} (px)
+            <input
+              type="number"
+              min="0"
+              max="100"
+              :value="templateGutters[axis] ?? composition.splitGap"
+              @input="setTemplateGutter(axis, $event)"
+            />
+          </label>
+          <select
+            v-model="templateMode"
+            aria-label="模板应用方式"
+          >
+            <option value="overlay">仅加分镜线</option>
+            <option value="remap">等比映射旧格</option>
+            <option value="new">用模板新建页</option>
+          </select>
+          <button
+            class="primary"
+            :disabled="busy || !templatePreview?.page"
+            @click="submitTemplate"
+          >
+            套用模板
+          </button>
+        </div>
+        <p
+          v-if="templateError || templatePreview?.error"
+          role="alert"
+        >
+          {{ templateError || templatePreview?.error }}
+        </p>
+      </footer>
+      <footer
+        v-else
+        class="picker-footer"
+      >
         <div class="apply-controls">
           <label
             >应用位置
@@ -605,6 +893,44 @@ function previewNumber(layer: Layer) {
     background: transparent;
     border-color: transparent;
   }
+}
+
+.template-browser {
+  overflow: auto;
+  padding: 12px;
+}
+
+.template-browser h3 {
+  font-size: 13px;
+}
+
+.template-save,
+.template-row {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.template-save input,
+.template-row :where(button:first-child) {
+  flex: 1;
+  min-width: 0;
+}
+
+.template-preview {
+  min-height: 0;
+  padding: 12px;
+  background: var(--surface-raised);
+}
+
+.apply-controls input[type='number'] {
+  width: 60px;
+}
+
+.picker-heading :where(nav button[aria-pressed='true']),
+.template-browser :where(button[aria-pressed='true']) {
+  background: var(--surface-raised);
+  color: var(--accent);
 }
 
 .picker-body {

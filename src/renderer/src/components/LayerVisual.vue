@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { defaultMotion, motionPath } from '../../../shared/motion-lines'
+import {
+  defaultMotion,
+  motionPath,
+  effectLinePath,
+  toneTile,
+  toneGradient,
+} from '../../../shared/motion-lines'
 import { computed, useId } from 'vue'
 import type { Layer } from '../../../shared/model'
 import { panelPoints } from '../../../shared/panel-geometry'
@@ -11,18 +17,9 @@ import ImageArtwork from './ImageArtwork.vue'
 const props = defineProps<{ layer: Layer; pass?: import('../../../shared/layers').ArtworkPass }>()
 const toneId = 'tone-' + useId()
 const toneMaskId = toneId + '-mask'
-const tone = computed(() => {
-  const layer = props.layer
-  const spacing = layer.toneSpacing ?? 10
-  if (layer.toneDensity != null) {
-    return {
-      spacing,
-      radius: spacing * Math.sqrt(layer.toneDensity / Math.PI),
-      center: spacing / 2,
-    }
-  }
-  return { spacing, radius: layer.toneRadius ?? 2, center: spacing * 0.3 }
-})
+const tone = computed(() => toneTile(props.layer))
+const fade = computed(() => toneGradient(props.layer))
+const lines = computed(() => effectLinePath(props.layer))
 const toneMaskPath = computed(() => {
   const { toneMask, width, height } = props.layer
   if (!toneMask) {
@@ -32,25 +29,6 @@ const toneMaskPath = computed(() => {
   return (
     outside + 'M' + toneMask.points.map(([x, y]) => x * width + ' ' + y * height).join('L') + 'Z'
   )
-})
-const rays = computed(() => {
-  const l = props.layer
-  if (l.kind !== 'effect' || l.effect !== 'focus') return []
-  const [cx, cy] = l.focusCenter ?? [0.5, 0.5]
-  return Array.from({ length: 50 }, (_, i) => {
-    const angle = ((i + 1) * Math.PI) / 25
-    const x = 0.5 + Math.cos(angle) / 2
-    const y = 0.5 + Math.sin(angle) / 2
-    const dx = x - cx
-    const dy = y - cy
-    const t = Math.min(1, (l.focusRadius ?? 0.22) / Math.max(1e-9, Math.hypot(dx, dy)))
-    return {
-      x1: (cx + t * dx) * l.width,
-      y1: (cy + t * dy) * l.height,
-      x2: x * l.width,
-      y2: y * l.height,
-    }
-  })
 })
 const strokePoints = computed(() => props.layer.points.map((point) => point.join(',')).join(' '))
 </script>
@@ -113,18 +91,72 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
       <defs v-if="layer.effect === 'tone'">
         <pattern
           :id="toneId"
-          :width="tone.spacing"
-          :height="tone.spacing"
+          :width="tone.size"
+          :height="tone.size"
           patternUnits="userSpaceOnUse"
           :patternTransform="layer.toneAngle ? 'rotate(' + layer.toneAngle + ')' : undefined"
         >
+          <rect
+            v-if="layer.pattern === 'lines'"
+            :width="tone.size"
+            :height="tone.lineWidth"
+            :fill="layer.fill"
+          />
+          <g
+            v-else-if="layer.pattern === 'sand'"
+            :fill="layer.fill"
+          >
+            <circle
+              v-for="(grain, index) in tone.grains"
+              :key="index"
+              :cx="grain.x"
+              :cy="grain.y"
+              :r="grain.r"
+            />
+          </g>
           <circle
+            v-else
             :cx="tone.center"
             :cy="tone.center"
             :r="tone.radius"
             :fill="layer.fill"
           />
         </pattern>
+        <template v-if="layer.gradient">
+          <linearGradient
+            :id="toneId + '-fade'"
+            gradientUnits="userSpaceOnUse"
+            :x1="fade.x1"
+            :y1="fade.y1"
+            :x2="fade.x2"
+            :y2="fade.y2"
+          >
+            <stop
+              offset="0"
+              stop-color="white"
+              :stop-opacity="fade.start"
+            />
+            <stop
+              offset="1"
+              stop-color="white"
+              :stop-opacity="fade.end"
+            />
+          </linearGradient>
+          <mask
+            :id="toneId + '-gradient'"
+            maskUnits="userSpaceOnUse"
+            x="0"
+            y="0"
+            :width="layer.width"
+            :height="layer.height"
+          >
+            <rect
+              :width="layer.width"
+              :height="layer.height"
+              :fill="'url(#' + toneId + '-fade)'"
+            />
+          </mask>
+        </template>
         <clipPath
           v-if="toneMaskPath"
           :id="toneMaskId"
@@ -140,6 +172,7 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
         :width="layer.width"
         :height="layer.height"
         :fill="'url(#' + toneId + ')'"
+        :mask="layer.gradient ? 'url(#' + toneId + '-gradient)' : undefined"
         :clip-path="toneMaskPath ? 'url(#' + toneMaskId + ')' : undefined"
       />
       <svg
@@ -160,31 +193,17 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
           :fill="layer.fill"
         />
       </svg>
-      <g
-        v-else-if="layer.effect === 'speed'"
-        :stroke="layer.fill"
-        :stroke-width="layer.strokeWidth"
-      >
-        <line
-          v-for="index in 25"
-          :key="index"
-          :x1="(index % 4) * 15"
-          :y1="(index * layer.height) / 26"
-          :x2="layer.width"
-          :y2="(index * layer.height) / 26"
-        />
-      </g>
-      <g
+      <svg
         v-else
-        :stroke="layer.fill"
-        :stroke-width="layer.strokeWidth"
+        :width="layer.width"
+        :height="layer.height"
+        overflow="hidden"
       >
-        <line
-          v-for="(ray, i) in rays"
-          :key="i"
-          v-bind="ray"
+        <path
+          :d="lines"
+          :fill="layer.fill"
         />
-      </g>
+      </svg>
     </template>
     <SoundVisual
       v-if="layer.kind === 'text' && layer.soundCurve"

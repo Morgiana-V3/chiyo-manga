@@ -57,7 +57,9 @@ export function useAnimatedDialog(dialog: Ref<HTMLDialogElement | undefined>, on
     function finish() {
       clearTimeout(timer)
       listeners?.abort()
+      listeners = undefined
       element?.close()
+      element?.classList.remove('is-closing')
       afterClose()
     }
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -74,7 +76,8 @@ export function useAnimatedDialog(dialog: Ref<HTMLDialogElement | undefined>, on
       { signal: listeners.signal },
     )
     element.classList.add('is-closing')
-    timer = setTimeout(finish, 200)
+    const durationMs = parseFloat(getComputedStyle(element).transitionDuration) * 1000
+    timer = setTimeout(finish, durationMs + 50)
   }
   onUnmounted(() => {
     clearTimeout(timer)

@@ -2,9 +2,12 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { Frame, Image, ListTree, Type } from 'lucide-vue-next'
 
+import { elementTypeLabels as labels, type CanvasItem } from '../board/board-items'
+import GptBlossom from '../board/GptBlossom.vue'
+import NovelAiQuill from '../board/NovelAiQuill.vue'
 interface CanvasElement {
   id: string
-  kind: 'image' | 'page' | 'text'
+  kind: CanvasItem['kind']
   name: string
   thumbnailUrl?: string
   meta?: string
@@ -20,12 +23,17 @@ const query = ref('')
 const open = ref(false)
 const index = ref(0)
 const listId = `canvas-elements-${useId()}`
-const icons = { image: Image, page: Frame, text: Type } as const
-const labels = { image: '图片', page: '构图', text: '文字' }
+const icons = {
+  image: Image,
+  page: Frame,
+  text: Type,
+  'nai-v5': NovelAiQuill,
+  'gpt-image': GptBlossom,
+} as const
 const filtered = computed(() => {
   const terms = query.value.toLocaleLowerCase().trim().split(/\s+/)
   return props.elements.filter((element) => {
-    const text = `${element.name} ${labels[element.kind]}`.toLocaleLowerCase()
+    const text = `${element.name} ${element.kind} ${labels[element.kind]}`.toLocaleLowerCase()
     return terms.every((term) => text.includes(term))
   })
 })
@@ -197,7 +205,7 @@ onUnmounted(() => window.removeEventListener('pointerdown', onOutsidePointer, tr
             @click="select(element.id)"
           >
             <img
-              v-if="element.thumbnailUrl"
+              v-if="element.thumbnailUrl && element.kind === 'image'"
               class="navigator-thumb"
               :src="element.thumbnailUrl"
               alt=""

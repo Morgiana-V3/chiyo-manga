@@ -8,6 +8,7 @@ import {
   printSettings,
   type ManuscriptExportSettings,
 } from '../../../shared/print-edition'
+import { colorStats, residualCount } from '../../../shared/gray-edition'
 import { preflight } from '../../../shared/preflight'
 import { isLayerVisible, resolvedArtwork } from '../../../shared/layers'
 import { imageViewport } from '../../../shared/regions'
@@ -81,6 +82,67 @@ async function previewRaster() {
     rasterBusy.value = false
   }
 }
+const grayWarnings = ref<string[]>([])
+const grayProgress = ref('')
+const grayFailure = ref('')
+watch(
+  [
+    () => settings.value.gray,
+    () => settings.value.first,
+    () => settings.value.last,
+    () => project.value?.revision,
+    () => project.value?.id,
+  ],
+  async ([gray], _, onCleanup) => {
+    let canceled = false
+    onCleanup(() => {
+      canceled = true
+    })
+    grayWarnings.value = []
+    grayFailure.value = ''
+    grayProgress.value = ''
+    if (!gray || !selectedPages.value.length) {
+      return
+    }
+    const first = settings.value.first
+    const batch = selectedPages.value
+    try {
+      for (const [index, page] of batch.entries()) {
+        grayProgress.value = '正在检查残色 · P' + (first + index)
+        const url = await renderWorkspacePage(batch, page.id)
+        if (canceled) {
+          return
+        }
+        const image = new Image()
+        image.src = url
+        await image.decode()
+        if (canceled) {
+          return
+        }
+        const canvas = new OffscreenCanvas(page.width, page.height)
+        const context = canvas.getContext('2d', { willReadFrequently: true })!
+        context.drawImage(image, 0, 0)
+        const count = residualCount(
+          colorStats(context.getImageData(0, 0, page.width, page.height).data),
+          0,
+        )
+        if (count) {
+          grayWarnings.value.push(
+            'P' + (first + index) + ' · 原稿含 ' + count + ' 个非纯灰像素，导出时转为灰度',
+          )
+        }
+      }
+    } catch (cause) {
+      if (!canceled) {
+        grayFailure.value = '残色预检失败：' + String(cause)
+      }
+    } finally {
+      if (!canceled) {
+        grayProgress.value = ''
+      }
+    }
+  },
+)
 const checked = computed(() => {
   const options = manuscriptExportSettings.safeParse(settings.value)
   if (
@@ -90,7 +152,7 @@ const checked = computed(() => {
   ) {
     return { message: '请填写有效的页范围和出稿参数', warnings: [] }
   }
-  const warnings: string[] = []
+  const warnings = [...grayWarnings.value]
   if (settings.value.format === 'pdf') {
     try {
       for (const [index, page] of selectedPages.value.entries()) {
@@ -151,7 +213,7 @@ function savePreset() {
 async function exportPages() {
   const options = checked.value.options
   const current = project.value
-  if (!current || !options || exporting.value) {
+  if (!current || !options || exporting.value || grayProgress.value || grayFailure.value) {
     return
   }
   if (
@@ -319,6 +381,12 @@ onMounted(() => {
         class="export-check"
         aria-label="出稿预检"
       >
+        <p
+          v-if="grayProgress || grayFailure"
+          role="status"
+        >
+          {{ grayProgress || grayFailure }}
+        </p>
         <strong>所选页面 · {{ issues.length + checked.warnings.length }} 项提示</strong>
         <ul v-if="issues.length || checked.warnings.length">
           <li
@@ -393,7 +461,9 @@ onMounted(() => {
         <button
           type="submit"
           class="primary"
-          :disabled="!checked.options || exporting || state?.busy"
+          :disabled="
+            !checked.options || exporting || state?.busy || !!grayProgress || !!grayFailure
+          "
         >
           {{ exporting ? '正在出稿…' : '导出 ' + settings.format.toUpperCase() }}
         </button>

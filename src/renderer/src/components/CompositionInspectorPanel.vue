@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick, onUnmounted } from 'vue'
 import { Eye, EyeOff, LockKeyhole, UnlockKeyhole, PanelRightClose } from 'lucide-vue-next'
 import { isLayerLocked, isLayerVisible } from '../../../shared/layers'
 import type { Layer } from '../../../shared/model'
+import { lineSettings } from '../../../shared/motion-lines'
 import { panelVertices } from '../../../shared/panel-geometry'
 import { storyboardTechniques } from '../../../shared/storyboard-techniques'
 import { composition } from '../board/composition-context'
 import type { EditingComposition } from '../board/board-items'
 import {
   createAnnotationAt,
+  previewLayer,
+  commitLayerPreview,
+  clearLayerPreview,
   notice,
   run,
   execute,
@@ -94,6 +98,11 @@ function rememberInput(e: FocusEvent) {
 }
 function cancelInput(e: KeyboardEvent) {
   const input = e.target
+  if (input instanceof HTMLInputElement && input.type === 'range') {
+    clearLayerPreview()
+    input.blur()
+    return
+  }
   if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
     input.value = previousInput
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -144,6 +153,95 @@ async function exportPng(panel?: Layer, includeBreakout = false) {
   })
 }
 
+const lineEffect = computed(
+  () => layer.value?.kind === 'effect' && ['speed', 'focus'].includes(layer.value.effect),
+)
+const effectOptions = [
+  { value: 'tone', label: '网点' },
+  { value: 'speed', label: '速度线' },
+  { value: 'focus', label: '集中线' },
+  { value: 'action', label: '动作线' },
+] as const
+const patternOptions = [
+  { value: 'dots', label: '圆点' },
+  { value: 'lines', label: '排线' },
+  { value: 'sand', label: '砂目' },
+] as const
+const effectSliders = computed(() => {
+  const target = layer.value
+  if (!target || target.kind !== 'effect') {
+    return []
+  }
+  if (target.effect === 'tone' && target.gradient) {
+    return [
+      {
+        key: 'gradientAngle',
+        label: '渐变角度',
+        min: -180,
+        max: 180,
+        step: 1,
+        value: target.gradientAngle ?? 0,
+      },
+      {
+        key: 'gradientStart',
+        label: '起点浓度',
+        min: 0,
+        max: 1,
+        step: 0.01,
+        value: target.gradientStart ?? 1,
+      },
+      {
+        key: 'gradientEnd',
+        label: '终点浓度',
+        min: 0,
+        max: 1,
+        step: 0.01,
+        value: target.gradientEnd ?? 0,
+      },
+    ] as const
+  }
+  if (!lineEffect.value) {
+    return []
+  }
+  const settings = lineSettings(target)
+  const direction =
+    target.effect === 'speed'
+      ? [{ key: 'angle', label: '角度', min: -180, max: 180, step: 1, value: settings.angle }]
+      : [
+          { key: 'centerX', label: '中心 X', min: 0, max: 1, step: 0.01, value: settings.centerX },
+          { key: 'centerY', label: '中心 Y', min: 0, max: 1, step: 0.01, value: settings.centerY },
+          {
+            key: 'innerRadius',
+            label: '中心留白',
+            min: 0,
+            max: 0.49,
+            step: 0.01,
+            value: settings.innerRadius,
+          },
+        ]
+  return [
+    ...direction,
+    { key: 'density', label: '条数', min: 2, max: 240, step: 1, value: settings.density },
+    { key: 'strokeWidth', label: '线宽', min: 0, max: 40, step: 0.25, value: target.strokeWidth },
+    { key: 'variance', label: '参差', min: 0, max: 1, step: 0.01, value: settings.variance },
+    { key: 'taper', label: '锥度', min: 0, max: 1, step: 0.01, value: settings.taper },
+  ]
+})
+
+function adjustSlider(patch: Partial<Layer>, commit = false) {
+  if (!layer.value || !activePage.value || disabled.value || locked.value) {
+    return
+  }
+  if (commit) {
+    void commitLayerPreview(activePage.value.id, layer.value.id, patch)
+  } else {
+    previewLayer(layer.value.id, patch)
+  }
+}
+function adjustOpacity(event: Event, commit = false) {
+  adjustSlider({ opacity: Number(valueOf(event)) / 100 }, commit)
+}
+onUnmounted(clearLayerPreview)
 function patch(patch: Partial<Layer>): void {
   const target = layer.value
   if (!props.editing || !target || disabled.value || parentLocked.value) {
@@ -179,7 +277,7 @@ function changeFont(event: Event): void {
       v-if="show && activePage"
       ref="sidebar"
       class="composition-inspector"
-      :style="{ right: right + 'px' }"
+      :style="{ translate: -right + 'px 0' }"
       aria-label="构图属性"
       @focusin="rememberInput"
       @keydown.esc.stop.prevent="cancelInput"
@@ -315,11 +413,59 @@ function changeFont(event: Event): void {
               :layer="textLayer"
               :page-id="activePage.id"
             />
+            <label v-if="textLayer?.vertical"
+              ><input
+                type="checkbox"
+                :checked="textLayer.compactPunctuation"
+                @change="patch({ compactPunctuation: !textLayer.compactPunctuation })"
+              />挤压竖排点号</label
+            >
+            <label v-if="lineEffect"
+              >效果层<AppSelect
+                :model-value="layer.effect"
+                :options="effectOptions"
+                @update:model-value="patch({ effect: $event })"
+            /></label>
             <ArtLayerInspector
+              v-else
+              :key="layer.id"
               :item-id="editing?.itemId"
               :layer="layer"
               :page="activePage"
             />
+            <template v-if="layer.kind === 'effect' && layer.effect === 'tone'">
+              <label
+                >纹理<AppSelect
+                  :model-value="layer.pattern ?? 'dots'"
+                  :options="patternOptions"
+                  @update:model-value="patch({ pattern: $event })"
+              /></label>
+              <label
+                ><input
+                  type="checkbox"
+                  :checked="layer.gradient"
+                  @change="patch({ gradient: !layer.gradient })"
+                />渐变网点</label
+              >
+            </template>
+            <label
+              v-for="field in effectSliders"
+              :key="layer.id + field.key"
+              class="effect-slider"
+            >
+              <span>{{ field.label }}</span
+              ><input
+                type="range"
+                :min="field.min"
+                :max="field.max"
+                :step="field.step"
+                :value="field.value"
+                @input="adjustSlider({ [field.key]: Number(valueOf($event)) })"
+                @change="adjustSlider({ [field.key]: Number(valueOf($event)) }, true)"
+                @pointercancel="clearLayerPreview"
+                @blur="clearLayerPreview"
+              /><output>{{ field.value }}</output>
+            </label>
             <BalloonInspector
               v-if="layer.kind === 'balloon' && editing"
               :layer="layer"
@@ -470,15 +616,27 @@ function changeFont(event: Event): void {
               导出含出格部分
             </button>
           </div>
+          <label
+            ><input
+              type="checkbox"
+              :checked="layer.draft"
+              :disabled="disabled || locked"
+              @change="patch({ draft: !layer.draft })"
+            />草稿层（不导出）</label
+          >
           <label class="composition-opacity">
             <span>不透明度</span>
             <input
+              :key="layer.id"
               type="range"
               min="0"
               max="100"
               :value="Math.round(layer.opacity * 100)"
               :disabled="disabled || locked"
-              @change="patch({ opacity: Number(($event.target as HTMLInputElement).value) / 100 })"
+              @input="adjustOpacity($event)"
+              @pointercancel="clearLayerPreview"
+              @blur="clearLayerPreview"
+              @change="adjustOpacity($event, true)"
             />
             <span>{{ Math.round(layer.opacity * 100) }}%</span>
           </label>
@@ -519,6 +677,7 @@ function changeFont(event: Event): void {
   position: absolute;
   z-index: 8;
   top: 62px;
+  right: 0;
   width: min(282px, 44%);
   max-height: calc(100% - 126px);
   display: flex;
@@ -528,8 +687,8 @@ function changeFont(event: Event): void {
   border-radius: 10px;
   box-shadow: 0 8px 26px #0005;
   transition:
-    right var(--motion-panel) var(--ease-out),
-    opacity var(--motion-fast) ease,
+    translate var(--inspector-position-duration, 200ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity var(--motion-fast) var(--ease-standard),
     transform var(--motion-panel) var(--ease-out);
 }
 
@@ -599,6 +758,22 @@ function changeFont(event: Event): void {
 .composition-text-direction button[aria-pressed='true'] {
   color: var(--accent);
   background: var(--surface-raised);
+}
+
+label.effect-slider {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr) 3em;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.effect-slider input {
+  width: 100%;
+}
+
+.effect-slider output {
+  text-align: right;
 }
 
 .composition-opacity {

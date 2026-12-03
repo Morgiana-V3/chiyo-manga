@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
+import { layoutBalloonText } from '../balloon-text'
+import { fontFamily, fontWeight } from '../../../shared/manga-fonts'
+import { cloneEditorSnapshot } from '../editor'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
 import { reframedMask } from '../../../shared/breakout'
 import { resolvedArtwork } from '../../../shared/layers'
 import { sharedGutters, adjustGutter, type SharedGutter } from '../../../shared/shared-gutter'
@@ -7,7 +10,8 @@ import { imageViewport } from '../../../shared/regions'
 import { annotationHitPanel } from '../../../shared/annotations'
 import { defaultMotion, motionPath } from '../../../shared/motion-lines'
 import { LockKeyhole } from 'lucide-vue-next'
-import { balloonPath, defaultTail } from '../../../shared/balloon-geometry'
+import { dialoguePath, profiledBalloon } from '../../../shared/lettering'
+import { defaultTail } from '../../../shared/balloon-geometry'
 import { makeLayer, type Layer, type Page } from '../../../shared/model'
 import {
   activeRegion,
@@ -22,7 +26,7 @@ import {
   showAnnotations,
   state,
 } from '../editor'
-import { bindingEdge, bindingSafetyWidth } from '../../../shared/book-spreads'
+import { bindingEdge, spineGuide as paperSpineGuide } from '../../../shared/book-spreads'
 import { draftFrame } from '../../../shared/draft-studio'
 import LayerVisual from './LayerVisual.vue'
 import BreakoutEditor from './BreakoutEditor.vue'
@@ -70,6 +74,112 @@ const annotationOverlay = ref<InstanceType<typeof AnnotationOverlay>>()
 const canvas = ref<SVGSVGElement>()
 const viewport = ref<HTMLElement>()
 const preview = ref<Layer>()
+const dialogueInput = ref<HTMLTextAreaElement>()
+const editingText = ref<{
+  pageId: string
+  layerId: string
+  lobe?: number
+  original: string
+  text: string
+}>()
+const editedBalloon = computed(() => {
+  const edit = editingText.value
+  const target = page.value?.layers.find((layer) => layer.id === edit?.layerId)
+  if (!edit || edit.pageId !== page.value?.id || !target) {
+    return
+  }
+  if (edit.lobe === undefined) {
+    return { ...target, text: edit.text }
+  }
+  return {
+    ...target,
+    lobes: target.lobes?.map((lobe, index) =>
+      index === edit.lobe ? { ...lobe, text: edit.text } : lobe,
+    ),
+  }
+})
+const inputBox = computed(() => {
+  const layer = editedBalloon.value
+  const edit = editingText.value
+  if (!layer || !edit) {
+    return
+  }
+  const lobe = edit.lobe === undefined ? undefined : layer.lobes?.[edit.lobe]
+  const box = layoutBalloonText(
+    layer,
+    (lobe?.width ?? 1) * layer.width,
+    (lobe?.height ?? 1) * layer.height,
+    edit.text,
+  )
+  // Leave room for the native caret and CJK font metrics at a column break.
+  const allowance = layer.vertical ? Math.min(box.top, box.size * 0.3) : 0
+  const blockExtent = layer.vertical ? box.usableWidth : box.usableHeight
+  return {
+    ...box,
+    x: (lobe?.x ?? 0) * layer.width + box.left,
+    y: (lobe?.y ?? 0) * layer.height + box.top - allowance,
+    inputHeight: Math.max(box.size * 1.4, box.usableHeight + 2 * allowance),
+    blockPadding: Math.max(0, (blockExtent - box.lines.length * box.lineHeight) / 2 - 1),
+  }
+})
+function finishText(commit: boolean) {
+  const edit = editingText.value
+  // A pointer outside can arrive before the IME's final compositionend event.
+  const text = dialogueInput.value?.value ?? edit?.text
+  editingText.value = undefined
+  if (!commit || !edit || text === undefined || edit.original === text) {
+    return
+  }
+  void execute(() => {
+    const targetPage = state.value?.project.pages.find((entry) => entry.id === edit.pageId)
+    const layer = targetPage?.layers.find((entry) => entry.id === edit.layerId)
+    if (!targetPage || !layer || isLayerLocked(targetPage.layers, layer)) {
+      return
+    }
+    const current = edit.lobe === undefined ? layer.text : layer.lobes?.[edit.lobe]?.text
+    if (current !== edit.original) {
+      throw new Error('对白已变更，请重新打开气泡编辑')
+    }
+    const patch =
+      edit.lobe === undefined
+        ? { text }
+        : {
+            lobes: layer.lobes?.map((lobe, index) =>
+              index === edit.lobe ? { ...lobe, text } : lobe,
+            ),
+          }
+    return { type: 'layer.update', pageId: targetPage.id, id: layer.id, patch }
+  })
+}
+function dialogueKey(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) {
+    return
+  }
+  if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && event.key === 'Enter')) {
+    event.preventDefault()
+    finishText(event.key === 'Enter')
+    viewport.value
+      ?.closest<HTMLElement>('.board-composition-editor')
+      ?.focus({ preventScroll: true })
+  }
+}
+watch(
+  () => editingText.value?.layerId,
+  (id, _, cleanup) => {
+    if (!id) {
+      return
+    }
+    function outside(event: PointerEvent) {
+      if (!dialogueInput.value?.contains(event.target as Node)) {
+        finishText(true)
+      }
+    }
+    window.addEventListener('pointerdown', outside, true)
+    cleanup(() => window.removeEventListener('pointerdown', outside, true))
+  },
+)
+watch([() => page.value?.id, () => props.tool], () => finishText(false))
+
 let moveFrame = 0
 let pendingMove: PointerEvent | undefined
 
@@ -108,7 +218,7 @@ const mappedPreview = computed(() => {
   const p = page.value
   const t = composition.templatePreview
   if (!p || !t || t.pageId !== p.id || t.mode !== 'remap') return
-  const copy = structuredClone(toRaw(p))
+  const copy = cloneEditorSnapshot(p)
   applyTemplate(copy, { type: 'panel.apply-template', ...t, gap: props.splitGap })
   return copy.layers
 })
@@ -123,6 +233,10 @@ const layers = computed(() => {
     source = source.map((l) => updates.get(l.id) ?? l)
   } else if (preview.value)
     source = source.map((l) => (l.id === preview.value?.id ? preview.value : l))
+  const balloon = editedBalloon.value
+  if (balloon) {
+    source = source.map((layer) => (layer.id === balloon.id ? balloon : layer))
+  }
   return resolvedArtwork({ ...page.value, layers: source }, state.value.project.assets, 'final')
 })
 
@@ -226,15 +340,10 @@ const selectionHandles = computed(() => {
 const trimInset = computed(() => Math.round(((page.value?.dpi ?? 300) * 3) / 25.4))
 // Allow 6 mm inside the trim edge for the fold, capped on unusually small pages.
 const spineGuide = computed(() => {
-  if (!props.showGuides || !state.value || !page.value) return
-  const edge = bindingEdge(state.value.project, page.value.id)
-  if (!edge) return
-  const width = bindingSafetyWidth(page.value)
-  return {
-    x: edge === 'left' ? 0 : page.value.width - width,
-    width,
-    line: edge === 'left' ? width : page.value.width - width,
+  if (!state.value || !page.value || (!page.value.spread && !props.showGuides)) {
+    return
   }
+  return paperSpineGuide(page.value, bindingEdge(state.value.project, page.value.id))
 })
 
 const svgWidth = computed(() => (page.value?.width ?? 1200) * props.zoom)
@@ -314,12 +423,30 @@ function beginGutter(e: PointerEvent, g: SharedGutter) {
     revision: state.value.project.revision,
   }
 }
-function beginFraming(e: MouseEvent) {
+async function beginFraming(e: MouseEvent) {
   if (props.tool !== 'select' || composition.transforming || composition.templatePreview) return
   const id = (e.target as Element).closest('[data-layer]')?.getAttribute('data-layer')
   const l = page.value?.layers.find((l) => l.id === id)
-  if (l && (l.kind === 'text' || l.kind === 'balloon') && !isLayerLocked(page.value!.layers, l))
+  if (
+    l?.kind === 'balloon' &&
+    page.value &&
+    !state.value?.busy &&
+    !isLayerLocked(page.value.layers, l)
+  ) {
+    const hit = (e.target as Element).closest('[data-dialogue-lobe]')
+    const lobe = hit ? Number(hit.getAttribute('data-dialogue-lobe')) : undefined
+    const text = lobe === undefined ? l.text : l.lobes?.[lobe]?.text
+    if (text !== undefined) {
+      editingText.value = { pageId: page.value.id, layerId: l.id, lobe, original: text, text }
+      await nextTick()
+      dialogueInput.value?.focus({ preventScroll: true })
+      dialogueInput.value?.select()
+    }
+    return
+  }
+  if (l?.kind === 'text' && !isLayerLocked(page.value!.layers, l)) {
     emit('inspect', 'text', l.id)
+  }
   if (l?.kind === 'image' && l.parentId && !isLayerLocked(page.value!.layers, l)) {
     framing.value = framing.value === id ? undefined : id!
     if (framing.value) notice.value = '拖动平移取景，按住 Shift 拖动缩放，双击结束'
@@ -572,14 +699,14 @@ function down(event: PointerEvent, layer?: Layer): void {
       window.chiyo.setEditing(false)
       return
     }
-    preview.value = JSON.parse(JSON.stringify(target))
+    preview.value = cloneEditorSnapshot(target)
     gesture.value = {
       mode: 'knife',
       pageId: currentPageId,
       startX: location.x,
       startY: location.y,
       end: [location.x, location.y],
-      layer: JSON.parse(JSON.stringify(target)),
+      layer: cloneEditorSnapshot(target),
       revision: state.value.project.revision,
     }
     return
@@ -614,10 +741,10 @@ function down(event: PointerEvent, layer?: Layer): void {
     pageId: currentPageId,
     startX: location.x,
     startY: location.y,
-    layer: JSON.parse(JSON.stringify(layer)),
+    layer: cloneEditorSnapshot(layer),
     revision: state.value.project.revision,
   }
-  preview.value = JSON.parse(JSON.stringify(layer))
+  preview.value = cloneEditorSnapshot(layer)
 }
 
 function beginVisibleResize(
@@ -638,7 +765,7 @@ function beginVisibleResize(
   canvas.value?.setPointerCapture(event.pointerId)
   window.chiyo.setEditing(true)
   const location = point(event)
-  const snapshot: Layer = JSON.parse(JSON.stringify(layer))
+  const snapshot: Layer = cloneEditorSnapshot(layer)
   gesture.value = {
     mode: 'visible-resize',
     pageId: page.value.id,
@@ -648,7 +775,7 @@ function beginVisibleResize(
     startY: location.y,
     revision: state.value.project.revision,
   }
-  preview.value = JSON.parse(JSON.stringify(layer))
+  preview.value = cloneEditorSnapshot(layer)
 }
 
 function handleDown(event: PointerEvent, handle: ShapeHandle): void {
@@ -666,7 +793,7 @@ function handleDown(event: PointerEvent, handle: ShapeHandle): void {
   canvas.value?.setPointerCapture(event.pointerId)
   window.chiyo.setEditing(true)
   const location = point(event)
-  const layer: Layer = JSON.parse(JSON.stringify(selection.value))
+  const layer: Layer = cloneEditorSnapshot(selection.value)
   gesture.value = {
     mode: 'handle',
     pageId: page.value.id,
@@ -676,7 +803,7 @@ function handleDown(event: PointerEvent, handle: ShapeHandle): void {
     startY: location.y,
     revision: state.value.project.revision,
   }
-  preview.value = JSON.parse(JSON.stringify(layer))
+  preview.value = cloneEditorSnapshot(layer)
 }
 
 function toneMaskPoint(layer: Layer, point: { x: number; y: number }): Point {
@@ -783,6 +910,7 @@ function applyMove(event: PointerEvent): void {
         current.resizeHandle,
         [location.x, location.y],
         proportional,
+        page.value?.spread ? Math.max(10000, page.value.width) : 10000,
       ),
     )
   } else {
@@ -1231,7 +1359,11 @@ defineExpose({
             isLayerVisible(layers, selection) &&
             !isLayerLocked(layers, selection)
           "
-          :layer="selection"
+          :layer="
+            profiledBalloon(selection) || selection.balloonStyle === 'borderless'
+              ? { ...selection, balloonStyle: 'oval' }
+              : selection
+          "
           :zoom="interactionZoom"
           @down="handleDown"
         />
@@ -1303,7 +1435,7 @@ defineExpose({
           />
           <path
             v-else-if="!composition.transforming && selection.kind === 'balloon'"
-            :d="balloonPath(selection)"
+            :d="dialoguePath(selection)"
           />
           <path
             v-else-if="
@@ -1413,16 +1545,75 @@ defineExpose({
           :layer="selection"
           :zoom="interactionZoom"
         />
+        <g
+          v-if="editingText && editedBalloon && inputBox"
+          data-editor-only="true"
+          :transform="`translate(${editedBalloon.x} ${editedBalloon.y}) rotate(${editedBalloon.rotation} ${editedBalloon.width / 2} ${editedBalloon.height / 2})`"
+        >
+          <foreignObject
+            :x="inputBox.x"
+            :y="inputBox.y"
+            :width="Math.max(inputBox.size, inputBox.usableWidth)"
+            :height="inputBox.inputHeight"
+          >
+            <textarea
+              ref="dialogueInput"
+              v-model="editingText.text"
+              class="canvas-dialogue-input"
+              aria-label="原地编辑对白"
+              maxlength="10000"
+              spellcheck="false"
+              :style="{
+                fontFamily: fontFamily(editedBalloon.fontFamily),
+                fontWeight: fontWeight(editedBalloon),
+                fontSize: inputBox.size + 'px',
+                lineHeight: inputBox.lineHeight + 'px',
+                letterSpacing: (editedBalloon.letterSpacing ?? 0) + 'px',
+                paddingBlockStart: inputBox.blockPadding + 'px',
+                textAlign: editedBalloon.vertical ? 'start' : 'center',
+                writingMode: editedBalloon.vertical ? 'vertical-rl' : 'horizontal-tb',
+              }"
+              @keydown.stop="dialogueKey"
+              @keyup.stop
+              @pointerdown.stop
+              @pointerup.stop
+              @pointermove.stop
+              @dblclick.stop
+              @click.stop
+              @contextmenu.stop
+              @blur="finishText(true)"
+            />
+          </foreignObject>
+        </g>
       </svg>
     </div>
   </div>
 </template>
 
 <style scoped lang="less">
+.canvas-dialogue-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  resize: none;
+  scrollbar-width: none;
+  line-break: strict;
+  color: #171717;
+  background: white;
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+}
+
+.canvas-dialogue-input:focus {
+  border-color: var(--accent);
+}
+
 .gutter-guide {
   stroke: transparent;
   pointer-events: stroke;
-  transition: stroke 0.12s;
+  transition: stroke var(--motion-fast) var(--ease-standard);
 }
 
 .gutter-guide:hover {

@@ -7,7 +7,15 @@ import type { WorkspaceAgentReference } from '../../../shared/workspace-agent'
 import { builtinWorkspaceSkills, type WorkspaceSkill } from '../../../shared/workspace-skills'
 import { openMenu, type MenuItem } from '../context-menu'
 import { chatModel as model } from '../board/workspace-chat-model'
-import { run, aiSettingsTab, aiSettingsOpen, assetUrl, execute, state } from '../editor'
+import {
+  confirmation,
+  run,
+  aiSettingsTab,
+  aiSettingsOpen,
+  assetUrl,
+  execute,
+  state,
+} from '../editor'
 import { contextIds, serializeSegments } from '../board/agent-segments'
 import {
   stylePreset,
@@ -177,7 +185,6 @@ function stopAndFocus(): void {
 }
 
 function close(): void {
-  stop()
   historyOpen.value = false
   emit('close')
 }
@@ -234,10 +241,18 @@ function chatMenu(event: MouseEvent, line?: ChatLine) {
         dividerBefore: true,
         danger: true,
         run: () => {
-          if (window.confirm('清空当前对话中的全部消息？')) {
-            stop()
-            conversation.value.lines = []
-            conversation.value.error = ''
+          const target = conversation.value
+          confirmation.value = {
+            title: '清空当前对话',
+            message: '清空当前对话中的全部消息？',
+            action: '清空消息',
+            confirm: () => {
+              if (conversation.value.id === target.id) {
+                stop()
+                target.lines = []
+                target.error = ''
+              }
+            },
           }
         },
       })
@@ -338,6 +353,11 @@ async function send(): Promise<void> {
   }
   const request = { id: crypto.randomUUID(), conversationId: thread.id, line }
   pending.value = request
+  void nextTick(() => {
+    if (props.open && document.activeElement === document.body) {
+      focusConversation()
+    }
+  })
   const context = contextIds(
     segments,
     (props.selectedIds ?? []).filter((id) => id !== props.selectedId && byId.value.has(id)),
@@ -399,7 +419,15 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onOutsidePointer, true)
   stop()
 })
-defineExpose({ addReferences, addTechnique })
+function focusConversation() {
+  if (isPendingHere.value) {
+    transcript.value?.focus({ preventScroll: true })
+  } else {
+    composer.value?.focus()
+  }
+}
+const isRunning = computed(() => !!pending.value)
+defineExpose({ addReferences, addTechnique, focusConversation, isRunning })
 function openSettings() {
   historyOpen.value = false
   aiSettingsTab.value = 'ai'
@@ -491,6 +519,7 @@ function openSettings() {
       class="agent-transcript"
       :class="{ 'is-empty': !turns.length && !conversation.error }"
       role="log"
+      tabindex="-1"
       aria-label="对话消息"
       @contextmenu.stop="chatMenu($event)"
       @scroll="onScroll"
@@ -885,15 +914,15 @@ function openSettings() {
   height: 4px;
   background: var(--accent);
   border-radius: 50%;
-  animation: agent-pulse 1050ms ease-in-out infinite both;
+  animation: agent-pulse var(--motion-pulse) var(--ease-standard) infinite both;
 }
 
 .agent-working-dots i:nth-child(2) {
-  animation-delay: 120ms;
+  animation-delay: var(--motion-fast);
 }
 
 .agent-working-dots i:nth-child(3) {
-  animation-delay: 240ms;
+  animation-delay: calc(2 * var(--motion-fast));
 }
 
 @keyframes agent-pulse {

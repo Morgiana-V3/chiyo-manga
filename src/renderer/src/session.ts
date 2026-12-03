@@ -14,6 +14,7 @@ interface ViewportSnapshot {
   offsetY: number
 }
 
+export const readerOpen = ref(false)
 const openedTabs = ref<Extract<ViewTab, { kind: 'asset' }>[]>([])
 const defaultBoardId = 'board:default'
 const boardPreferenceKey = 'chiyo:last-canvas'
@@ -46,6 +47,14 @@ export function openBoardsOverview(mode: 'boards' | 'manuscript' = 'boards') {
   overviewMode.value = mode
   activeTabId.value = 'boards-overview'
 }
+export const requestedStoryBatch = ref<string>()
+export function openStoryBatch() {
+  if (state.value && !state.value.busy) {
+    requestedStoryBatch.value = state.value.project.id
+    openBoardsOverview('manuscript')
+  }
+}
+
 export async function createBoard() {
   const project = state.value?.project
   if (!project || state.value?.busy) {
@@ -60,8 +69,34 @@ export async function createBoard() {
   await execute({ type: 'board.add', id, name: '画布 ' + index })
   return tabs.value.find((tab) => tab.kind === 'board' && tab.boardId === id)
 }
+export const boardDeletion = ref<{ projectId: string; id: string; name: string }>()
 export async function deleteBoard(id: string, name: string) {
-  await execute({ type: 'board.remove', boardId: id })
+  const project = state.value?.project
+  const board = project?.boards?.find((entry) => entry.id === id)
+  if (!project || !board || state.value?.busy) {
+    return
+  }
+  if (board.items.length) {
+    boardDeletion.value = { projectId: project.id, id, name }
+    return
+  }
+  await removeBoard(id, name, project.revision)
+}
+
+export async function confirmBoardDeletion() {
+  const target = boardDeletion.value
+  boardDeletion.value = undefined
+  const project = state.value?.project
+  if (!target || project?.id !== target.projectId || state.value?.busy) {
+    return
+  }
+  if (project.boards?.some((entry) => entry.id === target.id)) {
+    await removeBoard(target.id, target.name, project.revision)
+  }
+}
+
+async function removeBoard(id: string, name: string, revision: number) {
+  await execute({ type: 'board.remove', boardId: id }, revision)
   if (!error.value && !state.value?.project.boards?.some((board) => board.id === id)) {
     notifyUndo('已删除画布「' + name + '」')
   }
@@ -108,9 +143,31 @@ export const compositionLocation = ref<{
   itemId: string
   annotationId?: string
   layerId?: string
+  focusCard?: boolean
   companionId?: string
   openTechniques?: boolean
 }>()
+export function locateAnnotationCard(itemId: string) {
+  const project = state.value?.project
+  if (!project) {
+    return
+  }
+  const tab = tabs.value.find(
+    (tab) =>
+      tab.kind === 'board' &&
+      findCanvasBoard(project, tab.boardId)?.items.some((item) => item.id === itemId),
+  )
+  if (tab?.kind === 'board') {
+    compositionLocation.value = {
+      projectId: project.id,
+      boardId: tab.boardId,
+      itemId,
+      focusCard: true,
+    }
+    openBoardTab(tab.boardId)
+  }
+}
+
 export function pagePlacement(pageId: string) {
   const project = state.value?.project
   if (!project) return
@@ -238,6 +295,9 @@ watch(
     if (!projectId || !state.value) {
       return
     }
+    readerOpen.value = false
+    boardDeletion.value = undefined
+    requestedStoryBatch.value = undefined
     compositionLocation.value = undefined
     openedTabs.value = []
     const saved = localStorage.getItem(boardPreferenceKey)

@@ -10,6 +10,7 @@ import {
   EyeOff,
   LockKeyhole,
   UnlockKeyhole,
+  Pencil,
   GripVertical,
   Frame,
   Type,
@@ -256,9 +257,21 @@ function toggle(id: string): void {
         /><span>{{ row.layer.name }}</span
         ><small
           v-if="row.layer.draft"
-          title="仅供编辑与构图"
+          title="草稿层（不导出）"
           >草稿</small
         >
+      </button>
+      <button
+        class="icon-button"
+        title="草稿层（不导出）"
+        :aria-label="row.layer.name + ' · 草稿层（不导出）'"
+        :aria-pressed="!!row.layer.draft"
+        :disabled="row.locked || state?.busy"
+        @click="
+          execute({ type: 'layer.update', id: row.layer.id, patch: { draft: !row.layer.draft } })
+        "
+      >
+        <Pencil :size="12" />
       </button>
       <button
         class="icon-button"

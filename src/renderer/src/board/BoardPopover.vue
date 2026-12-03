@@ -30,13 +30,13 @@ onMounted(() => {
   popup.showPopover()
   if (props.focusFirst)
     popup.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
-  popup.style.left = Math.max(8, Math.min(props.x, innerWidth - popup.offsetWidth - 8)) + 'px'
+  const left = Math.max(8, Math.min(props.x, innerWidth - popup.offsetWidth - 8))
+  popup.style.left = left + 'px'
   const below = props.y + 8
-  popup.style.top =
-    Math.max(
-      8,
-      below + popup.offsetHeight > innerHeight - 8 ? props.y - popup.offsetHeight - 8 : below,
-    ) + 'px'
+  const above = below + popup.offsetHeight > innerHeight - 8
+  popup.style.top = Math.max(8, above ? props.y - popup.offsetHeight - 8 : below) + 'px'
+  const originX = Math.max(0, Math.min(props.x - left, popup.offsetWidth))
+  popup.style.transformOrigin = `${originX}px ${above ? 'bottom' : 'top'}`
 })
 </script>
 <template>

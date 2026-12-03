@@ -92,6 +92,11 @@ export function layerMenu(layer: Layer): MenuItem[] {
       run: () => execute({ type: 'layer.move', id: layer.id, targetId: null, placement: 'inside' }),
     },
     {
+      label: layer.draft ? '取消草稿层' : '草稿层（不导出）',
+      disabled,
+      run: () => update({ draft: !layer.draft }),
+    },
+    {
       label: layer.visible ? '隐藏图层' : '显示图层',
       disabled: !!state.value?.busy,
       run: () => update({ visible: !layer.visible }),

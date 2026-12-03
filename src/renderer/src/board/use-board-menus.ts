@@ -38,6 +38,7 @@ export function useBoardMenus(
   camera: BoardCamera,
   commands: ReturnType<typeof useBoardCommands>,
   actions: {
+    addSpread: (point: Point) => Promise<void>
     generate: (item: CanvasItem) => Promise<void>
     extract: (item: CanvasItem) => unknown
     prepareMenu: () => void
@@ -96,6 +97,7 @@ export function useBoardMenus(
             disabled,
             run: () => addComposition(point, undefined, false),
           },
+          { label: '新建跨页', icon: PanelsTopLeft, disabled, run: () => actions.addSpread(point) },
           { label: 'V5 生图', icon: NovelAiQuill, disabled, run: () => addV5(point) },
           { label: 'GPT 生图', icon: GptBlossom, disabled, run: () => commands.addGpt(point) },
         ],
@@ -117,8 +119,8 @@ export function useBoardMenus(
         label: '视图与导出',
         icon: Maximize2,
         children: [
-          { label: '适合窗口', icon: Maximize2, run: fit },
-          { label: '恢复 100%', run: () => camera.setZoom(1, undefined, true) },
+          { label: '适合窗口', shortcut: 'Ctrl+0', icon: Maximize2, run: fit },
+          { label: '恢复 100%', shortcut: 'Ctrl+1', run: () => camera.setZoom(1, undefined, true) },
           { label: '框选导出 PNG', icon: Crop, disabled: !items.value.length, run: toggleArea },
         ],
       },
@@ -133,7 +135,7 @@ export function useBoardMenus(
       {
         label: '重做',
         icon: Redo2,
-        shortcut: 'Ctrl+Shift+Z',
+        shortcut: 'Ctrl+Y',
         disabled: disabled || !state.value?.canRedo,
         run: () => execute({ type: 'history.redo' }),
       },
@@ -147,7 +149,17 @@ export function useBoardMenus(
     const disabled = state.value?.busy
     const multi = selectedIds.value.length > 1
     const entries: MenuItem[] = []
-    if (!multi) {
+    if (multi) {
+      for (const locked of [true, false]) {
+        entries.push({
+          label: locked ? '批量锁定' : '批量解锁',
+          icon: locked ? LockKeyhole : UnlockKeyhole,
+          disabled:
+            disabled || selection.selectedItems.value.every((entry) => !!entry.locked === locked),
+          run: () => commands.setLocked(locked),
+        })
+      }
+    } else {
       entries.push({
         label: item.locked ? '解锁' : '锁定',
         icon: item.locked ? LockKeyhole : UnlockKeyhole,

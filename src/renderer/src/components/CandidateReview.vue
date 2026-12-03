@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAnimatedDialog } from '../backdrop-close'
 import AppSelect from './AppSelect.vue'
 import DesignComparison from './DesignComparison.vue'
 import { computed, onMounted, ref } from 'vue'
@@ -6,6 +7,7 @@ import { state, assetUrl, execute, page, placeAsset } from '../editor'
 const props = defineProps<{ assetId: string; targetLayerId?: string; sourceAssetId?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
+const close = useAnimatedDialog(dialog, () => emit('close'))
 const position = ref(50)
 const generation = state.value?.project.generations.find(
   (record) =>
@@ -42,7 +44,9 @@ async function applyPatch(): Promise<void> {
     regionId: regionId.value,
     newLayerId,
   })
-  if (page.value?.layers.some((layer) => layer.id === newLayerId)) emit('close')
+  if (page.value?.layers.some((layer) => layer.id === newLayerId)) {
+    close()
+  }
 }
 async function adopt(): Promise<void> {
   if (target.value?.kind === 'image' && sourceId) {
@@ -54,7 +58,7 @@ async function adopt(): Promise<void> {
     })
     if (target.value.assetId !== props.assetId) return
   } else if (candidate.value && !(await placeAsset(candidate.value, target.value))) return
-  emit('close')
+  close()
 }
 onMounted(() => dialog.value?.showModal())
 </script>
@@ -62,11 +66,12 @@ onMounted(() => dialog.value?.showModal())
   <dialog
     ref="dialog"
     class="candidate-dialog"
-    @close="emit('close')"
+    @cancel.prevent="close()"
+    @keydown.stop
   >
     <div class="section-heading">
       <h2>比较画稿候选</h2>
-      <button @click="emit('close')">关闭</button>
+      <button @click="close()">关闭</button>
     </div>
     <div class="candidate-images">
       <figure v-if="composition">
@@ -157,7 +162,7 @@ onMounted(() => dialog.value?.showModal())
         @click="adopt"
       >
         {{ target?.kind === 'panel' ? '放入目标格' : '采用此候选' }}</button
-      ><button @click="emit('close')">保留原稿</button>
+      ><button @click="close()">保留原稿</button>
     </div>
   </dialog>
 </template>

@@ -1,17 +1,24 @@
 import polygonClipping, { type MultiPolygon } from 'polygon-clipping'
 import { adoptedPages, type Project, type Layer, type Page } from './model'
-import { bindingEdge, bindingSafetyWidth } from './book-spreads'
+import { bindingEdge, spineGuide } from './book-spreads'
 import { visiblePrintLayers } from './design-features'
 import { paperPolygon } from './breakout'
-import { panelVertices, type Point } from './panel-geometry'
-import { balloonPolygons } from './balloon-geometry'
+import { area, panelVertices, type Point } from './panel-geometry'
+import { dialoguePolygons } from './lettering'
 import { soundGlyphs } from './sound-lettering'
 import { balloonOverflows, layoutText } from './text-layout'
 import { anchoredLayer } from './tail-anchor'
 import { storyLinkIssue } from './story-links'
 
 export interface PreflightIssue {
-  kind: 'overflow' | 'annotation' | 'empty-panel' | 'gutter' | 'story'
+  kind:
+    | 'overflow'
+    | 'annotation'
+    | 'empty-panel'
+    | 'gutter'
+    | 'story'
+    | 'balloon-tangent'
+    | 'balloon-overlap'
   pageId: string
   layerId?: string
   annotationId?: string
@@ -32,8 +39,9 @@ export function panelProgress(page: Page) {
 }
 // A wide text box may reach the fold even when every printed glyph is safe.
 function letteringFootprint(l: Layer, layout: typeof layoutText): MultiPolygon {
-  if (l.kind === 'balloon')
-    return balloonPolygons(l).map((poly) => poly.map((ring) => paperPolygon(l, ring)))
+  if (l.kind === 'balloon' && l.balloonStyle !== 'borderless') {
+    return dialoguePolygons(l).map((poly) => poly.map((ring) => paperPolygon(l, ring)))
+  }
   const rect = (x: number, y: number, w: number, h: number): Point[] => [
     [x, y],
     [x + w, y],
@@ -50,22 +58,91 @@ function letteringFootprint(l: Layer, layout: typeof layoutText): MultiPolygon {
       ])
       return [paperPolygon(l, ring)]
     })
-  const b = layout(l)
-  return b.extents.flatMap((extent, i) => {
-    if (!extent) return []
-    const ring = l.vertical
-      ? rect(b.width - b.left - b.size - i * b.lineHeight, b.top, b.size, extent)
-      : rect(b.left, b.top + (i + 0.8) * b.lineHeight - b.size, extent, b.size)
-    return [
-      [
-        paperPolygon(
-          l,
-          ring.map(([x, y]) => [x / l.width, y / l.height]),
-        ),
-      ],
-    ]
+  const balloon = l.kind === 'balloon'
+  const blocks = [{ x: 0, y: 0, width: 1, height: 1, text: l.text }, ...(l.lobes ?? [])]
+  return blocks.flatMap((block) => {
+    const b = layout(l, block.width * l.width, block.height * l.height, block.text)
+    return b.extents.flatMap((extent, index) => {
+      if (!extent) {
+        return []
+      }
+      const x = balloon ? (b.width - extent) / 2 : b.left
+      const y = balloon ? (b.height - b.lines.length * b.lineHeight) / 2 : b.top
+      const column = balloon
+        ? (b.width - b.size) / 2 + ((b.lines.length - 1) * b.lineHeight) / 2
+        : b.width - b.left - b.size
+      const ring = l.vertical
+        ? rect(column - index * b.lineHeight, b.top, b.size, extent)
+        : rect(x, y + (index + 0.8) * b.lineHeight - b.size, extent, b.size)
+      return [
+        [
+          paperPolygon(
+            l,
+            ring.map(([px, py]) => [block.x + px / l.width, block.y + py / l.height]),
+          ),
+        ],
+      ]
+    })
   })
 }
+function nearFrame(footprint: MultiPolygon, panel: Layer, page: Page, clearance: number) {
+  const frame = paperPolygon(panel, panelVertices(panel))
+  return frame.some(([x, y], index) => {
+    const [ex, ey] = frame[(index + 1) % frame.length]
+    // A frame intentionally running along the paper edge has no adjoining gutter.
+    if (
+      [0, page.width].some((edge) => Math.abs(x - edge) < 0.01 && Math.abs(ex - edge) < 0.01) ||
+      [0, page.height].some((edge) => Math.abs(y - edge) < 0.01 && Math.abs(ey - edge) < 0.01)
+    ) {
+      return false
+    }
+    const length = Math.hypot(ex - x, ey - y)
+    if (!length) {
+      return false
+    }
+    const dx = (ex - x) / length
+    const dy = (ey - y) / length
+    return footprint.some(([ring]) => {
+      let min = Infinity
+      let max = -Infinity
+      let nearSegment = false
+      for (const [px, py] of ring) {
+        const distance = (px - x) * dy - (py - y) * dx
+        min = Math.min(min, distance)
+        max = Math.max(max, distance)
+        const along = (px - x) * dx + (py - y) * dy
+        if (Math.hypot(distance, Math.max(0, -along, along - length)) <= clearance) {
+          nearSegment = true
+        }
+      }
+      return nearSegment && (Math.abs(min) <= clearance || Math.abs(max) <= clearance)
+    })
+  })
+}
+
+function inkArea(polygons: MultiPolygon) {
+  return polygons.reduce(
+    (sum, [outer, ...holes]) =>
+      sum + area(outer) - holes.reduce((cut, ring) => cut + area(ring), 0),
+    0,
+  )
+}
+
+function printedBalloon(layer: Layer, footprint: MultiPolygon) {
+  const points = footprint.flatMap(([outer]) => outer)
+  const xs = points.map(([x]) => x)
+  const ys = points.map(([, y]) => y)
+  return {
+    layer,
+    footprint,
+    size: inkArea(footprint),
+    left: Math.min(...xs),
+    right: Math.max(...xs),
+    top: Math.min(...ys),
+    bottom: Math.max(...ys),
+  }
+}
+
 export function preflight(
   project: Project,
   layout: typeof layoutText = layoutText,
@@ -74,14 +151,15 @@ export function preflight(
   for (const page of adoptedPages(project)) {
     const layers = visiblePrintLayers(page)
     const edge = bindingEdge(project, page.id)
-    const band = bindingSafetyWidth(page)
-    const left = edge === 'left' ? 0 : page.width - band
+    const { x: left, width: band } = spineGuide(page, edge)!
     const gutter: Point[] = [
       [left, 0],
       [left + band, 0],
       [left + band, page.height],
       [left, page.height],
     ]
+    const balloons: ReturnType<typeof printedBalloon>[] = []
+    const paper: Point[] = box.map(([x, y]) => [x * page.width, y * page.height])
     const panels = page.layers.filter((l) => l.kind === 'panel')
     for (const [index, l] of layers.entries()) {
       const report = (kind: PreflightIssue['kind'], message: string) =>
@@ -141,12 +219,48 @@ export function preflight(
       const layer = anchoredLayer(page, project.assets, l)
       let footprint = letteringFootprint(layer, layout)
       const parent = panels.find((p) => p.id === layer.parentId)
+      if (
+        layer.kind === 'balloon' &&
+        layer.balloonStyle !== 'borderless' &&
+        parent &&
+        !layer.breakout &&
+        parent.stroke !== 'none' &&
+        parent.strokeWidth > 0 &&
+        layers.includes(parent) &&
+        nearFrame(footprint, parent, page, (parent.strokeWidth + layer.strokeWidth) / 2 + 2)
+      ) {
+        report('balloon-tangent', '气泡轮廓与格框擦边')
+      }
       if (parent && !layer.breakout)
         footprint = polygonClipping.intersection(footprint, [
           paperPolygon(parent, panelVertices(parent)),
         ])
-      if (polygonClipping.intersection(footprint, [gutter]).length)
-        report('gutter', '进入装订侧 6 mm 安全带')
+      if (layer.kind === 'balloon' && !layer.lobes?.length && footprint.length) {
+        const current = printedBalloon(layer, polygonClipping.intersection(footprint, [paper]))
+        const overlaps = balloons.filter((other) => {
+          if (
+            other.right <= current.left ||
+            current.right <= other.left ||
+            other.bottom <= current.top ||
+            current.bottom <= other.top
+          ) {
+            return false
+          }
+          const overlap = inkArea(polygonClipping.intersection(current.footprint, other.footprint))
+          return overlap >= Math.max(4, Math.min(current.size, other.size) * 0.1)
+        })
+        if (overlaps.length) {
+          report(
+            'balloon-overlap',
+            '气泡重叠遮挡 · ' +
+              overlaps.map(({ layer }) => layer.text.slice(0, 12) || layer.name).join('、'),
+          )
+        }
+        balloons.push(current)
+      }
+      if (polygonClipping.intersection(footprint, [gutter]).length) {
+        report('gutter', page.spread ? '进入跨页中缝 6 mm 安全带' : '进入装订侧 6 mm 安全带')
+      }
     }
     for (const link of page.storyLinks ?? []) {
       const issue = storyLinkIssue(page, link)
