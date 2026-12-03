@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { libraryReferenceName, techniqueReferenceLimit } from './technique-reference'
 import { workspaceAgentSkillSchema } from './workspace-skills'
 
 export const workspaceAgentRequest = z.strictObject({
@@ -14,6 +15,10 @@ export const workspaceAgentRequest = z.strictObject({
   messages: z
     .array(
       z.strictObject({
+        techniqueIds: z
+          .array(z.string().refine((id) => !!libraryReferenceName(id)))
+          .max(techniqueReferenceLimit)
+          .optional(),
         role: z.enum(['user', 'assistant']),
         text: z.string().trim().min(1).max(8000),
       }),

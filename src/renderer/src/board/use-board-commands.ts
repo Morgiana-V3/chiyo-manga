@@ -8,7 +8,7 @@ import {
   naiV5RecipeSchema,
   type NaiV5Card,
 } from '../../../shared/board'
-import { nodeSize, defaultReference } from './nai-v5'
+import { nodeSize, defaultReference, outputAsset } from './nai-v5'
 import { makeLayer, type Asset, type Page } from '../../../shared/model'
 import { execute, state, error, run, notice, notifyUndo } from '../editor'
 import {
@@ -280,13 +280,26 @@ export function useBoardCommands(
     }
   }
 
-  async function importImages(point = insertionPoint(), files?: File[]): Promise<void> {
+  async function importImages(
+    point = insertionPoint(),
+    source?: File[] | { techniqueId: string },
+  ): Promise<void> {
     const previous = new Set(items.value.map((item) => item.id))
     const x = limitCoordinate(point[0])
     const y = limitCoordinate(point[1])
     await run(async () => {
-      if (files?.length) {
-        state.value = await window.chiyo.importBoardFiles(files, x, y, boardId)
+      if (source && !Array.isArray(source)) {
+        const projectId = project.value?.id
+        if (!projectId) return
+        state.value = await window.chiyo.importBoardTechnique(
+          projectId,
+          source.techniqueId,
+          x,
+          y,
+          boardId,
+        )
+      } else if (source?.length) {
+        state.value = await window.chiyo.importBoardFiles(source, x, y, boardId)
       } else {
         state.value = await window.chiyo.importBoardImage(x, y, boardId)
       }
@@ -313,34 +326,31 @@ export function useBoardCommands(
     }
   }
 
-  async function addGpt(
-    point = insertionPoint(),
-    source?: Extract<CanvasItem, { kind: 'image' }>,
-    libraryAssetId?: string,
-  ) {
+  async function addGpt(point?: Point, source?: CanvasItem, libraryAssetId?: string) {
+    const assetId = source ? outputAsset(source) : libraryAssetId
+    const position = point ?? (source ? beside(source) : insertionPoint())
     const settings = await window.chiyo.aiSettingsGet()
     const card: GptImageCard = {
       id: crypto.randomUUID(),
       kind: 'gpt-image',
       title: 'GPT 生图',
-      x: limitCoordinate(source ? source.x + displayBounds(source).width + 100 : point[0]),
-      y: limitCoordinate(source?.y ?? point[1]),
+      x: limitCoordinate(position[0]),
+      y: limitCoordinate(position[1]),
       ...nodeSize,
       z: nextZ(),
       status: 'idle',
       runAssetIds: [],
       recipe: gptImageRecipeSchema.parse({
         model: settings.gptImageModel,
-        references:
-          (source?.assetId ?? libraryAssetId)
-            ? [
-                {
-                  assetId: source?.assetId ?? libraryAssetId,
-                  viewId: source?.viewId,
-                  sourceCardId: source?.id,
-                },
-              ]
-            : [],
+        references: assetId
+          ? [
+              {
+                assetId,
+                viewId: source?.kind === 'image' ? source.viewId : undefined,
+                sourceCardId: source?.id,
+              },
+            ]
+          : [],
       }),
     }
     await execute({ type: 'board.item.add', boardId, item: card })
@@ -351,12 +361,14 @@ export function useBoardCommands(
       }
     }
   }
-  async function addV5(
-    point = insertionPoint(),
-    source?: Extract<CanvasItem, { kind: 'image' }>,
-    libraryAssetId?: string,
-  ): Promise<void> {
-    const assetId = source?.assetId ?? libraryAssetId
+  function beside(source: CanvasItem): Point {
+    const bounds = displayBounds(source)
+    return [bounds.x + bounds.width + 100, bounds.y]
+  }
+
+  async function addV5(point?: Point, source?: CanvasItem, libraryAssetId?: string): Promise<void> {
+    const assetId = source ? outputAsset(source) : libraryAssetId
+    const insertion = point ?? insertionPoint()
     const asset = assetId ? assetById(assetId) : undefined
     let image = source
     const includeImage = !source && !!asset
@@ -366,24 +378,30 @@ export function useBoardCommands(
         kind: 'image',
         assetId: asset.id,
         title: asset.name,
-        x: limitCoordinate(point[0]),
-        y: limitCoordinate(point[1]),
+        x: limitCoordinate(insertion[0]),
+        y: limitCoordinate(insertion[1]),
         ...imageSize(asset),
         z: nextZ(),
       }
     }
+    const position = image && (!point || includeImage) ? beside(image) : insertion
     const card: NaiV5Card = {
       id: crypto.randomUUID(),
       kind: 'nai-v5',
       title: 'V5 生图',
-      x: limitCoordinate(image ? image.x + displayBounds(image).width + 100 : point[0]),
-      y: limitCoordinate(image?.y ?? point[1]),
+      x: limitCoordinate(position[0]),
+      y: limitCoordinate(position[1]),
       ...nodeSize,
       z: Math.min(100000, nextZ() + Number(includeImage)),
       recipe: naiV5RecipeSchema.parse({
         prompt: '',
         references: asset
-          ? [{ ...defaultReference(asset, image?.viewId), sourceCardId: image?.id }]
+          ? [
+              {
+                ...defaultReference(asset, image?.kind === 'image' ? image.viewId : undefined),
+                sourceCardId: image?.id,
+              },
+            ]
           : [],
       }),
       runAssetIds: [],

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-const props = defineProps<{ x: number; y: number; label: string }>()
+const props = defineProps<{ x: number; y: number; label: string; focusFirst?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const panel = ref<HTMLElement>()
 const visible = ref(true)
@@ -28,6 +28,8 @@ onMounted(() => {
   window.addEventListener('keydown', escape, true)
   const popup = panel.value!
   popup.showPopover()
+  if (props.focusFirst)
+    popup.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
   popup.style.left = Math.max(8, Math.min(props.x, innerWidth - popup.offsetWidth - 8)) + 'px'
   const below = props.y + 8
   popup.style.top =

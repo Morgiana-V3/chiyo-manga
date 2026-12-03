@@ -224,6 +224,7 @@ onMounted(async () => {
     if (
       options.leftTab === 'layers' ||
       options.leftTab === 'assets' ||
+      options.leftTab === 'library' ||
       options.leftTab === 'elements'
     )
       workspace.value?.switchPanel(options.leftTab)

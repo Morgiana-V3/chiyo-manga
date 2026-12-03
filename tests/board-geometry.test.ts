@@ -3,11 +3,13 @@ import { applyAction } from '../src/shared/actions'
 import { createProject } from '../src/shared/model'
 import { naiV5RecipeSchema, type BoardItem, type NaiV5Card } from '../src/shared/board'
 import { defaultReference, outputAsset, referenceSource } from '../src/renderer/src/board/nai-v5'
+import { wireTarget } from '../src/renderer/src/board/wire-target'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   guideCoordinates,
   imageSize,
+  referenceWireRoute,
   snapMove,
   snapResize,
 } from '../src/renderer/src/board/geometry'
@@ -72,6 +74,41 @@ test('V5 references distinguish cropped views and follow the displayed output', 
   result.displayedAssetId = result.runAssetIds[0]
   assert.equal(outputAsset(result), result.runAssetIds[0])
   assert.equal(referenceSource([result, target], target, style), undefined)
+})
+
+test('both port directions accept the same reference and explain unavailable destinations', () => {
+  const source = { ...node(), runAssetIds: [randomUUID()] }
+  const target = node()
+  assert.deepEqual(wireTarget(source, target, 'output'), wireTarget(target, source, 'input'))
+  assert.equal(wireTarget(source, target, 'output')?.target.id, target.id)
+  assert.equal(wireTarget(source, source, 'output'), undefined)
+  assert.equal(wireTarget(target, source, 'output'), undefined)
+  target.recipe.references.push({
+    ...defaultReference({ id: source.runAssetIds[0], kind: 'character' }),
+    sourceCardId: source.id,
+  })
+  assert.equal(wireTarget(target, source, 'input')?.issue, '已连接')
+  target.status = 'running'
+  assert.equal(wireTarget(source, target, 'output')?.issue, '节点正在生图')
+})
+
+test('backward wires run outside card bounds and parallel wires retain both socket positions', () => {
+  const left = { ...bounds, x: 0 }
+  const right = { ...bounds, x: 350 }
+  const reverse = referenceWireRoute(right, left)
+  assert.ok(reverse.y > left.y + left.height)
+  for (const [source, target] of [
+    [left, right],
+    [right, left],
+  ]) {
+    const upper = referenceWireRoute(source, target, -15)
+    const lower = referenceWireRoute(source, target, 15)
+    assert.ok(lower.y > upper.y)
+    for (const { path } of [upper, lower]) {
+      assert.ok(path.startsWith(`M ${source.x + source.width} 160 `))
+      assert.ok(path.endsWith(`${target.x} 160`))
+    }
+  }
 })
 
 test('V5 batch edits respect board ownership for add, update and removal', () => {

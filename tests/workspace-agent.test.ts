@@ -9,6 +9,9 @@ import { ProjectStore } from '../src/main/project-store'
 import { WorkspaceAgent } from '../src/main/workspace-agent'
 import { aiSettingsSchema } from '../src/shared/annotations'
 import { findCanvasBoard, findBoard, isGenerationCard } from '../src/shared/board'
+import { stylePreset, styleTemplate } from '../src/shared/technique-reference'
+import { techniqueArt } from '../src/shared/technique-art'
+import { techniqueById } from '../src/shared/storyboard-techniques'
 import { makeLayer, actionSchema } from '../src/shared/model'
 import { imagePoint } from '../src/shared/regions'
 import { referenceSource } from '../src/renderer/src/board/nai-v5'
@@ -700,4 +703,76 @@ test('格内弧线拟声、效果和跨框对白可编辑，合泡可并入同�
   )
   execute(store, { type: 'history.undo' })
   assert.deepEqual(store.project.pages[0].layers, layers)
+})
+
+test('引用资料库条目会随本轮发出画法和案例图，历史保留画法，重复引用仅发一份', async (t) => {
+  const store = await workspace(t)
+  const id = Object.keys(techniqueArt)[0]
+  const entry = techniqueById.get(id)!
+  assert.ok(entry, '资料库至少有一个配图条目')
+  const agent = new WorkspaceAgent(store, {
+    settings,
+    referenceDirectory: join(process.cwd(), 'src/renderer/public/reference'),
+    fetchImpl: async (_url, options) => {
+      const { messages } = JSON.parse(String(options?.body))
+      const current = messages.at(-1).content
+      const previous = messages.at(-3).content
+      assert.equal(current.at(-1).text, '把它用在雨天的站台')
+      assert.equal(JSON.parse(current[0].text).beats[0].direction, entry.beats[0].direction)
+      assert.equal(current.filter((part: { type: string }) => part.type === 'image_url').length, 1)
+      assert.match(current[1].image_url.url, /^data:image\/jpeg;base64,/)
+      assert.equal(previous.length, 2)
+      assert.equal(JSON.parse(previous[0].text).caution, entry.caution)
+      return completion({ reply: '先确定人物所在的位置。' })
+    },
+  })
+  await agent.send(
+    message(store, {
+      messages: [
+        { role: 'user', text: '看看这张', techniqueIds: [id] },
+        { role: 'assistant', text: '收到了。' },
+        { role: 'user', text: '把它用在雨天的站台', techniqueIds: [id, id] },
+      ],
+    }),
+  )
+  await assert.rejects(() =>
+    agent.send(
+      message(store, {
+        messages: [{ role: 'user', text: '测试', techniqueIds: ['missing-technique'] }],
+      }),
+    ),
+  )
+})
+
+test('引用画风预设会保留正负向原文，并且不修改生图设置', async (t) => {
+  const store = await workspace(t)
+  const project = structuredClone(store.project)
+  const agent = new WorkspaceAgent(store, {
+    settings,
+    fetchImpl: async (_url, options) => {
+      const parts = JSON.parse(String(options?.body)).messages.at(-1).content
+      assert.deepEqual(JSON.parse(parts[0].text), {
+        reference: stylePreset.name,
+        template: styleTemplate,
+      })
+      assert.equal(
+        styleTemplate,
+        [
+          '[Prompt]',
+          stylePreset.prompt,
+          '',
+          '[Undesired Content]',
+          stylePreset.undesiredContent,
+        ].join('\n'),
+      )
+      assert.equal(parts.length, 2)
+      return completion({ reply: '可在 V5 卡片中粘贴该模板。' })
+    },
+  })
+  await agent.send(
+    message(store, {
+      messages: [{ role: 'user', text: '引用这个画风', techniqueIds: [stylePreset.id] }],
+    }),
+  )
+  assert.deepEqual(store.project, project)
 })

@@ -928,6 +928,13 @@ export interface ChiyoApi {
   boardCancelNaiV5(cardId?: string): Promise<HostState>
   fillBoardImage(itemId: string, boardId?: string, file?: File): Promise<HostState>
   importBoardImage(x: number, y: number, boardId?: string): Promise<HostState>
+  importBoardTechnique(
+    projectId: string,
+    techniqueId: string,
+    x: number,
+    y: number,
+    boardId?: string,
+  ): Promise<HostState>
   importBoardFiles(files: File[], x: number, y: number, boardId?: string): Promise<HostState>
   pruneUnusedAssets(): Promise<{ removed: number; state: HostState }>
   aiSettingsSecrets(): Promise<Pick<AiSettings, 'naiToken' | 'apiKey' | 'gptImageApiKey'>>

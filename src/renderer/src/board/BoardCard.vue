@@ -10,8 +10,11 @@ import {
   Image as ImageIcon,
   Type,
   PanelsTopLeft,
+  Plus,
+  ArrowRight,
 } from 'lucide-vue-next'
 import type { CanvasItem } from './board-items'
+import type { WirePort } from './wire-target'
 import { boxStyle, type BoardBox } from './geometry'
 import type { Asset, Page } from '../../../shared/model'
 import { findTargetPanel, isGenerationCard } from '../../../shared/board'
@@ -45,7 +48,8 @@ const emit = defineEmits<{
   select: []
   close: []
   toggleLock: []
-  wire: [event: PointerEvent]
+  wire: [event: PointerEvent, port: WirePort]
+  chooseWire: [event: MouseEvent, port: WirePort]
   focusMode: []
   frame: [actual?: boolean]
   toggleLayers: []
@@ -278,19 +282,32 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         <ArtworkSurface :layers="resolvedArtwork(page!, state?.project.assets ?? [], 'final')" />
       </svg>
     </div>
-    <span
+    <button
       v-if="'recipe' in item"
+      type="button"
       class="wire-port input-port"
-      data-tooltip="参考输入"
-    />
+      :disabled="state?.busy || item.locked || isGenerating(item)"
+      :aria-label="title + '：选择参考图片'"
+      title="选择参考图片，或拖到图片节点"
+      @pointerdown.left.stop.prevent="emit('wire', $event, 'input')"
+      @click.stop="$event.detail === 0 && emit('chooseWire', $event, 'input')"
+      @dblclick.stop
+    >
+      <ArrowRight :size="14" />
+    </button>
     <button
       v-if="outputAsset(item)"
+      type="button"
       class="wire-port output-port"
-      aria-label="拖出参考连线"
-      data-tooltip="拖到生图节点以添加参考"
-      @pointerdown.left.stop.prevent="emit('wire', $event)"
+      :disabled="state?.busy"
+      :aria-label="title + '：连接到生图节点'"
+      title="选择生图节点，或拖出连线"
+      @pointerdown.left.stop.prevent="emit('wire', $event, 'output')"
+      @click.stop="$event.detail === 0 && emit('chooseWire', $event, 'output')"
       @dblclick.stop
-    />
+    >
+      <Plus :size="14" />
+    </button>
     <div
       v-if="resizable && !item.locked"
       class="board-resizer"

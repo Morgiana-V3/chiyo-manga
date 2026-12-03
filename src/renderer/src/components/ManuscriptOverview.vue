@@ -2,7 +2,9 @@
 import { preflight, panelProgress } from '../../../shared/preflight'
 import { layoutBalloonText } from '../balloon-text'
 import { ensureFont } from '../font-loader'
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { ChevronDown, Ellipsis, Plus } from 'lucide-vue-next'
+import { contextMenu, type MenuItem } from '../context-menu'
 import {
   manuscriptPageRows,
   adoptedPages,
@@ -52,7 +54,7 @@ async function checkBook() {
 }
 const binding = computed(() => project.value?.binding ?? defaultBinding)
 const formalPages = computed(() => (project.value ? adoptedPages(project.value) : []))
-const view = ref<'single' | 'spread'>('single')
+const view = ref<'single' | 'spread' | 'variants'>('single')
 const showStoryboardGuides = ref(true)
 const hasStoryboardGuides = computed(() =>
   project.value?.pages.some((page) =>
@@ -83,7 +85,27 @@ const spreads = computed(() => {
     return { slots, pageIds, label }
   })
 })
-const groupedPages = computed(() => (project.value ? manuscriptPageRows(project.value) : []))
+const variants = computed(() =>
+  project.value ? manuscriptPageRows(project.value).filter(({ page }) => !isAdoptedPage(page)) : [],
+)
+const visibleRows = computed(() =>
+  view.value === 'variants'
+    ? variants.value
+    : formalPages.value.map((page, index) => ({ page, number: index + 1 })),
+)
+watch(variants, (rows) => {
+  if (!rows.length && view.value === 'variants') view.value = 'single'
+})
+const grid = ref<HTMLElement>()
+async function revealPage(id: string, mode: 'single' | 'variants') {
+  view.value = mode
+  await nextTick()
+  const button = grid.value?.querySelector<HTMLButtonElement>(
+    `[data-page-id="${CSS.escape(id)}"] .thumb`,
+  )
+  button?.focus({ preventScroll: true })
+  button?.scrollIntoView({ block: 'nearest' })
+}
 const draggedId = ref('')
 const dropTarget = ref<{ id: string; side: 'before' | 'after' }>()
 const inserting = ref(false)
@@ -161,13 +183,13 @@ async function remove(page: Page) {
   await execute({ type: 'page.remove', pageId: page.id })
   if (!error.value) notifyUndo('已删除页面「' + page.name + '」')
 }
-function addPage(): void {
+async function addPage() {
   if (!project.value) {
     return
   }
   const refPage = formalPages.value.at(-1)
   const id = crypto.randomUUID()
-  void execute({
+  await execute({
     type: 'page.add',
     page: {
       id,
@@ -180,6 +202,89 @@ function addPage(): void {
       layers: [],
     },
   })
+  if (!error.value) await revealPage(id, 'single')
+}
+
+function buttonMenu(event: MouseEvent, items: MenuItem[]) {
+  const anchor = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  contextMenu.value = { x: anchor.left, y: anchor.bottom + 4, items }
+}
+function importMenu(event: MouseEvent) {
+  buttonMenu(event, [
+    { label: '导入整页底稿…', run: importDraftPage },
+    { label: '从图片批量建页…', run: openBatch },
+    { label: '导入分层 PSD…', run: () => psdImport.value?.choose() },
+  ])
+}
+function bookMenu(event: MouseEvent) {
+  const items: MenuItem[] = [
+    { label: '整话预检', disabled: checking.value, run: checkBook },
+    {
+      label: showLettering.value ? '收起整话台词' : '整话台词',
+      run: () => {
+        showLettering.value = !showLettering.value
+      },
+    },
+  ]
+  if (hasStoryboardGuides.value)
+    items.push({
+      label: showStoryboardGuides.value ? '隐藏分镜指引' : '显示分镜指引',
+      run: () => {
+        showStoryboardGuides.value = !showStoryboardGuides.value
+      },
+    })
+  buttonMenu(event, items)
+}
+async function adopt(page: Page) {
+  await adoptPageVariant(page.id)
+  if (!error.value) await revealPage(page.id, 'single')
+}
+async function duplicate(page: Page) {
+  const id = await duplicatePageVariant(page.id)
+  if (id) await revealPage(id, 'variants')
+}
+function pageMenu(event: MouseEvent, page: Page) {
+  const disabled = state.value?.busy
+  const items: MenuItem[] = [
+    {
+      label: '复制备选',
+      disabled: disabled || (project.value?.pages.length ?? 0) >= 100,
+      run: () => duplicate(page),
+    },
+  ]
+  if (isAdoptedPage(page)) {
+    const index = formalPages.value.findIndex((p) => p.id === page.id)
+    const moveBeside = (anchor: Page, side: 'before' | 'after') =>
+      execute({ type: 'page.move', id: page.id, anchor: { id: anchor.id, side } })
+    const before = formalPages.value[index - 1]
+    const after = formalPages.value[index + 1]
+    items.push(
+      { label: '前移一页', disabled: disabled || !before, run: () => moveBeside(before, 'before') },
+      { label: '后移一页', disabled: disabled || !after, run: () => moveBeside(after, 'after') },
+      {
+        label: '转为备选',
+        disabled: disabled || !canLeave(page),
+        run: async () => {
+          await execute({ type: 'page.withdraw', pageId: page.id })
+          if (!error.value) await revealPage(page.id, 'variants')
+        },
+      },
+    )
+  } else {
+    items.push({
+      label: '分镜起稿',
+      disabled,
+      run: () => locateComposition(page.id, undefined, undefined, true),
+    })
+  }
+  items.push({
+    label: '删除页面',
+    dividerBefore: true,
+    danger: true,
+    disabled: disabled || !canLeave(page),
+    run: () => remove(page),
+  })
+  buttonMenu(event, items)
 }
 
 function toggleDirection(): void {
@@ -238,21 +343,8 @@ function clearDrag(): void {
     aria-label="书稿"
   >
     <header class="book-tools">
-      <strong>{{ formalPages.length }} 页书稿</strong
-      ><button
-        :disabled="checking"
-        @click="checkBook"
-      >
-        整话预检
-      </button>
-      <button
-        :aria-pressed="showLettering"
-        @click="showLettering = !showLettering"
-      >
-        整话台词
-      </button>
       <div
-        class="book-view"
+        class="segmented"
         role="group"
         aria-label="书稿视图"
       >
@@ -260,70 +352,52 @@ function clearDrag(): void {
           :aria-pressed="view === 'single'"
           @click="view = 'single'"
         >
-          单页
+          正稿 · {{ formalPages.length }}
         </button>
         <button
           :aria-pressed="view === 'spread'"
           @click="view = 'spread'"
         >
-          对页
+          对页预览
+        </button>
+        <button
+          v-if="variants.length"
+          :aria-pressed="view === 'variants'"
+          @click="view = 'variants'"
+        >
+          备选 · {{ variants.length }}
         </button>
       </div>
-      <button
-        v-if="hasStoryboardGuides"
-        :aria-pressed="showStoryboardGuides"
-        @click="showStoryboardGuides = !showStoryboardGuides"
-      >
-        分镜指引
-      </button>
-      <button
-        :aria-pressed="binding.firstPageSingle"
-        :disabled="state?.busy"
-        @click="
-          execute({
-            type: 'project.binding',
-            binding: { ...binding, firstPageSingle: !binding.firstPageSingle },
-          })
-        "
-      >
-        首页单页
-      </button>
-      <button
-        :disabled="state?.busy"
-        @click="toggleDirection"
-      >
-        {{ binding.direction === 'rtl' ? '日漫 · RTL' : '常规 · LTR' }}
-      </button>
-      <button
-        :disabled="state?.busy || project.pages.length >= 100"
-        @click="addPage()"
-      >
-        新建空白页
-      </button>
-      <button
-        :disabled="state?.busy"
-        @click="importDraftPage"
-      >
-        导入底稿
-      </button>
-      <button
-        :disabled="state?.busy"
-        @click="openBatch"
-      >
-        从图片批量建页
-      </button>
-      <button
-        :disabled="state?.busy"
-        @click="psdImport?.choose()"
-      >
-        导入 PSD…
-      </button>
-      <button
-        :disabled="state?.busy"
-        @click="manuscriptExportFormat = 'cbz'"
-      >
-        书稿出稿…
-      </button>
+      <div class="book-commands">
+        <button
+          class="primary"
+          :disabled="state?.busy || project.pages.length >= 100"
+          @click="addPage"
+        >
+          <Plus :size="15" /> 新建空白页
+        </button>
+        <button
+          aria-haspopup="menu"
+          :disabled="state?.busy"
+          @click="importMenu"
+        >
+          导入 <ChevronDown :size="13" />
+        </button>
+        <button
+          :disabled="state?.busy"
+          @click="manuscriptExportFormat = 'cbz'"
+        >
+          导出书稿
+        </button>
+        <button
+          aria-haspopup="menu"
+          aria-label="书稿工具"
+          title="书稿工具"
+          @click="bookMenu"
+        >
+          <Ellipsis :size="17" />
+        </button>
+      </div>
     </header>
     <PsdImport
       :key="project.id"
@@ -441,6 +515,31 @@ function clearDrag(): void {
     </fieldset>
     <div
       v-if="view === 'spread'"
+      class="binding-options"
+    >
+      <button
+        :disabled="state?.busy"
+        @click="toggleDirection"
+      >
+        翻页方向 · {{ binding.direction === 'rtl' ? '从右向左' : '从左向右' }}
+      </button>
+      <label class="single-cover">
+        <input
+          type="checkbox"
+          :checked="binding.firstPageSingle"
+          :disabled="state?.busy"
+          @change="
+            execute({
+              type: 'project.binding',
+              binding: { ...binding, firstPageSingle: !binding.firstPageSingle },
+            })
+          "
+        />
+        首页单独成页
+      </label>
+    </div>
+    <div
+      v-if="view === 'spread'"
       class="spread-grid"
     >
       <article
@@ -483,11 +582,13 @@ function clearDrag(): void {
     </div>
     <div
       v-else
+      ref="grid"
       class="book-grid"
     >
       <article
-        v-for="{ page, number } in groupedPages"
+        v-for="{ page, number } in visibleRows"
         :key="page.id"
+        :data-page-id="page.id"
         :draggable="isAdoptedPage(page) && !state?.busy"
         :data-drop="dropTarget?.id === page.id ? dropTarget.side : undefined"
         @dragstart="dragStart($event, page.id)"
@@ -496,12 +597,29 @@ function clearDrag(): void {
         @dragend="clearDrag"
       >
         <header>
-          <strong>{{ number ? 'P' + number : '备选' }} · {{ page.name }}</strong
-          ><small v-if="number && !isAdoptedPage(page)">备选</small>
+          <small class="folio">{{
+            view === 'variants' ? (number ? 'P' + number + ' 的备选' : '独立备选') : 'P' + number
+          }}</small>
+          <strong :title="page.name">{{ page.name }}</strong>
+          <button
+            class="page-options"
+            aria-haspopup="menu"
+            :aria-label="page.name + '的页面操作'"
+            title="页面操作"
+            :disabled="state?.busy"
+            @click="pageMenu($event, page)"
+          >
+            <Ellipsis :size="16" />
+          </button>
         </header>
         <button
           class="thumb"
-          :aria-label="'定位到画布 · ' + page.name"
+          :aria-label="'打开页面 · ' + page.name"
+          :title="
+            pagePlacement(page.id)
+              ? '在「' + pagePlacement(page.id)?.name + '」中打开'
+              : '放到当前画布并打开'
+          "
           :disabled="state?.busy"
           @click="locateComposition(page.id)"
         >
@@ -511,51 +629,24 @@ function clearDrag(): void {
             :storyboard-guides="showStoryboardGuides"
           />
         </button>
-        <small
-          >{{ panelProgress(page) }} · {{ page.width }} × {{ page.height }} ·
-          {{ page.annotations?.length ?? 0 }} 条批注</small
-        >
-        <span :class="{ unplaced: !pagePlacement(page.id) }">{{
-          pagePlacement(page.id)?.name ?? '未放置在画布上'
-        }}</span>
         <div class="book-actions">
+          <small
+            :title="`${page.width} × ${page.height} · ${page.annotations?.length ?? 0} 条批注`"
+            >{{ isBlankPage(page) ? '空白页' : panelProgress(page) }}</small
+          >
           <button
+            v-if="view === 'variants'"
             :disabled="state?.busy"
-            @click="locateComposition(page.id, undefined, undefined, true)"
+            @click="adopt(page)"
           >
-            分镜起稿
-          </button>
-          <button
-            :disabled="state?.busy"
-            @click="locateComposition(page.id)"
-          >
-            {{ pagePlacement(page.id) ? '定位到画布' : '放到当前画布' }}
-          </button>
-          <button
-            :disabled="state?.busy || project.pages.length >= 100"
-            @click="duplicatePageVariant(page.id)"
-          >
-            复制备选
-          </button>
-          <button
-            v-if="isAdoptedPage(page)"
-            :disabled="state?.busy || !canLeave(page)"
-            @click="execute({ type: 'page.withdraw', pageId: page.id })"
-          >
-            转为备选
+            {{ number ? '替换正稿 P' + number : '加入正稿' }}
           </button>
           <button
             v-else
             :disabled="state?.busy"
-            @click="adoptPageVariant(page.id)"
+            @click="locateComposition(page.id, undefined, undefined, true)"
           >
-            采用方案
-          </button>
-          <button
-            :disabled="state?.busy || !canLeave(page)"
-            @click="remove(page)"
-          >
-            删除页面
+            分镜起稿
           </button>
         </div>
       </article>
@@ -606,6 +697,8 @@ function clearDrag(): void {
 }
 
 .book-tools,
+.book-commands,
+.binding-options,
 .book-actions,
 article header {
   display: flex;
@@ -616,16 +709,21 @@ article header {
 
 .book-tools {
   padding: 12px 0 18px;
+  justify-content: space-between;
 }
 
-.book-view {
+.book-commands button,
+.page-options,
+.single-cover {
   display: inline-flex;
-  gap: 2px;
+  align-items: center;
+  gap: 4px;
 }
 
-.book-tools button[aria-pressed='true'] {
-  color: var(--accent);
-  border-color: var(--accent);
+.binding-options {
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .spread-grid {
@@ -646,7 +744,7 @@ article header {
 
 .book-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
   gap: 14px;
 }
 
@@ -674,17 +772,28 @@ article header strong {
   text-overflow: ellipsis;
 }
 
-.book-tools strong {
-  margin-right: auto;
+.page-options {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 2px 5px;
+  background: transparent;
 }
 
-article small,
-article span {
+.book-grid header {
+  flex-wrap: nowrap;
+}
+
+.folio {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-actions {
+  justify-content: space-between;
+}
+
+article small {
   color: var(--text-muted);
-}
-
-article .unplaced {
-  color: var(--accent);
 }
 
 .thumb {

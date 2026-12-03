@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Layer } from '../../../shared/model'
-import { defaultBinding } from '../../../shared/book-spreads'
-import { state } from '../editor'
-import StoryboardShotDiagram from './StoryboardShotDiagram.vue'
+import { techniqueArt } from '../../../shared/technique-art'
 
 const props = defineProps<{ layer: Layer }>()
 const tag = computed(() => props.layer.storyboardTechniques?.at(-1))
+const stepImage = computed(
+  () => tag.value && techniqueArt[tag.value.id]?.steps?.[tag.value.step - 1],
+)
 const labelSize = computed(() => Math.min(props.layer.height * 0.1, props.layer.width * 0.07, 34))
 </script>
 
@@ -20,15 +21,15 @@ const labelSize = computed(() => Math.min(props.layer.height * 0.1, props.layer.
     <g
       :transform="`translate(${layer.x} ${layer.y}) rotate(${layer.rotation} ${layer.width / 2} ${layer.height / 2})`"
     >
-      <StoryboardShotDiagram
-        :technique-id="tag.id"
-        :step="tag.step"
-        :direction="(state?.project.binding ?? defaultBinding).direction"
+      <image
+        v-if="stepImage"
+        :href="'./reference/' + stepImage"
+        preserveAspectRatio="xMidYMid meet"
         :x="layer.width * 0.12"
         :y="layer.height * 0.13"
         :width="layer.width * 0.76"
         :height="layer.height * 0.62"
-        opacity="0.48"
+        opacity="0.68"
       />
       <text
         :x="layer.width / 2"

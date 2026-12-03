@@ -86,7 +86,7 @@ const status = computed(() => {
       v-else-if="!result && !base"
       class="vfive-empty"
     >
-      双击编辑提示词<br />或从图片拖入参考连线
+      双击编辑提示词<br />点击左侧箭头选择参考图
     </p>
     <span
       v-if="status"

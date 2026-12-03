@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { wireTarget, type WirePort } from './wire-target'
 import type {
   BoardElement,
   GptImageReference,
@@ -13,7 +14,7 @@ import Img2imgOptions from './Img2imgOptions.vue'
 import BoardReferenceOptions from './BoardReferenceOptions.vue'
 import BoardPopover from './BoardPopover.vue'
 import type { BoardItems, Point } from './board-items'
-import type { BoardBox } from './geometry'
+import { referenceWireRoute, type BoardBox } from './geometry'
 import {
   defaultReference,
   isGenerating,
@@ -27,9 +28,17 @@ const props = defineProps<{
   model: BoardItems
   bounds: (item: BoardElement) => BoardBox
   world: (x: number, y: number) => Point
+  zoom: number
 }>()
-const emit = defineEmits<{ dragging: [active: boolean] }>()
-const drag = ref<{ source: string; pointer: number; end: Point }>()
+const emit = defineEmits<{
+  dragging: [active: boolean]
+  create: [kind: 'nai-v5' | 'gpt-image', source: BoardElement, point?: Point]
+}>()
+type Origin = { id: string; port: WirePort }
+const drag = ref<
+  Origin & { pointer: number; start: Point; moved: boolean; end: Point; target?: string }
+>()
+const picker = ref<Origin & { x: number; y: number; point?: Point }>()
 const sourceKey =
   'chiyo.wireSources.' + props.model.project.value?.id + '.' + (props.model.boardId ?? 'default')
 const chosenSources = new Map<string, string>()
@@ -57,6 +66,7 @@ function curve([x, y]: Point, [endX, endY]: Point) {
   return `M ${x} ${y} C ${x + handle} ${y}, ${endX - handle} ${endY}, ${endX} ${endY}`
 }
 function openEditor(event: MouseEvent, key: string) {
+  picker.value = undefined
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   editor.value = { key, x: rect.left, y: rect.bottom }
 }
@@ -82,13 +92,10 @@ const wires = computed(() => {
       if (!source) {
         return []
       }
-      const start = port(source, true)
-      const end = port(target, false)
       const shared = links.filter(
         (link) => link.assetId === reference.assetId && link.viewId === reference.viewId,
       )
       const offset = (shared.indexOf(reference) - (shared.length - 1) / 2) * 30
-      end[1] += offset * 2
       return [
         {
           key,
@@ -96,18 +103,38 @@ const wires = computed(() => {
           target,
           reference,
           index,
-          path: curve(start, end),
-          x: (start[0] + end[0]) / 2,
-          y: (start[1] + end[1]) / 2,
+          ...referenceWireRoute(props.bounds(source), props.bounds(target), offset),
         },
       ]
     })
   })
 })
 const editing = computed(() => wires.value.find((wire) => wire.key === editor.value?.key))
+const dragOrigin = computed(() => {
+  const id = drag.value?.id
+  return id ? props.model.items.value.find((item) => item.id === id) : undefined
+})
 const preview = computed(() => {
-  const source = props.model.items.value.find((item) => item.id === drag.value?.source)
-  return source && drag.value ? curve(port(source, true), drag.value.end) : undefined
+  const gesture = drag.value
+  const origin = dragOrigin.value
+  if (!origin || !gesture?.moved) return
+  const target = props.model.items.value.find((item) => item.id === gesture.target)
+  if (target) {
+    const [source, sink] = gesture.port === 'output' ? [origin, target] : [target, origin]
+    return referenceWireRoute(props.bounds(source), props.bounds(sink)).path
+  }
+  return gesture.port === 'output'
+    ? curve(port(origin, true), gesture.end)
+    : curve(gesture.end, port(origin, false))
+})
+const choices = computed(() => {
+  const choice = picker.value
+  const origin = props.model.items.value.find((item) => item.id === choice?.id)
+  if (!choice || !origin) return []
+  return props.model.items.value.flatMap((other) => {
+    const pair = wireTarget(origin, other, choice.port)
+    return pair ? [{ other, ...pair }] : []
+  })
 })
 function save(
   target: NaiV5Card,
@@ -149,7 +176,8 @@ function trackWire(event: PointerEvent) {
 function releaseWire(event: PointerEvent, wire: Wire) {
   trackWire(event)
   if (pressed?.id === event.pointerId && pressed.key === wire.key) {
-    disconnect(wire)
+    picker.value = undefined
+    editor.value = { key: wire.key, x: event.clientX, y: event.clientY }
   }
   pressed = undefined
 }
@@ -246,15 +274,36 @@ async function switchPurpose(base: boolean) {
     editor.value.key = updated.key
   }
 }
-function start(event: PointerEvent, source: BoardElement) {
-  if (drag.value || state.value?.busy || !event.isPrimary || !outputAsset(source)) {
-    return
-  }
+function canStart(item: BoardElement, side: WirePort) {
+  return side === 'output'
+    ? !!outputAsset(item)
+    : 'recipe' in item && !item.locked && !isGenerating(item)
+}
+function choose(event: MouseEvent, item: BoardElement, side: WirePort) {
+  if (state.value?.busy || !canStart(item, side)) return
+  const rect = (event.currentTarget as Element).getBoundingClientRect()
+  editor.value = undefined
+  picker.value = { id: item.id, port: side, x: rect.left, y: rect.bottom }
+}
+function create(kind: 'gpt-image' | 'nai-v5') {
+  const choice = picker.value
+  const source = props.model.items.value.find((item) => item.id === choice?.id)
+  picker.value = undefined
+  if (choice?.port === 'output' && source && outputAsset(source) && !state.value?.busy)
+    emit('create', kind, source, choice.point)
+}
+function start(event: PointerEvent, item: BoardElement, side: WirePort) {
+  if (drag.value || state.value?.busy || !event.isPrimary || !canStart(item, side)) return
+  editor.value = undefined
+  picker.value = undefined
   capture = event.currentTarget as Element
   capture.setPointerCapture(event.pointerId)
   drag.value = {
     pointer: event.pointerId,
-    source: source.id,
+    id: item.id,
+    port: side,
+    start: [event.clientX, event.clientY],
+    moved: false,
     end: props.world(event.clientX, event.clientY),
   }
   emit('dragging', true)
@@ -291,32 +340,77 @@ function cancel() {
   window.removeEventListener('keydown', escape, true)
   window.removeEventListener('blur', cancel)
 }
-function move(event: PointerEvent) {
-  if (drag.value?.pointer === event.pointerId) {
-    drag.value.end = props.world(event.clientX, event.clientY)
-  }
-}
-async function drop(event: PointerEvent) {
-  if (drag.value?.pointer !== event.pointerId) {
-    return
-  }
+function locate(event: PointerEvent, origin: BoardElement, side: WirePort) {
+  const element = document.elementFromPoint(event.clientX, event.clientY)
+  const stage = capture?.closest('.board-stage')
+  if (!stage || !element || !stage.contains(element)) return {}
   const items = props.model.items.value
-  const source = items.find((item) => item.id === drag.value?.source)
-  const element = document
-    .elementFromPoint(event.clientX, event.clientY)
-    ?.closest<HTMLElement>('[data-element-id]')
-  const target = items.find((item) => item.id === element?.dataset.elementId)
-  cancel()
+  const card = element.closest<HTMLElement>('[data-element-id]')
+  if (card) return { other: items.find((item) => item.id === card.dataset.elementId) }
+  if (element !== stage && !element.matches('.board-camera')) return {}
+  const point = props.world(event.clientX, event.clientY)
+  let nearest: BoardElement | undefined
+  let radius = 20 / props.zoom
+  for (const item of items) {
+    const pair = wireTarget(origin, item, side)
+    if (!pair || pair.issue) continue
+    const anchor = port(item, side === 'input')
+    const distance = Math.hypot(anchor[0] - point[0], anchor[1] - point[1])
+    if (distance < radius) {
+      nearest = item
+      radius = distance
+    }
+  }
+  return { other: nearest, blank: !nearest }
+}
+function move(event: PointerEvent) {
+  const gesture = drag.value
+  if (!gesture || gesture.pointer !== event.pointerId) return
   if (
-    !source ||
-    !target ||
-    !('recipe' in target) ||
-    source.id === target.id ||
-    isGenerating(target) ||
-    state.value?.busy
-  ) {
+    !gesture.moved &&
+    Math.hypot(event.clientX - gesture.start[0], event.clientY - gesture.start[1]) < 5
+  )
+    return
+  gesture.moved = true
+  const origin = dragOrigin.value
+  if (!origin) return cancel()
+  const { other } = locate(event, origin, gesture.port)
+  const pair = other && wireTarget(origin, other, gesture.port)
+  gesture.target = pair && !pair.issue ? other?.id : undefined
+  gesture.end =
+    other && gesture.target
+      ? port(other, gesture.port === 'input')
+      : props.world(event.clientX, event.clientY)
+}
+function drop(event: PointerEvent) {
+  const gesture = drag.value
+  if (!gesture || gesture.pointer !== event.pointerId) return
+  const origin = dragOrigin.value
+  if (!origin) return cancel()
+  move(event)
+  const { other, blank } = locate(event, origin, gesture.port)
+  cancel()
+  if (!gesture.moved || (blank && gesture.port === 'output')) {
+    picker.value = {
+      id: origin.id,
+      port: gesture.port,
+      x: event.clientX,
+      y: event.clientY,
+      point: gesture.moved ? props.world(event.clientX, event.clientY) : undefined,
+    }
     return
   }
+  if (other) void connect(origin, other, gesture.port)
+}
+async function connect(origin: BoardElement, other: BoardElement, side: WirePort) {
+  picker.value = undefined
+  if (state.value?.busy) return
+  const pair = wireTarget(origin, other, side)
+  if (!pair || pair.issue) {
+    notice.value = pair?.issue ?? (side === 'output' ? '请选择生图节点' : '请选择有图片的节点')
+    return
+  }
+  const { source, target } = pair
   const assetId = outputAsset(source)
   const asset = assetId && props.model.assetById(assetId)
   if (!asset) {
@@ -328,7 +422,6 @@ async function drop(event: PointerEvent) {
   }
   const index = target.recipe.references.findIndex((entry) => matchesReference(source, entry))
   if (index >= 0) {
-    if (target.recipe.references[index].sourceCardId === source.id) return
     if (target.kind === 'gpt-image') {
       await saveGpt(
         target,
@@ -347,39 +440,43 @@ async function drop(event: PointerEvent) {
     return
   }
   if (target.kind === 'gpt-image') {
-    if (target.recipe.references.length >= 16) {
-      notice.value = '最多可连接 16 张参考图'
-      return
-    }
     const next = { sourceCardId: source.id, assetId: asset.id, viewId: reference.viewId }
     await saveGpt(target, [...target.recipe.references, next])
     return
   }
   const base = target.recipe.img2img
   if (base && matchesReference(source, base)) {
-    if (base.sourceCardId !== source.id)
-      await save(target, target.recipe.references, { ...base, sourceCardId: source.id })
+    await save(target, target.recipe.references, { ...base, sourceCardId: source.id })
     return
   }
   if (target.recipe.references.length >= 6) {
-    if (!base) {
-      const next = {
-        sourceCardId: source.id,
-        assetId: asset.id,
-        viewId: reference.viewId,
-        strength: 0.7,
-        noise: 0,
-      }
-      await save(target, target.recipe.references, next)
-      return
-    }
-    notice.value = '底图与 6 张精确参考均已连接，请先移除一项'
+    await save(target, target.recipe.references, {
+      sourceCardId: source.id,
+      assetId: asset.id,
+      viewId: reference.viewId,
+      strength: 0.7,
+      noise: 0,
+    })
     return
   }
   await save(target, [...target.recipe.references, reference])
 }
 onBeforeUnmount(cancel)
-defineExpose({ start })
+function chooseTarget(other: BoardElement) {
+  const choice = picker.value
+  const origin = props.model.items.value.find((item) => item.id === choice?.id)
+  if (choice && origin) void connect(origin, other, choice.port)
+}
+function targetClass(item: BoardElement) {
+  const gesture = drag.value
+  if (!gesture?.moved) return
+  if (gesture.id === item.id) return 'wire-origin'
+  if (gesture.target === item.id) return 'wire-snap-target'
+  const origin = dragOrigin.value
+  const pair = origin && wireTarget(origin, item, gesture.port)
+  return pair && !pair.issue ? 'wire-candidate' : 'wire-unavailable'
+}
+defineExpose({ start, choose, targetClass })
 </script>
 <template>
   <svg
@@ -408,7 +505,7 @@ defineExpose({ start })
         @dblclick.stop
         @contextmenu.stop.prevent
       >
-        <title>点击剪断连线</title>
+        <title>查看或编辑参考连线</title>
       </path>
     </g>
     <path
@@ -438,6 +535,48 @@ defineExpose({ start })
     <template v-else>参考图</template>
   </button>
   <BoardPopover
+    v-if="picker"
+    :key="picker.id + picker.port"
+    focus-first
+    :x="picker.x"
+    :y="picker.y"
+    :label="picker.port === 'output' ? '连接到生图节点' : '选择参考图片'"
+    @close="picker = undefined"
+  >
+    <strong>{{ picker.port === 'output' ? '连接到生图节点' : '选择参考图片' }}</strong>
+    <div class="wire-choices">
+      <template v-if="picker.port === 'output'">
+        <button
+          type="button"
+          @click="create('nai-v5')"
+        >
+          ＋ 新建 V5 生图
+        </button>
+        <button
+          type="button"
+          @click="create('gpt-image')"
+        >
+          ＋ 新建 GPT 生图
+        </button>
+      </template>
+      <template v-if="!picker.point">
+        <button
+          v-for="choice in choices"
+          :key="choice.other.id"
+          type="button"
+          :disabled="!!choice.issue || state?.busy"
+          @click="chooseTarget(choice.other)"
+        >
+          <span>{{ model.itemTitle(choice.other) }}</span>
+          <small>{{ choice.issue || model.itemMeta(choice.other) }}</small>
+        </button>
+        <p v-if="!choices.length && picker.port === 'input'">
+          先在画布添加一张图片，或使用已出图的生图节点。
+        </p>
+      </template>
+    </div>
+  </BoardPopover>
+  <BoardPopover
     v-if="editing && editor"
     v-bind="editor"
     label="参考连线"
@@ -447,7 +586,7 @@ defineExpose({ start })
       <strong>参考连线</strong>
       <p>{{ model.itemTitle(editing.source) }} → {{ model.itemTitle(editing.target) }}</p>
     </div>
-    <fieldset :disabled="state?.busy || isGenerating(editing.target)">
+    <fieldset :disabled="state?.busy || editing.target.locked || isGenerating(editing.target)">
       <div
         v-if="editing.target.kind === 'nai-v5'"
         class="wire-purpose"
@@ -501,10 +640,7 @@ defineExpose({ start })
   pointer-events: stroke;
   stroke: transparent;
   stroke-width: 14px;
-  cursor:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cg fill='none' stroke='%2315171a' stroke-width='4' stroke-linecap='round'%3E%3Cpath id='s' d='M10 10 22 22M10 18 22 6M10.5 8a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM10.5 20a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z'/%3E%3Cuse href='%23s' stroke='white' stroke-width='2'/%3E%3C/g%3E%3C/svg%3E")
-      14 14,
-    crosshair;
+  cursor: pointer;
 }
 
 .wire-group:has(.wire-hit:hover) .wire-line {
@@ -514,7 +650,33 @@ defineExpose({ start })
 
 .wire-preview {
   stroke: var(--accent);
+  stroke-width: 2px;
   stroke-dasharray: 5 4;
+}
+
+.wire-choices {
+  display: grid;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.wire-choices button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: start;
+}
+
+.wire-choices span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wire-choices small,
+.wire-choices p {
+  color: var(--text-muted);
 }
 
 .wire-label {

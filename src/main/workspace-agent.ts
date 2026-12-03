@@ -1,3 +1,8 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { techniqueById, techniqueSources } from '../shared/storyboard-techniques'
+import { stylePreset, styleTemplate } from '../shared/technique-reference'
+import { techniqueArt } from '../shared/technique-art'
 import sharp from 'sharp'
 import { z } from 'zod'
 import {
@@ -18,7 +23,7 @@ import { mainFetch } from './http'
 import { loadAiSettings } from './ai-settings'
 import type { ProjectStore } from './project-store'
 
-type ImagePart = { type: 'image_url'; image_url: { url: string; detail: 'low' } }
+type ImagePart = { type: 'image_url'; image_url: { url: string; detail: 'low' | 'auto' } }
 type TextPart = { type: 'text'; text: string }
 type ChatMessage = {
   role: 'system' | 'user' | 'assistant'
@@ -39,6 +44,7 @@ const completionSchema = z.object({
 interface WorkspaceAgentOptions {
   settings?: () => AiSettings
   fetchImpl?: typeof fetch
+  referenceDirectory?: string
   renderPage?: (pageId: string) => Promise<string>
 }
 
@@ -193,6 +199,50 @@ async function inspection(
     }
   }
   return { role: 'user', content }
+}
+
+async function conversationMessage(
+  message: WorkspaceAgentRequest['messages'][number],
+  imageDirectory?: string,
+): Promise<ChatMessage> {
+  const { role, text, techniqueIds } = message
+  if (role !== 'user' || !techniqueIds?.length) return { role, content: text }
+  const content: (TextPart | ImagePart)[] = []
+  for (const id of new Set(techniqueIds)) {
+    if (id === stylePreset.id) {
+      content.push({
+        type: 'text',
+        text: JSON.stringify({ reference: stylePreset.name, template: styleTemplate }),
+      })
+      continue
+    }
+    const entry = techniqueById.get(id)!
+    const art = techniqueArt[id]
+    content.push({
+      type: 'text',
+      text: JSON.stringify({
+        reference: entry.name,
+        use: entry.use,
+        caution: entry.caution,
+        beats: entry.beats,
+        sources: entry.sources.map((key) => techniqueSources[key]),
+        example: art?.caption,
+      }),
+    })
+    if (imageDirectory && art) {
+      const bytes = await readFile(join(imageDirectory, art.file))
+      const preview = await sharp(bytes)
+        .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 83 })
+        .toBuffer()
+      content.push({
+        type: 'image_url',
+        image_url: { url: 'data:image/jpeg;base64,' + preview.toString('base64'), detail: 'auto' },
+      })
+    }
+  }
+  content.push({ type: 'text', text })
+  return { role, content }
 }
 
 function endpoint(baseUrl: string): URL {
@@ -406,7 +456,14 @@ export class WorkspaceAgent {
           }),
       },
       await inspection(visual, this.store, project, this.options.renderPage),
-      ...request.messages.map(({ role, text }) => ({ role, content: text })),
+      ...(await Promise.all(
+        request.messages.map((message, index) =>
+          conversationMessage(
+            message,
+            index === request.messages.length - 1 ? this.options.referenceDirectory : undefined,
+          ),
+        ),
+      )),
     ]
     for (let attempt = 0; attempt < 4; attempt++) {
       verify()

@@ -6,6 +6,8 @@ import { NaiV5Queue } from './nai-v5'
 import { WorkspaceAgent } from './workspace-agent'
 import { deleteWorkspaceSkill, listWorkspaceSkills, saveWorkspaceSkill } from './workspace-skills'
 import { parseImportedSkillDocument, workspaceSkillFileLimit } from '../shared/workspace-skills'
+import { techniqueArt } from '../shared/technique-art'
+import { techniqueById } from '../shared/storyboard-techniques'
 import { boardCoordinate } from '../shared/board'
 import { mainFetch } from './http'
 import { testAiConnection } from './ai-connection-test'
@@ -192,6 +194,31 @@ async function boot(): Promise<void> {
     if (result.canceled) return store.state()
     return store.importBoardImages(result.filePaths, x, y, session, boardId)
   })
+  const referenceDirectory = join(
+    __dirname,
+    process.env.ELECTRON_RENDERER_URL
+      ? '../../src/renderer/public/reference'
+      : '../renderer/reference',
+  )
+  ipcMain.handle('board:import-technique', (_event, projectId, techniqueId, x, y, boardId) => {
+    if (uuid.parse(projectId) !== store.project.id) throw new Error('当前工程已切换，请重新拖入')
+    const technique = techniqueById.get(z.string().max(80).parse(techniqueId))
+    const art = technique && techniqueArt[technique.id]
+    if (!technique || !art) throw new Error('这项资料尚无可导入的示例图')
+    return store.importBoardImages(
+      [
+        {
+          path: join(referenceDirectory, art.file),
+          name: technique.name,
+          provenance: '分镜资料库 · ' + technique.name,
+        },
+      ],
+      boardCoordinate.parse(x),
+      boardCoordinate.parse(y),
+      store.projectSession,
+      uuid.optional().parse(boardId),
+    )
+  })
   ipcMain.handle('board:import-files', (_event, paths, x, y, boardId) =>
     store.importBoardImages(
       z.array(z.string().max(32767).refine(isAbsolute)).max(300).parse(paths),
@@ -214,6 +241,7 @@ async function boot(): Promise<void> {
     publicAiSettings(saveAiSettings(directory, patch)),
   )
   const workspaceAgent = new WorkspaceAgent(store, {
+    referenceDirectory,
     renderPage: (id) =>
       window.webContents.executeJavaScript('window.chiyoRenderPage(' + JSON.stringify(id) + ')'),
   })

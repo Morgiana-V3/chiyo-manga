@@ -4,8 +4,16 @@ import { computed, ref, watch } from 'vue'
 import { findCanvasBoard, type BoardElement } from '../../../shared/board'
 import { assetUrl, execute, importAssets, referenceLibrary, state } from '../editor'
 import { openMenu, type MenuItem } from '../context-menu'
-import { createBoard, deleteBoard, openBoardTab, overviewMode, tabs } from '../session'
+import {
+  createBoard,
+  deleteBoard,
+  openBoardTab,
+  quoteLibraryTechnique,
+  overviewMode,
+  tabs,
+} from '../session'
 import { outputAsset } from '../board/nai-v5'
+import TechniqueLibrary from './TechniqueLibrary.vue'
 import ManuscriptOverview from './ManuscriptOverview.vue'
 import PromptModal from './PromptModal.vue'
 
@@ -131,6 +139,12 @@ async function add() {
         >
           书稿
         </button>
+        <button
+          :aria-pressed="overviewMode === 'library'"
+          @click="overviewMode = 'library'"
+        >
+          资料库
+        </button>
       </nav>
       <span v-if="overviewMode === 'boards'"
         >{{ boards.length }} 张画布 · {{ referenceLibrary.length }} 个全局素材</span
@@ -144,6 +158,10 @@ async function add() {
       </button>
     </header>
     <ManuscriptOverview v-if="overviewMode === 'manuscript'" />
+    <TechniqueLibrary
+      v-else-if="overviewMode === 'library'"
+      @quote="quoteLibraryTechnique"
+    />
     <template v-else>
       <nav
         v-if="groups.length"

@@ -27,6 +27,18 @@ export interface StoryboardTechnique {
 }
 
 export const techniqueSources: Record<string, { label: string; url: string }> = {
+  printArea: {
+    label: 'Nate Piekos · 裁切线、出血与安全区',
+    url: 'https://blambot.com/pages/original-art-dimensions-for-american-standard-comics',
+  },
+  blambot: {
+    label: 'Nate Piekos · 对白尾线与切线',
+    url: 'https://blambot.com/pages/comic-book-grammar-tradition',
+  },
+  webtoon: {
+    label: 'CLIP STUDIO PAINT · 条漫可视范围',
+    url: 'https://help.clip-studio.com/en-us/manual_en/540_comic/Webtoons.htm',
+  },
   notes: {
     label: 'Parion圆周率 · 分镜二十种技巧',
     url: 'https://www.youtube.com/watch?v=b6hZC39byP8',
@@ -54,6 +66,30 @@ export const techniqueSources: Record<string, { label: string; url: string }> = 
   camera: {
     label: '耶鲁大学 · 取景与机位',
     url: 'https://filmanalysis.yale.edu/cinematography/',
+  },
+  deepSpace: {
+    label: '耶鲁大学 · 纵深场面调度',
+    url: 'https://filmanalysis.yale.edu/mise-en-scene/',
+  },
+  perspective: {
+    label: '哥伦比亚大学建筑学院 · 单点透视',
+    url: 'https://smorgasbord.cdp.arch.columbia.edu/modules/13-arch-drawing/13-2_projection/',
+  },
+  cenacolo: {
+    label: '《最后的晚餐》博物馆 · 透视与视线',
+    url: 'https://cenacolovinciano.org/en/story/a-powerful-theatrical-machine/',
+  },
+  effectLines: {
+    label: 'CLIP STUDIO PAINT · 速度线与集中线',
+    url: 'https://help.clip-studio.com/en-us/manual_en/540_comic/Speed_lines_and_Focus_lines.htm',
+  },
+  mangaLines: {
+    label: 'lostmemorycs · 流线与集中线的画法示范',
+    url: 'https://tips.clip-studio.com/en-us/articles/3372',
+  },
+  posing: {
+    label: '动画师 Anthony Wong · 用轮廓读出姿势',
+    url: 'https://www.animationmentor.com/blog/tutorial-building-appealing-character-poses-for-animation/',
   },
   axis: {
     label: '哥伦比亚大学 · 人物关系轴',
@@ -162,7 +198,8 @@ export const storyboardTechniques: StoryboardTechnique[] = [
     group: '格框与版式',
     aliases: ['纵向跨行', '跨行格', '竖长格', '纵长格', '竖格', '竖幅'],
     use: '用一格贯穿两行展示高挑的场景或全身动作，再用相邻小格补充细节。',
-    caution: '长格优先读。小格各自的内容应能承接主体，避免读者沿横向跳过上格。',
+    caution:
+      '这套示例从长格进入。换边或调整格间距后，读者可能先读完相邻的一列。遮住编号，请人指出第一格和第二格。',
     layout: 'vertical-span',
     beats: [
       {
@@ -172,7 +209,7 @@ export const storyboardTechniques: StoryboardTechnique[] = [
       { title: '旁格细节', direction: '从长格中挑出上方或先发生的线索，切近去画。' },
       { title: '旁格回应', direction: '接着上格的动作画出反应，让视线自然落到这一组的终点。' },
     ],
-    sources: ['order', 'panels'],
+    sources: ['order', 'panels', 'navigation'],
   },
   {
     id: 'horizontal-bands',
@@ -211,7 +248,8 @@ export const storyboardTechniques: StoryboardTechnique[] = [
     group: '格框与版式',
     aliases: ['出血格', '满版', '通边格', '通版', 'タチキリ'],
     use: '让环境或动作伸到页面边缘，获得向外延伸的空间感。',
-    caution: '把可延伸的背景留在边缘，关键面部和动作交点放在更靠里的位置。',
+    caution:
+      '用于印刷时，背景要越过裁切线并延伸到出血边界。按印厂模板把脸、对白和关键手势留在安全区。',
     layout: 'bleed',
     beats: [
       {
@@ -219,7 +257,7 @@ export const storyboardTechniques: StoryboardTechnique[] = [
         direction: '让背景的大形、衣摆或运动线向画幅外延续，画出主焦点与页边的距离。',
       },
     ],
-    sources: ['panels'],
+    sources: ['panels', 'printArea'],
   },
   {
     id: 'splash-page',
@@ -741,7 +779,8 @@ export const storyboardTechniques: StoryboardTechnique[] = [
     group: '对白与声音',
     aliases: ['气泡动线', '气泡顺序', '对白串联', '字图引导', '对话框'],
     use: '让读者从第一句对白看到人物表情，再顺势找到回应。',
-    caution: '先按本作读向摆好气泡位置，尽量让尾巴贴近说话者、避开关键表演。',
+    caution:
+      '先按本作读向摆好气泡位置，让对白尾线的延长线指向说话者的嘴，检查是否误指另一张脸或遮住手势。',
     layout: 'column',
     beats: [
       { title: '先说的人', direction: '先给发言者的气泡留位，让落点能把目光送到听者的表情。' },
@@ -808,4 +847,160 @@ export const storyboardTechniques: StoryboardTechnique[] = [
     ],
     sources: ['lettering'],
   },
+  {
+    id: 'balloon-tangency',
+    name: '气泡与轮廓避切',
+    group: '对白与声音',
+    aliases: ['切线', '气泡避让', '排字', '对白遮脸', '负空间'],
+    use: '让读者一眼分清气泡边缘、发梢和背景线，也能看清是谁在说话。',
+    caution:
+      '缩到成品大小检查。两条轮廓若像是粘在一起，把气泡移开一点，或让它明确遮住一段次要背景线。',
+    layout: 'single',
+    beats: [
+      {
+        title: '给对白留出形状',
+        direction:
+          '女孩在窗边开口。把气泡放在窗外的亮面，尾线指向她的嘴。检查窗框、发梢和气泡之间的空隙。',
+      },
+    ],
+    sources: ['blambot', 'lettering'],
+  },
+  {
+    id: 'scroll-reveal',
+    name: '条漫滚动揭示',
+    group: '格框与版式',
+    aliases: ['条漫', '手机', '屏外', '留白', '悬念', '滚读'],
+    use: '让读者先跟女孩听见动静，再随手指向下滚动看到门后的来客。',
+    caution:
+      '用目标手机的长、短两种视窗检查来客第一次出现的位置。格间留白的作用取决于屏幕比例和读者的滚动速度。',
+    layout: 'pause',
+    beats: [
+      { title: '门缝', direction: '在上格画女孩俯身听门后的抓挠声，让读者先看到她的反应。' },
+      {
+        title: '来客',
+        direction: '留出纵向间隔，在下格低处画一只抬爪的猫。按设备视窗检查耳尖何时进入画面。',
+      },
+    ],
+    sources: ['webtoon'],
+  },
+  {
+    id: 'dutch-angle',
+    name: '倾斜地平线（荷兰角）',
+    group: '景别与机位',
+    aliases: ['倾斜机位', '侧倾镜头', '失衡', 'dutch angle', 'canted framing'],
+    use: '在平正的矩形格里侧倾视点，让熟悉的地平线偏离水平，给原本平稳的场面添一分不安。',
+    caution: '找一条本应水平的参照线，再看直立物是否一起侧倾。单独一段向上延伸的楼梯也会形成斜线。',
+    layout: 'single',
+    beats: [
+      {
+        title: '让地平线侧倾',
+        direction: '保持矩形格框平正，把格内整个场景向一侧转。让地平线与格底形成清楚的夹角。',
+      },
+    ],
+    sources: ['camera'],
+  },
+  {
+    id: 'one-point-perspective',
+    name: '单点透视引导视线',
+    group: '景别与机位',
+    aliases: ['一点透视', '平行透视', '消失点', '视平线', '引导线', 'one-point perspective'],
+    use: '让现实中沿同一方向伸向远处的边线，在画面里汇向同一点。把想让读者发现的线索放在那一带。',
+    caution: '平视正对一面墙，横边保持水平，竖边保持竖直。垂直于画面的那组边线才向消失点收拢。',
+    layout: 'single',
+    beats: [
+      {
+        title: '把目光引到尽头',
+        direction:
+          '在视平线上定一个消失点，沿地面和两侧各选一条纵深边线向它收拢，在汇聚处附近留出主体的轮廓。',
+      },
+    ],
+    sources: ['perspective', 'cenacolo'],
+  },
+  {
+    id: 'parallel-speed-lines',
+    name: '平行速度线',
+    group: '动作与视线',
+    aliases: ['平行流线', '运动线', '动感线', '疾驰', 'speed lines'],
+    use: '沿运动方向排列一束平行长线，让静止的单格也能读出主体正快速掠过。',
+    caution: '平行线能交代运动的轴向。再用主体的姿态或后方拖迹交代它正往哪一头去。',
+    layout: 'single',
+    beats: [
+      {
+        title: '沿运动方向排线',
+        direction: '选动作最清楚的一瞬，在主体身后的空处画一束长短错落的平行线，露出它的前缘。',
+      },
+    ],
+    sources: ['effectLines', 'mangaLines'],
+  },
+  {
+    id: 'radial-focus-lines',
+    name: '用集中线突出静物',
+    group: '动作与视线',
+    aliases: ['放射线', '聚焦线', '视线集中', '静物强调', 'focus lines'],
+    use: '给静止的道具一个被发现的瞬间。让四周墨线的延长线汇向道具，缩小画面仍能指出那个落点。',
+    caution: '给中心留白。线头一旦穿过小物件的轮廓，最想让人看见的细节反而容易消失。',
+    layout: 'single',
+    beats: [
+      {
+        title: '让线头指向道具',
+        direction: '先摆好静物，从四周向它布置几束放射线，在接近物件前收笔，留出完整轮廓。',
+      },
+    ],
+    sources: ['effectLines', 'mangaLines'],
+  },
+  {
+    id: 'silhouette-staging',
+    name: '用剪影读出动作',
+    group: '动作与视线',
+    aliases: ['动作剪影', '姿势', '外轮廓', '负形', '动作辨识', 'silhouette'],
+    use: '把人物缩成一个黑形，只凭外轮廓也能看出正在做什么。适合远景和逆光中的关键动作。',
+    caution:
+      '找出传达动作的那只手、那条腿或那件道具。与躯干重叠时，试着换个观察角度，留出有意义的空隙。',
+    layout: 'single',
+    beats: [
+      {
+        title: '保住决定动作的轮廓',
+        direction:
+          '选动作中最有辨识度的姿势，给关键肢体与躯干之间留一块亮面。把人物涂黑，检查还能否认出动作。',
+      },
+    ],
+    sources: ['posing'],
+  },
+  {
+    id: 'deep-staging',
+    name: '前中后景的纵深调度',
+    group: '景别与机位',
+    aliases: ['纵深构图', '多层叙事', '前中后景', '深空间', 'staging in depth', 'deep staging'],
+    use: '把同一时刻有关联的线索分放在近、中、远三层，让读者从一幅画里看清它们的空间关系。',
+    caution: '按成品大小检查最远的线索。可以简化远处的纹理，保住能识别人物、物件或动作的轮廓。',
+    layout: 'single',
+    beats: [
+      {
+        title: '三层信息同格可读',
+        direction:
+          '在一个连续空间里让前、中、后景各交代一件相关的事。错开三层的关键轮廓，遮住任一层，看看少读到了什么。',
+      },
+    ],
+    sources: ['deepSpace', 'camera'],
+  },
 ]
+
+export const techniqueById = new Map(storyboardTechniques.map((entry) => [entry.id, entry]))
+export const techniqueGroups = [...new Set(storyboardTechniques.map((entry) => entry.group))]
+export function findTechniques(query: string, group = '') {
+  const words = query.trim().toLowerCase().split(/\s+/u).filter(Boolean)
+  return storyboardTechniques.filter((entry) => {
+    if (group && entry.group !== group) return false
+    const text = [
+      entry.name,
+      entry.group,
+      ...entry.aliases,
+      entry.use,
+      entry.caution,
+      ...entry.beats.map((beat) => beat.title + ' ' + beat.direction),
+    ]
+      .join(' ')
+      .toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
+}

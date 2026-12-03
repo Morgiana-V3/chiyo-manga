@@ -1,11 +1,12 @@
 <script lang="ts">
-export type WorkspacePanel = 'layers' | 'elements' | 'assets'
+export type WorkspacePanel = 'layers' | 'elements' | 'assets' | 'library'
 </script>
 
 <script setup lang="ts">
 import type { OutlineEntry } from '../board/board-items'
 import { PanelLeftClose } from 'lucide-vue-next'
 import CanvasElementsPanel from '../board/CanvasElementsPanel.vue'
+import TechniqueLibrary from './TechniqueLibrary.vue'
 import AssetLibrary from './AssetLibrary.vue'
 import CompositionSidebar from './CompositionSidebar.vue'
 import type { EditingComposition } from '../board/board-items'
@@ -18,6 +19,7 @@ defineProps<{
   placementSelection: boolean
 }>()
 const emit = defineEmits<{
+  quote: [id: string]
   switch: [panel: WorkspacePanel]
   create: []
   generate: [id: string]
@@ -30,7 +32,7 @@ const emit = defineEmits<{
   insert: [id: string]
   assetPointer: [event: PointerEvent, id: string]
 }>()
-const tabs = { layers: '图层', elements: '元素', assets: '素材' } as const
+const tabs = { layers: '图层', elements: '元素', assets: '素材', library: '资料库' } as const
 </script>
 <template>
   <aside
@@ -77,6 +79,11 @@ const tabs = { layers: '图层', elements: '元素', assets: '素材' } as const
       @focus="emit('focus', $event)"
       @edit="emit('edit', $event)"
       @row-menu="(event, id) => emit('rowMenu', event, id)"
+    />
+    <TechniqueLibrary
+      v-else-if="panel === 'library'"
+      compact
+      @quote="emit('quote', $event)"
     />
     <AssetLibrary
       v-else

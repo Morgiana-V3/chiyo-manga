@@ -41,7 +41,7 @@ export const activeTab = computed(() => {
   }
   return tabs.value.find((tab) => tab.id === activeTabId.value) ?? tabs.value[0]
 })
-export const overviewMode = ref<'boards' | 'manuscript'>('boards')
+export const overviewMode = ref<'boards' | 'manuscript' | 'library'>('boards')
 export function openBoardsOverview(mode: 'boards' | 'manuscript' = 'boards') {
   overviewMode.value = mode
   activeTabId.value = 'boards-overview'
@@ -81,6 +81,13 @@ export function getViewport(tabId: string): ViewportSnapshot | undefined {
 
 export function openBoardTab(boardId?: string): void {
   selectBoardTab(boardId ? `board:${boardId}` : defaultBoardId)
+}
+
+export const pendingTechnique = ref<{ projectId: string; id: string }>()
+export function quoteLibraryTechnique(id: string) {
+  if (!state.value) return
+  pendingTechnique.value = { projectId: state.value.project.id, id }
+  returnToBoard()
 }
 
 export function returnToBoard(): void {

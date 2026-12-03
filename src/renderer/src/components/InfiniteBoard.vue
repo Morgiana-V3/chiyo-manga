@@ -597,7 +597,7 @@ function onStageKey(event: KeyboardEvent): void {
     event.isComposing ||
     inputTarget(target) ||
     target.closest(
-      '.board-view-bar, .board-element-tools, .composition-controls, .board-composition-editor',
+      '.board-view-bar, .board-element-tools, .composition-controls, .board-composition-editor, .wire-port, .wire-label',
     ) ||
     state.value?.busy
   ) {
@@ -769,7 +769,12 @@ defineExpose({
           :model="model"
           :bounds="displayBounds"
           :world="screenPoint"
+          :zoom="zoom"
           @dragging="wiring = $event"
+          @create="
+            (kind, source, point) =>
+              kind === 'nai-v5' ? addV5(point, source) : commands.addGpt(point, source)
+          "
         />
         <TransitionGroup
           name="board-node"
@@ -782,7 +787,7 @@ defineExpose({
             :item="item"
             :board-id="boardId"
             :bounds="displayBounds(item)"
-            :class="{ 'is-drop-target': item.id === dropTargetId }"
+            :class="[{ 'is-drop-target': item.id === dropTargetId }, wires?.targetClass(item)]"
             :title="itemTitle(item)"
             :meta="itemMeta(item)"
             :crop="itemCrop(item)"
@@ -796,7 +801,8 @@ defineExpose({
             :layers-open="layersOpen"
             :resizable="!areaMode && !placement"
             :resizing="drag?.item.id === item.id && drag.mode === 'resize'"
-            @wire="wires?.start($event, item)"
+            @wire="(event, side) => wires?.start(event, item, side)"
+            @choose-wire="(event, side) => wires?.choose(event, item, side)"
             @toggle-lock="commands.toggleLock(item)"
             @capture="(event, mode) => captureItem(event, item, mode)"
             @select="selectElement(item.id)"

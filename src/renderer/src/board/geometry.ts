@@ -10,6 +10,34 @@ export interface BoardBox {
   height: number
 }
 
+// Keep labels on the curve. Parallel references share sockets but separate in the middle.
+export function referenceWireRoute(source: BoardBox, target: BoardBox, lane = 0) {
+  const start = source.x + source.width
+  const end = target.x
+  const startY = source.y + source.height / 2
+  const endY = target.y + target.height / 2
+  const x = (start + end) / 2
+  if (end - start >= 48) {
+    const handle = Math.min(150, (end - start) / 4)
+    const y = (startY + endY) / 2 + lane
+    return {
+      x,
+      y,
+      path: `M ${start} ${startY} C ${start + handle} ${startY}, ${x - handle} ${y}, ${x} ${y} S ${end - handle} ${endY}, ${end} ${endY}`,
+    }
+  }
+  const gapTop = Math.min(source.y + source.height, target.y + target.height)
+  const gapBottom = Math.max(source.y, target.y)
+  const bottom = Math.max(source.y + source.height, target.y + target.height)
+  const y = gapBottom - gapTop >= 80 ? (gapTop + gapBottom) / 2 + lane : bottom + 56 + lane
+  const clearance = 44
+  return {
+    x,
+    y,
+    path: `M ${start} ${startY} C ${start + clearance} ${startY}, ${start + clearance} ${y}, ${start} ${y} H ${end} C ${end - clearance} ${y}, ${end - clearance} ${endY}, ${end} ${endY}`,
+  }
+}
+
 export interface SnapGuide {
   axis: 'x' | 'y'
   at: number

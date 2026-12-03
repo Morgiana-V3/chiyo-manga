@@ -624,7 +624,7 @@ export class ProjectStore {
     return this.state()
   }
   async importBoardImages(
-    paths: string[],
+    paths: (string | { path: string; name: string; provenance: string })[],
     x: number,
     y: number,
     session = this.projectSession,
@@ -650,12 +650,15 @@ export class ProjectStore {
     const files: string[] = []
     const columnsRight = Math.floor((50000 - x) / 264)
     try {
-      for (const path of paths) {
+      for (const source of paths) {
+        const path = typeof source === 'string' ? source : source.path
         const decoded = await this.decodeImage(path)
         const asset = this.imageAsset(decoded, 'artwork', {
           libraryRole: 'work',
           originBoardId: boardId ?? 'default',
-          name: basename(path, extname(path)).slice(0, 200),
+          name:
+            typeof source === 'string' ? basename(path, extname(path)).slice(0, 200) : source.name,
+          provenance: typeof source === 'string' ? undefined : source.provenance,
         })
         check()
         const file = join(this.directory, 'assets', asset.id + '.png')

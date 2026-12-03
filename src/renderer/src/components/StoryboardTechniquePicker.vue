@@ -4,13 +4,16 @@ import { Clapperboard, Search, X } from 'lucide-vue-next'
 import type { Layer, Page } from '../../../shared/model'
 import { isLayerLocked } from '../../../shared/layers'
 import { panelPoints } from '../../../shared/panel-geometry'
-import StoryboardShotDiagram, { hasStoryboardShotDiagram } from './StoryboardShotDiagram.vue'
+import { techniqueArt } from '../../../shared/technique-art'
+import TechniqueExample from './TechniqueExample.vue'
 import {
   buildTechniqueLayers,
   canCreateTechniquePanels,
   techniquePanels,
 } from '../../../shared/storyboard-application'
 import {
+  findTechniques,
+  techniqueGroups as groups,
   storyboardTechniques,
   techniqueSources,
   type StoryboardTechnique,
@@ -47,7 +50,6 @@ const search = ref<HTMLInputElement>()
 const isOpen = ref(false)
 const query = ref('')
 const group = ref('')
-const showDiagrams = ref(true)
 const selectedId = ref('')
 const drafts = ref<Record<string, Beat[]>>({})
 const layouts = ref<Record<string, TechniqueLayout | ''>>({})
@@ -71,17 +73,9 @@ const mode = ref<Mode>('create')
 const requestedStep = ref(0)
 const startId = ref('')
 const openedRevision = ref(0)
-const groups = [...new Set(storyboardTechniques.map((entry) => entry.group))]
 const canCreate = computed(() => canCreateTechniquePanels(props.page))
 const panels = computed(() => techniquePanels(props.page, props.direction))
-const matches = computed(() => {
-  const words = query.value.trim().toLowerCase().split(/\s+/u).filter(Boolean)
-  return storyboardTechniques.filter((entry) => {
-    if (group.value && entry.group !== group.value) return false
-    const text = [entry.name, ...entry.aliases, entry.group, entry.use].join(' ').toLowerCase()
-    return words.every((word) => text.includes(word))
-  })
-})
+const matches = computed(() => findTechniques(query.value, group.value))
 const current = computed(
   () => matches.value.find((entry) => entry.id === selectedId.value) ?? matches.value[0],
 )
@@ -133,7 +127,6 @@ const preview = computed(() => {
     return { layers: [], error: failure instanceof Error ? failure.message : String(failure) }
   }
 })
-const canShowDiagrams = computed(() => preview.value.layers.some(hasShot))
 const problem = computed(() => {
   if (!current.value) return ''
   if (openedRevision.value !== props.revision) return '书稿已变更，请重新读取本页后继续。'
@@ -221,13 +214,6 @@ function submit() {
 }
 function previewNumber(layer: Layer) {
   return mode.value === 'apply' ? targetNumbers.value.get(layer.id) : layer.readingOrder
-}
-function hasShot(layer: Layer) {
-  const step = previewNumber(layer)
-  return !!step && !!current.value && hasStoryboardShotDiagram(current.value.id, step)
-}
-function drawShot(layer: Layer) {
-  return showDiagrams.value && hasShot(layer)
 }
 </script>
 
@@ -332,10 +318,7 @@ function drawShot(layer: Layer) {
           class="technique-detail"
           :aria-label="current.name"
         >
-          <div
-            class="technique-summary"
-            :class="{ 'has-diagrams': canShowDiagrams }"
-          >
+          <div class="technique-summary">
             <div class="technique-intro">
               <h3>{{ current.name }}</h3>
               <p>{{ current.use }}</p>
@@ -386,30 +369,14 @@ function drawShot(layer: Layer) {
                     stroke-width="1"
                     vector-effect="non-scaling-stroke"
                   />
-                  <template v-if="drawShot(layer)">
-                    <clipPath :id="'technique-shape-' + layer.id">
-                      <polygon :points="panelPoints(layer, true)" />
-                    </clipPath>
-                    <g :clip-path="`url(#technique-shape-${layer.id})`">
-                      <StoryboardShotDiagram
-                        :technique-id="current.id"
-                        :step="previewNumber(layer) ?? 0"
-                        :direction="direction"
-                        :x="layer.x + layer.width * 0.055"
-                        :y="layer.y + layer.height * 0.21"
-                        :width="layer.width * 0.89"
-                        :height="layer.height * 0.74"
-                      />
-                    </g>
-                  </template>
                   <text
                     v-if="previewNumber(layer)"
                     :x="layer.x + layer.width / 2"
-                    :y="layer.y + layer.height * (drawShot(layer) ? 0.12 : 0.5)"
+                    :y="layer.y + layer.height * 0.5"
                     :font-size="
                       Math.min(
                         Math.min(page.width, page.height) * 0.13,
-                        layer.height * (drawShot(layer) ? 0.18 : 0.4),
+                        layer.height * 0.4,
                         layer.width * 0.5,
                       )
                     "
@@ -425,18 +392,9 @@ function drawShot(layer: Layer) {
                 {{ mode === 'apply' ? '本页目标格' : '格框预览' }} ·
                 {{ direction === 'rtl' ? '右读' : '左读' }}
               </figcaption>
-              <label
-                v-if="canShowDiagrams"
-                class="diagram-toggle"
-              >
-                <input
-                  v-model="showDiagrams"
-                  type="checkbox"
-                />
-                构图参考示意
-              </label>
             </figure>
           </div>
+          <TechniqueExample :id="current.id" />
           <details
             v-if="page.story"
             class="reference-details"
@@ -452,20 +410,13 @@ function drawShot(layer: Layer) {
             >
               <div class="beat-cue">
                 <span class="beat-index">第 {{ step }} {{ selectedStep ? '步' : '格' }}</span>
-                <span
-                  v-if="
-                    showDiagrams && canShowDiagrams && hasStoryboardShotDiagram(current.id, step)
-                  "
-                  class="beat-illustration"
-                  role="img"
-                  :aria-label="`第 ${step} 步构图示意`"
-                >
-                  <StoryboardShotDiagram
-                    :technique-id="current.id"
-                    :step="step"
-                    :direction="direction"
-                  />
-                </span>
+                <img
+                  v-if="techniqueArt[current.id]?.steps?.[step - 1]"
+                  class="beat-sample"
+                  :src="'./reference/' + techniqueArt[current.id].steps![step - 1]"
+                  :alt="current.beats[step - 1]?.title + '示例'"
+                  loading="lazy"
+                />
               </div>
               <div class="beat-fields">
                 <input
@@ -752,10 +703,6 @@ function drawShot(layer: Layer) {
   align-items: start;
   gap: 18px;
 
-  &.has-diagrams {
-    grid-template-columns: minmax(0, 1fr) minmax(136px, 38%);
-  }
-
   p {
     margin: 0 0 9px;
     line-height: 1.65;
@@ -782,29 +729,6 @@ function drawShot(layer: Layer) {
   figcaption {
     margin-top: 5px;
     font-size: 11px;
-  }
-}
-
-.beat-illustration > svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.has-diagrams .technique-preview > svg {
-  height: 185px;
-}
-
-.diagram-toggle {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 5px;
-  margin: 6px 0 0;
-
-  input {
-    width: auto;
-    margin: 0;
   }
 }
 
@@ -856,18 +780,17 @@ function drawShot(layer: Layer) {
   padding-top: 7px;
 }
 
+.beat-sample {
+  width: 84px;
+  height: 62px;
+  object-fit: contain;
+  background: #ecebe7;
+  border-radius: 3px;
+}
+
 .beat-index {
   color: var(--text-muted);
   white-space: nowrap;
-}
-
-.beat-illustration {
-  display: block;
-  width: 84px;
-  height: 54px;
-  overflow: hidden;
-  background: #f6f2ed;
-  border-radius: 3px;
 }
 
 .beat-fields {
@@ -917,8 +840,7 @@ function drawShot(layer: Layer) {
     padding: 9px;
   }
 
-  .technique-summary,
-  .technique-summary.has-diagrams {
+  .technique-summary {
     grid-template-columns: 1fr;
     gap: 5px;
   }
@@ -932,11 +854,6 @@ function drawShot(layer: Layer) {
     height: 78px;
   }
 
-  .has-diagrams .technique-preview > svg {
-    width: 136px;
-    height: 145px;
-  }
-
   .beat-list li {
     grid-template-columns: 1fr;
     gap: 4px;
@@ -946,11 +863,6 @@ function drawShot(layer: Layer) {
     flex-direction: row;
     align-items: center;
     gap: 8px;
-  }
-
-  .beat-illustration {
-    width: 58px;
-    height: 38px;
   }
 }
 </style>

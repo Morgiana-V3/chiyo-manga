@@ -22,7 +22,7 @@ export const viewSchema = z.object({
       'edit-frame',
     ])
     .optional(),
-  leftTab: z.enum(['assets', 'layers', 'elements', 'story']).optional(),
+  leftTab: z.enum(['assets', 'layers', 'elements', 'story', 'library']).optional(),
   rightTab: z.enum(['properties', 'agent']).optional(),
   zoom: z.number().min(0.05).max(4).optional(),
   fit: z.boolean().optional(),

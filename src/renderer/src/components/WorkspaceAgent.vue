@@ -3,16 +3,24 @@ import { provide, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, wa
 import { AtSign, Check, ChevronDown, Plus, Sparkles, Undo2, WandSparkles, X } from 'lucide-vue-next'
 import { elementKinds, elementLabels } from '../board/use-composer-field'
 import { findCanvasBoard, outputAsset } from '../../../shared/board'
-import type {
-  WorkspaceAgentMessage,
-  WorkspaceAgentReference,
-  WorkspaceAgentSegment,
-} from '../../../shared/workspace-agent'
+import type { WorkspaceAgentReference } from '../../../shared/workspace-agent'
 import { builtinWorkspaceSkills, type WorkspaceSkill } from '../../../shared/workspace-skills'
 import { openMenu, type MenuItem } from '../context-menu'
 import { chatModel as model } from '../board/workspace-chat-model'
 import { run, aiSettingsTab, aiSettingsOpen, assetUrl, execute, state } from '../editor'
 import { contextIds, serializeSegments } from '../board/agent-segments'
+import {
+  stylePreset,
+  libraryReferenceName,
+  techniqueDragType,
+  techniqueReferenceLimit,
+} from '../../../shared/technique-reference'
+import {
+  boardChat,
+  createConversation,
+  type ChatLine,
+  type Conversation,
+} from '../board/board-chat'
 import AgentComposer from './AgentComposer.vue'
 import AgentMarkdown from './AgentMarkdown.vue'
 
@@ -24,29 +32,15 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; focus: [itemId: string] }>()
 
-type ChatLine = WorkspaceAgentMessage & {
-  applied?: number
-  focusId?: string
-  segments?: WorkspaceAgentSegment[]
-  skills?: string[]
-}
-type Conversation = {
-  id: string
-  lines: ChatLine[]
-  draft: WorkspaceAgentSegment[]
-  skillIds: string[]
-  error: string
-  follow: boolean
-  scrollTop: number
-}
-
-const conversations = ref<Conversation[]>([createConversation()])
-const activeId = ref(conversations.value[0].id)
+const { conversations, activeId, readOnly } = boardChat(
+  state.value?.project.id,
+  props.boardId,
+  state.value?.project.boards?.map((board) => board.id) ?? [],
+)
 const conversation = computed(() =>
   conversations.value.find((entry) => entry.id === activeId.value)!,
 )
 const pending = ref<{ id: string; conversationId: string; line: ChatLine }>()
-const readOnly = ref(false)
 const historyOpen = ref(false)
 const skills = ref<WorkspaceSkill[]>([...builtinWorkspaceSkills])
 const heading = ref<HTMLElement>()
@@ -91,17 +85,6 @@ const turns = computed(() => {
 })
 
 watch(
-  [() => state.value?.project.id, () => props.boardId],
-  () => {
-    stop()
-    const entry = createConversation()
-    conversations.value = [entry]
-    activeId.value = entry.id
-    historyOpen.value = false
-  },
-  { flush: 'sync' },
-)
-watch(
   [activeId, () => props.open],
   () => {
     const element = transcript.value
@@ -114,18 +97,6 @@ watch(
   { flush: 'post' },
 )
 watch([() => conversation.value.lines.length, isPendingHere], followBottom, { flush: 'post' })
-function createConversation(): Conversation {
-  return {
-    id: crypto.randomUUID(),
-    lines: [],
-    draft: [],
-    skillIds: [],
-    error: '',
-    follow: true,
-    scrollTop: 0,
-  }
-}
-
 function conversationTitle(entry: Conversation): string {
   const first =
     entry.lines.find((line) => line.role === 'user') ??
@@ -305,11 +276,42 @@ function followBottom(): void {
   }
 }
 
+function addTechnique(id: string) {
+  const thread = conversation.value
+  if (pending.value || !libraryReferenceName(id)) return
+  if (!thread.techniqueIds.includes(id)) {
+    if (thread.techniqueIds.length >= techniqueReferenceLimit) {
+      thread.error = '每条消息最多引用 ' + techniqueReferenceLimit + ' 项资料'
+      return
+    }
+    thread.techniqueIds.push(id)
+  }
+  thread.error = ''
+  composer.value?.focus()
+}
+function dragOverTechnique(event: DragEvent) {
+  if (event.dataTransfer?.types.includes(techniqueDragType)) {
+    event.preventDefault()
+    event.dataTransfer.dropEffect = pending.value ? 'none' : 'copy'
+  }
+}
+function dropTechnique(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes(techniqueDragType)) return
+  event.preventDefault()
+  event.stopPropagation()
+  addTechnique(event.dataTransfer.getData(techniqueDragType))
+}
+
 async function send(): Promise<void> {
   const project = state.value?.project
   const thread = conversation.value
   const segments = thread.draft
-  const text = serializeSegments(segments).trim()
+  let text = serializeSegments(segments).trim()
+  if (!text && thread.techniqueIds.length) {
+    text = thread.techniqueIds.includes(stylePreset.id)
+      ? '请参考所附资料，为当前画布提供 V5 提示词。'
+      : '请结合所附技法为当前画布提供分镜思路。'
+  }
   if (!project || !text || pending.value || !model.value.trim()) {
     return
   }
@@ -330,7 +332,8 @@ async function send(): Promise<void> {
   const line: ChatLine = {
     role: 'user',
     text,
-    segments,
+    segments: segments.length ? segments : [{ type: 'text', text }],
+    techniqueIds: [...thread.techniqueIds],
     skills: selectedSkills.map(({ name }) => name),
   }
   const request = { id: crypto.randomUUID(), conversationId: thread.id, line }
@@ -352,15 +355,18 @@ async function send(): Promise<void> {
       mode: readOnly.value ? 'ask' : 'edit',
       skills: selectedSkills.map(({ name, prompt }) => ({ name, prompt })),
       messages: [
-        ...thread.lines
-          .slice(-10)
-          .map(({ role, text: messageText }) => ({ role, text: messageText })),
-        { role: 'user', text },
+        ...thread.lines.slice(-10).map(({ role, text: messageText, techniqueIds }) => ({
+          role,
+          text: messageText,
+          techniqueIds,
+        })),
+        { role: 'user', text, techniqueIds: line.techniqueIds },
       ],
     })
     if (pending.value?.id === request.id) {
       thread.lines.push(line, { role: 'assistant', ...answer })
       thread.draft = []
+      thread.techniqueIds = []
     }
   } catch (error) {
     if (pending.value?.id === request.id) {
@@ -393,7 +399,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onOutsidePointer, true)
   stop()
 })
-defineExpose({ addReferences })
+defineExpose({ addReferences, addTechnique })
 function openSettings() {
   historyOpen.value = false
   aiSettingsTab.value = 'ai'
@@ -405,6 +411,8 @@ function openSettings() {
   <section
     class="canvas-agent"
     aria-label="画布 AI 对话"
+    @dragover="dragOverTechnique"
+    @drop.capture="dropTechnique"
     @keydown.esc="escape"
   >
     <header
@@ -501,6 +509,17 @@ function openSettings() {
         @contextmenu.stop="chatMenu($event, line)"
       >
         <template v-if="line.role === 'user'">
+          <div
+            v-if="line.techniqueIds?.length"
+            class="agent-sent-skills"
+            aria-label="已引用资料"
+          >
+            <span
+              v-for="id in line.techniqueIds"
+              :key="id"
+              >{{ libraryReferenceName(id) }}</span
+            >
+          </div>
           <div
             v-if="line.skills?.length"
             class="agent-sent-skills"
@@ -624,6 +643,7 @@ function openSettings() {
       ref="composer"
       v-model:read-only="readOnly"
       :draft="conversation.draft"
+      :technique-ids="conversation.techniqueIds"
       :elements="elements"
       :skills="skills"
       :skill-ids="conversation.skillIds"
@@ -631,6 +651,9 @@ function openSettings() {
       :busy="isPendingHere"
       :disabled="!state?.project"
       :settings-open="aiSettingsOpen && aiSettingsTab === 'ai'"
+      @remove-technique="
+        conversation.techniqueIds = conversation.techniqueIds.filter((id) => id !== $event)
+      "
       @draft="conversation.draft = $event"
       @skills="conversation.skillIds = $event"
       @catalog="updateCatalog"

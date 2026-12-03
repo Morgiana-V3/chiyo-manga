@@ -192,8 +192,9 @@
 }
 
 .board-card.is-selected .board-artwork {
-  border-color: #949494;
-  box-shadow: 0 0 18px 2px rgb(255 255 255 / 7%);
+  border-color: var(--accent);
+  outline: calc(1px * var(--board-tool-scale)) solid var(--accent);
+  outline-offset: calc(2px * var(--board-tool-scale));
 }
 
 .board-card.is-drop-target .board-artwork {
@@ -531,12 +532,15 @@
   position: absolute;
   z-index: 2;
   top: 50%;
-  width: 14px;
-  height: 14px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
   min-height: 0;
   padding: 0;
-  background: #393b45;
-  border: 2px solid #acaeb7;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--text-muted);
   border-radius: 50%;
   opacity: 0;
   transform: translate(-50%, -50%) scale(var(--board-tool-scale));
@@ -545,18 +549,44 @@
 }
 
 .input-port {
-  left: 0;
+  left: calc(-12px * var(--board-tool-scale));
 }
 
 .output-port {
-  left: 100%;
+  left: calc(100% + 12px * var(--board-tool-scale));
 }
 
-.is-wiring .wire-port,
+.wire-port:disabled {
+  cursor: default;
+}
+
+.wire-port:focus-visible,
+.board-card.wire-candidate .wire-port,
+.board-card.wire-snap-target .wire-port,
+.board-card.wire-origin .wire-port,
 .board-card:hover .wire-port,
 .board-card.is-selected .wire-port {
   opacity: 1;
   pointer-events: auto;
+}
+
+.wire-port:is(:hover, :focus-visible):enabled,
+.board-card.wire-snap-target .wire-port {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.board-card.wire-candidate .board-artwork {
+  outline: calc(1px * var(--board-tool-scale)) dashed var(--accent);
+  outline-offset: calc(2px * var(--board-tool-scale));
+}
+
+.board-card.wire-snap-target .board-artwork {
+  outline: calc(3px * var(--board-tool-scale)) solid var(--accent);
+}
+
+.board-card.wire-unavailable {
+  opacity: 0.55;
 }
 
 .vfive-busy-dot {

@@ -1,4 +1,5 @@
 import { computed, onMounted, onBeforeUnmount, ref, type Ref } from 'vue'
+import { techniqueImageDragType } from '../../../shared/technique-reference'
 import { outputAsset } from '../../../shared/board'
 import type { useCardTreeDrop } from './card-tree-drop'
 import { state } from '../editor'
@@ -62,7 +63,7 @@ export function useBoardGestures(
     hoverImage: (x?: number, y?: number) => void
     placeImage: (item: CanvasItem, x: number, y: number) => Promise<boolean>
     fillImage: (id: string, file: File) => Promise<void>
-    importImages: (point: Point, files: File[]) => Promise<void>
+    importImages: (point: Point, source: File[] | { techniqueId: string }) => Promise<void>
   },
 ) {
   const { items, mediaRatio } = model
@@ -485,6 +486,15 @@ export function useBoardGestures(
     return event.dataTransfer?.types.includes('Files') ?? false
   }
 
+  function canPlaceExample(event: DragEvent) {
+    return (
+      event.dataTransfer?.types.includes(techniqueImageDragType) &&
+      event.target instanceof Element &&
+      !event.target.closest(
+        '.board-card, .board-element-tools, .board-view-bar, .board-composition-toolbar, .wire-label',
+      )
+    )
+  }
   function onDragEnter(event: DragEvent): void {
     if (isFileDrag(event)) {
       dropDepth.value++
@@ -500,7 +510,7 @@ export function useBoardGestures(
 
   function onDragOver(event: DragEvent): void {
     if (event.dataTransfer) {
-      const canDrop = isFileDrag(event) && !state.value?.busy
+      const canDrop = (isFileDrag(event) || canPlaceExample(event)) && !state.value?.busy
       event.dataTransfer.dropEffect = canDrop ? 'copy' : 'none'
       dropTargetId.value = canDrop ? emptyImageTarget(event.target) : undefined
     }
@@ -509,7 +519,16 @@ export function useBoardGestures(
   async function onDrop(event: DragEvent): Promise<void> {
     dropDepth.value = 0
     dropTargetId.value = undefined
-    if (!event.dataTransfer?.files.length || state.value?.busy) {
+    if (!event.dataTransfer || state.value?.busy) return
+    if (canPlaceExample(event)) {
+      stopCameraMotion()
+      placement.value = undefined
+      await importImages(screenPoint(event.clientX, event.clientY), {
+        techniqueId: event.dataTransfer.getData(techniqueImageDragType),
+      })
+      return
+    }
+    if (!event.dataTransfer.files.length) {
       return
     }
     stopCameraMotion()

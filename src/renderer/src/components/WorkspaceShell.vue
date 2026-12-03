@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, provide } from 'vue'
-import { BotMessageSquare, Crop, PanelLeft, Frame, ImagePlus, Type } from 'lucide-vue-next'
+import {
+  BookOpen,
+  BotMessageSquare,
+  Crop,
+  PanelLeft,
+  Frame,
+  ImagePlus,
+  Type,
+} from 'lucide-vue-next'
 import GptBlossom from '../board/GptBlossom.vue'
 import NovelAiQuill from '../board/NovelAiQuill.vue'
 import { useSidebarLayout } from '../sidebar-layout'
@@ -12,7 +20,7 @@ import { useBoardItems, type PlacementKind, type EditingComposition } from '../b
 import WorkspaceLeftDock, { type WorkspacePanel as Panel } from './WorkspaceLeftDock.vue'
 import AnnotationQueueBar from './AnnotationQueueBar.vue'
 import { composition, openCompositionEditor } from '../board/composition-context'
-import { compositionLocation } from '../session'
+import { compositionLocation, pendingTechnique } from '../session'
 import { manuscriptPageRows } from '../../../shared/model'
 import { selectAnnotation, showAnnotations } from '../editor'
 import CompositionInspectorPanel from './CompositionInspectorPanel.vue'
@@ -226,6 +234,23 @@ async function quoteToAi(ids: string[]): Promise<void> {
   }
 }
 
+async function quoteTechnique(id: string) {
+  const key = canvasKey.value
+  agentOpen.value = true
+  await nextTick()
+  if (canvasKey.value === key) agentRef.value?.addTechnique(id)
+}
+watch(
+  [agentRef, pendingTechnique],
+  ([agent, reference]) => {
+    if (agent && reference && reference.projectId === project.value?.id) {
+      pendingTechnique.value = undefined
+      void quoteTechnique(reference.id)
+    }
+  },
+  { flush: 'post' },
+)
+
 function insertAsset(assetId: string): void {
   const destination = assetDestination.value
   if (destination) {
@@ -317,6 +342,7 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
         @focus="focusElement"
         @row-menu="(event, id) => board?.outlineMenu(event, id)"
         @switch="switchPanel"
+        @quote="quoteTechnique"
         @close="closePanel"
         @insert="insertAsset"
         @asset-pointer="startAssetDrag"
@@ -380,6 +406,16 @@ defineExpose({ fit, setZoom, switchPanel, panel, zoom })
           </button>
         </div>
         <div class="rail-group">
+          <button
+            type="button"
+            class="rail-button"
+            aria-label="分镜资料库"
+            data-tooltip="分镜资料库"
+            :aria-pressed="panel === 'library'"
+            @click="togglePanel('library')"
+          >
+            <BookOpen :size="18" />
+          </button>
           <button
             type="button"
             class="rail-button"

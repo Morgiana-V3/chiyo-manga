@@ -13,9 +13,11 @@ import {
   elementKinds as icons,
   elementLabels as labels,
 } from '../board/use-composer-field'
+import { libraryReferenceName } from '../../../shared/technique-reference'
 import AgentSkillPicker from './AgentSkillPicker.vue'
 
 const props = defineProps<{
+  techniqueIds: string[]
   draft: WorkspaceAgentSegment[]
   elements: WorkspaceAgentReference[]
   skills: WorkspaceSkill[]
@@ -26,6 +28,7 @@ const props = defineProps<{
   settingsOpen: boolean
 }>()
 const emit = defineEmits<{
+  removeTechnique: [id: string]
   draft: [segments: WorkspaceAgentSegment[]]
   skills: [ids: string[]]
   catalog: [skills: WorkspaceSkill[]]
@@ -66,7 +69,7 @@ const referencedIds = computed(() => new Set(contextIds(props.draft)))
 const selectedSkills = computed(() =>
   props.skillIds.flatMap((id) => props.skills.filter((skill) => skill.id === id)),
 )
-const hasDraft = computed(() => hasDraftContent(props.draft))
+const hasDraft = computed(() => hasDraftContent(props.draft) || props.techniqueIds.length > 0)
 const options = computed(() =>
   props.elements.filter((item) =>
     fuzzySearch(trigger.value?.query ?? query.value, item.name, labels[item.kind]),
@@ -332,6 +335,27 @@ defineExpose({ addReferences, focus })
     @keydown.esc="escape"
   >
     <div
+      v-if="techniqueIds.length"
+      class="composer-selected-skills technique-chips"
+      aria-label="已引用资料"
+    >
+      <span
+        v-for="id in techniqueIds"
+        :key="id"
+        class="composer-skill"
+      >
+        <span>{{ libraryReferenceName(id) }}</span>
+        <button
+          type="button"
+          :disabled="busy"
+          :aria-label="'移除资料 ' + libraryReferenceName(id)"
+          @click="emit('removeTechnique', id)"
+        >
+          <X :size="11" />
+        </button>
+      </span>
+    </div>
+    <div
       v-if="selectedSkills.length"
       class="composer-selected-skills"
       aria-label="已启用技能"
@@ -568,6 +592,10 @@ defineExpose({ addReferences, focus })
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.technique-chips {
+  flex-wrap: wrap;
 }
 
 .composer-selected-skills {

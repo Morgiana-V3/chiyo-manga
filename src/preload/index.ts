@@ -9,6 +9,8 @@ const api: ChiyoApi = {
   fillBoardImage: (itemId, boardId, file) =>
     ipcRenderer.invoke('board:fill-image', itemId, boardId, file && webUtils.getPathForFile(file)),
   importBoardImage: (x, y, boardId) => ipcRenderer.invoke('board:import-image', x, y, boardId),
+  importBoardTechnique: (projectId, techniqueId, x, y, boardId) =>
+    ipcRenderer.invoke('board:import-technique', projectId, techniqueId, x, y, boardId),
   importBoardFiles: (files, x, y, boardId) =>
     ipcRenderer.invoke(
       'board:import-files',
