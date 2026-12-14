@@ -28,11 +28,20 @@ const catalogueIds = `
   parallel-diagonal-play divisional-panels double-spread manscape metonymic-framing
   onomatopoeic-substitution overlap-panels style-ga serpentine poof-cloud
   radio-balloon
+  joined-balloons interrupting-balloons shared-balloon thought-balloon uni-flash
+  monologue-caption balloon-connectors burst-balloon wavy-balloon butted-balloon
+  ellipsis-balloon pictorial-balloon traveled-path future-path vibration-lines
+  partial-afterimage suppletion-lines impact-star parallel-hatching cross-hatching
+  pallor-lines contour-hatching stippled-glow glossy-black-hair chibi-shift
+  emotional-floral-background lost-edge white-keyline rain-line-reversal blind-shadows
+  eyes-in-shadow negative-panel dialogue-angles wide-panel-placement dialogue-pauses
+  action-outcome identity-clue turn-back character-knowledge
+  script-choice script-misread script-contrast script-depth
 `
   .trim()
   .split(/\s+/u)
 
-test('图鉴编号和旧项目 ID 稳定，七个分类均可检索，来源可解析', () => {
+test('图鉴编号和旧项目 ID 稳定，九个分类均可检索，来源可解析', () => {
   assert.deepEqual(
     storyboardTechniques.map((entry) => entry.id),
     catalogueIds,
@@ -40,11 +49,13 @@ test('图鉴编号和旧项目 ID 稳定，七个分类均可检索，来源可�
   for (const [group, count] of Object.entries({
     格框与版式: 18,
     景别与机位: 11,
-    动作与视线: 9,
-    节奏与信息: 11,
+    动作与视线: 15,
+    节奏与信息: 14,
     时空与蒙太奇: 10,
-    对白与声音: 9,
+    对白与声音: 21,
     多人场面与密集分镜: 8,
+    排线与光影: 11,
+    调优方案: 11,
   })) {
     assert.equal(findTechniques('', group).length, count, group)
   }
@@ -78,6 +89,17 @@ test('每张整页与分步 WebP 都能解码且只引用一次，保留定稿�
     manscape: [1216, 832],
     'overlap-panels': [788, 1163],
     serpentine: [1216, 832],
+    'dialogue-angles': [1708, 1792],
+    'wide-panel-placement': [2556, 1303],
+    'dialogue-pauses': [1708, 1303],
+    'action-outcome': [1800, 1387],
+    'identity-clue': [1800, 1263],
+    'turn-back': [1800, 1424],
+    'character-knowledge': [1800, 1409],
+    'script-choice': [1800, 1511],
+    'script-misread': [1800, 1286],
+    'script-contrast': [1800, 1417],
+    'script-depth': [1800, 1217],
   }
   for (const entry of storyboardTechniques) {
     const { file, steps, caption } = techniqueArt[entry.id]
@@ -100,10 +122,6 @@ test('每张整页与分步 WebP 都能解码且只引用一次，保留定稿�
       }
     }
   }
-  assert.deepEqual(
-    readdirSync(root)
-      .filter((file) => file.endsWith('.webp'))
-      .sort(),
-    [...referenced].sort(),
-  )
+  // Vite copies the entire public directory, including any unreferenced trial folders.
+  assert.deepEqual(readdirSync(root).sort(), ['CREDITS.txt', 'guides', ...referenced].sort())
 })

@@ -1,0 +1,6 @@
+# Keep Windows checkouts consistent with .editorconfig and Prettier.
+* text=auto eol=lf
+*.chiyo binary
+*.webp binary
+*.png binary
+*.ico binary

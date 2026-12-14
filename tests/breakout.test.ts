@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ProjectStore } from '../src/main/project-store'
 import { foregroundService } from '../src/main/foreground'
+import { whitePaperMatte } from '../src/shared/foreground'
 import sharp from 'sharp'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -18,6 +19,78 @@ import {
   reframedMask,
 } from '../src/shared/breakout'
 import { layerPaperPoint } from '../src/shared/panel-geometry'
+
+test('白底自动提取只预览可用前景，拒绝手绘修补点，保留原稿并可一步撤销', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'chiyo-auto-paper-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = new ProjectStore(dir, {
+    root: dir,
+    dataDirectory: dir,
+    mode: 'test',
+    mcpConfig: '',
+  })
+  const run = foregroundService(store)
+  const sample = async (color: string) =>
+    store.importImage(
+      await sharp({ create: { width: 24, height: 24, channels: 3, background: color } })
+        .png()
+        .toBuffer(),
+      'artwork',
+    )
+  const white = await sample('white')
+  const black = await sample('black')
+  await assert.rejects(
+    run(whitePaperMatte(white), store.project.revision, false),
+    /没有提取到可见前景/,
+  )
+  await assert.rejects(
+    run(whitePaperMatte(black), store.project.revision, false),
+    /没有可分离的白底/,
+  )
+  const source = await store.importImage(
+    await sharp(
+      Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="white"/><rect x="16" y="12" width="32" height="24"/></svg>',
+      ),
+    )
+      .png()
+      .toBuffer(),
+    'artwork',
+  )
+  const m = whitePaperMatte(source)
+  const panel = makeLayer('panel')
+  const layer = makeLayer('image', { assetId: source.id, parentId: panel.id })
+  const page = store.project.pages[0]
+  page.layers = [panel, layer]
+  const revision = store.project.revision
+  const target = { pageId: page.id, layerId: layer.id }
+  await assert.rejects(
+    run({ ...m, marks: [{ mode: 'erase', x: 0.5, y: 0.4, radius: 0.05 }] }, revision, true, target),
+    /自动去白底/,
+  )
+  const { url } = await run(m, revision, false)
+  assert.ok(url)
+  const raw = await sharp(Buffer.from(url.split(',')[1], 'base64'))
+    .ensureAlpha()
+    .raw()
+    .toBuffer()
+  assert.equal(raw[3], 0)
+  assert.equal(raw[(24 * 64 + 32) * 4 + 3], 255)
+  assert.equal(store.project.revision, revision)
+  assert.equal(store.project.pages[0].layers.length, 2)
+  assert.equal(store.project.assets.length, 3)
+  const { assetId } = await run(m, revision, true, target)
+  assert.ok(assetId)
+  const layers = store.project.pages[0].layers
+  assert.equal(layers.length, 3)
+  assert.equal(layers[2].breakout, true)
+  assert.equal(layers[2].assetId, assetId)
+  assert.equal(layers[1].assetId, source.id)
+  assert.deepEqual(store.project.assets.find((a) => a.id === assetId)?.matte?.marks, [])
+  store.execute({ type: 'history.undo' }, store.project.revision, crypto.randomUUID())
+  assert.deepEqual(store.project.pages[0].layers, [panel, layer])
+  assert.equal(store.project.assets.length, 3)
+})
 
 test('局部白底提取与素材入库共用一个撤销步骤，重开后仍引用原图及透明前景', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'chiyo-matte-'))

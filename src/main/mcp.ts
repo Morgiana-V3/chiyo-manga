@@ -1,3 +1,6 @@
+import { version } from '../../package.json'
+import { findGuides, guideGroups, guideReference } from '../shared/comic-guides'
+import { guideIllustrations } from './guide-illustrations'
 import { renderRegionMask } from './region-mask'
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
@@ -27,6 +30,12 @@ const schemas = {
   }),
   chiyo_close_window: z.object({ expected_revision: z.number().int() }),
   chiyo_get_context: z.object({}),
+  chiyo_comic_guides: z.object({
+    query: z.string().max(160).default(''),
+    group: z.enum(guideGroups).optional(),
+    limit: z.number().int().min(1).max(40).default(5),
+    images: z.boolean().default(false),
+  }),
   chiyo_get_operation: z.object({ operation_id: z.string().uuid() }),
   chiyo_export_page: exportPngSchema,
   chiyo_export_png: exportPngSchema,
@@ -70,6 +79,8 @@ const descriptions: Record<keyof typeof schemas, string> = {
   chiyo_export_page:
     '将当前页面按实际像素尺寸和 DPI 导出 PNG，与人工导出共用渲染。提供绝对 .png 路径；不覆盖已有文件。',
   chiyo_get_operation: '按操作编号读取编辑回执或生成记录。未知结果先查询，禁止盲目重试。',
+  chiyo_comic_guides:
+    '只读查询漫画制作指南，按关键词或条目 ID 搜索。返回检查步骤、适用条件和改法。需要对照图时用唯一 ID 并设 images 为 true。示例不代表当前工程。',
   chiyo_get_context:
     '读取当前真实宿主、页面、图层、素材版本、方案和操作记录。开始前核实项目路径、运行模式和数据目录。',
   chiyo_view_image:
@@ -98,6 +109,7 @@ export async function startMcp(
   setView: (options: ViewOptions) => Promise<unknown>,
   closeWindow: () => void,
   dragCanvas: (request: CanvasDrag) => Promise<unknown>,
+  referenceDirectory: string,
 ): Promise<() => void> {
   const token = randomBytes(32).toString('hex')
   const server = createServer(async (request, response) => {
@@ -127,7 +139,7 @@ export async function startMcp(
         result = {
           protocolVersion: supported.includes(requested) ? requested : supported[0],
           capabilities: { tools: {} },
-          serverInfo: { name: 'chiyo-manga', version: '0.5.0' },
+          serverInfo: { name: 'chiyo-manga', version },
           instructions:
             '所有工具连接当前桌面实例。先 chiyo_get_context 核实环境，再 view_image/view_workspace 亲自看图。编辑方案须前台可见。素材引用不等于已传给生图服务；外部生成必须如实记录输入参考与来源。未知写入不重试，先查询操作记录。',
         }
@@ -145,6 +157,7 @@ export async function startMcp(
             annotations: {
               readOnlyHint: [
                 'chiyo_get_context',
+                'chiyo_comic_guides',
                 'chiyo_view_image',
                 'chiyo_view_workspace',
               ].includes(name),
@@ -273,6 +286,30 @@ export async function startMcp(
               store.project.generations.find((entry) => entry.id === id) ?? { status: 'not_found' }
           } else if (name === 'chiyo_get_context') {
             output = store.state()
+          } else if (name === 'chiyo_comic_guides') {
+            const { query, group, limit, images } = schemas.chiyo_comic_guides.parse(args)
+            const guides = findGuides(query, group)
+            const includeImages = images && guides.length === 1
+            output = {
+              total: guides.length,
+              groups: guideGroups,
+              items: guides.slice(0, limit).map(guideReference),
+              ...(images && !includeImages
+                ? { hint: '请用条目 ID 确定一条指南后获取两张对照图' }
+                : {}),
+            }
+            if (includeImages) {
+              const pair = await guideIllustrations(referenceDirectory, guides[0])
+              result = {
+                content: [
+                  { type: 'text', text: JSON.stringify(output) },
+                  ...pair.flatMap(({ label, data }) => [
+                    { type: 'text', text: label },
+                    { type: 'image', mimeType: 'image/jpeg', data },
+                  ]),
+                ],
+              }
+            }
           } else if (name === 'chiyo_view_image') {
             const parsed = schemas.chiyo_view_image.parse(args)
             const data = await sharp(store.assetPath(parsed.asset_id))

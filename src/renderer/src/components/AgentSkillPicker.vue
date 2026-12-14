@@ -1,39 +1,35 @@
 <script setup lang="ts">
 import { useAnimatedDialog } from '../backdrop-close'
-import { inject, type Ref, computed, nextTick, ref, watch } from 'vue'
-import { Check, ChevronRight, Plus, Search, Settings2, WandSparkles, X } from 'lucide-vue-next'
-import { fuzzySearch } from '../board/agent-segments'
+import { inject, type Ref, computed, ref, watch } from 'vue'
+import { FolderOpen, Plus, Settings2, WandSparkles, X } from 'lucide-vue-next'
+import AgentPicker, { type PickerGroup, type PickerItem } from './AgentPicker.vue'
 import type { WorkspaceSkill } from '../../../shared/workspace-skills'
 
 const props = defineProps<{
   open: boolean
-  inline: boolean
-  query: string
+  query?: string
+  buttonAnchor?: HTMLElement
+  anchor?: Range
+  replacement?: Range
   skills: WorkspaceSkill[]
   selectedIds: string[]
 }>()
 const emit = defineEmits<{
   choose: [id: string]
   catalog: [skills: WorkspaceSkill[]]
-  imported: [id: string]
+  imported: [id: string, replacement?: Range]
   close: []
   focusComposer: []
 }>()
 
-const search = ref('')
-const field = ref<HTMLInputElement>()
-const list = ref<HTMLElement>()
-const menu = ref(false)
-const index = ref(0)
+const picker = ref<InstanceType<typeof AgentPicker>>()
 const dialog = ref<HTMLDialogElement>()
 const management = ref(false)
+let creationRange: Range | undefined
 const editing = ref<WorkspaceSkill>()
 const draft = ref({ name: '', description: '', prompt: '' })
 const error = ref('')
 const busy = ref(false)
-const options = computed(() =>
-  props.skills.filter((skill) => fuzzySearch(search.value, skill.name, skill.description)),
-)
 const groups = computed(() => [
   { label: '官方', entries: props.skills.filter((skill) => skill.builtin) },
   { label: '自定义', entries: props.skills.filter((skill) => !skill.builtin) },
@@ -43,55 +39,54 @@ const managementRequest = inject<Ref<number>>('workspace-manage-skills')
 if (managementRequest) {
   watch(managementRequest, () => openDialog(true))
 }
-watch(options, () => {
-  index.value = 0
-})
-watch([() => props.open, () => props.inline], async ([open, inline]) => {
-  menu.value = false
-  search.value = inline ? props.query : ''
-  error.value = ''
-  index.value = 0
-  if (open && !inline) {
-    await nextTick()
-    field.value?.focus({ preventScroll: true })
-  }
-})
 watch(
-  () => props.query,
-  (query) => {
-    if (props.inline) {
-      search.value = query
-    }
+  () => props.open,
+  () => {
+    error.value = ''
   },
 )
 
-function canChoose(id: string): boolean {
-  return props.selectedIds.includes(id) || props.selectedIds.length < 3
+const skillGroups = computed<PickerGroup[]>(() => [
+  ...groups.value.map((group) => ({
+    label: group.label + '技能',
+    icon: group.label === '官方' ? WandSparkles : FolderOpen,
+    empty: '还没有自定义技能',
+    items: group.entries.map((skill) => ({
+      id: skill.id,
+      name: skill.name,
+      detail: skill.description,
+      selected: props.selectedIds.includes(skill.id),
+      disabled: props.selectedIds.length >= 3 && !props.selectedIds.includes(skill.id),
+    })),
+  })),
+  {
+    label: '技能工具',
+    icon: Settings2,
+    items: [
+      { id: 'create', name: '手动创建技能' },
+      {
+        id: 'import',
+        name: '上传技能文件',
+        detail: '从 Markdown 或文本文件导入',
+        disabled: busy.value,
+      },
+      { id: 'manage', name: '管理技能' },
+    ],
+  },
+])
+
+function choose(item: PickerItem, group: string) {
+  if (group !== '技能工具') emit('choose', item.id)
+  else if (item.id === 'import') void importSkill()
+  else openDialog(item.id === 'manage')
 }
 
-function handleKey(event: KeyboardEvent): boolean {
-  if (!props.open || event.isComposing || event.keyCode === 229) {
-    return false
-  }
-  if (event.key === 'Enter' && !event.shiftKey) {
-    event.stopPropagation()
-    event.preventDefault()
-    const skill = options.value[index.value]
-    if (skill && canChoose(skill.id)) {
-      emit('choose', skill.id)
-    }
-    return true
-  }
-  if (!['ArrowDown', 'ArrowUp'].includes(event.key) || !options.value.length) {
-    return false
-  }
-  event.stopPropagation()
-  event.preventDefault()
-  const length = options.value.length
-  const step = event.key === 'ArrowUp' ? -1 : 1
-  index.value = (index.value + step + length) % length
-  list.value?.children[index.value]?.scrollIntoView({ block: 'nearest' })
-  return true
+function dismiss() {
+  emit('close')
+  emit('focusComposer')
+}
+function handleKey(event: KeyboardEvent) {
+  return picker.value?.handleKey(event) ?? false
 }
 
 function edit(skill?: WorkspaceSkill): void {
@@ -105,8 +100,8 @@ function edit(skill?: WorkspaceSkill): void {
 }
 
 function openDialog(manage: boolean): void {
-  menu.value = false
   management.value = manage
+  creationRange = manage ? undefined : props.replacement
   edit(manage ? props.skills[0] : undefined)
   dialog.value?.showModal()
   emit('close')
@@ -125,13 +120,14 @@ async function importSkill(): Promise<void> {
   if (busy.value) {
     return
   }
+  const replacement = props.replacement
   busy.value = true
   error.value = ''
   try {
     const result = await window.chiyo.workspaceSkillsImport()
     emit('catalog', result.skills)
     if (result.importedId) {
-      emit('imported', result.importedId)
+      emit('imported', result.importedId, replacement)
     }
   } catch (failure) {
     report(failure)
@@ -157,7 +153,7 @@ async function save(): Promise<void> {
     if (management.value) {
       edit(skill)
     } else {
-      emit('imported', skill.id)
+      emit('imported', skill.id, creationRange)
       closeDialog()
     }
   } catch (failure) {
@@ -189,117 +185,34 @@ async function removeSkill(): Promise<void> {
   }
 }
 
-defineExpose({ handleKey })
+defineExpose({
+  handleKey,
+  activeId: computed(() => picker.value?.activeId),
+  listId: computed(() => picker.value?.listId),
+})
 </script>
 
 <template>
-  <div
+  <AgentPicker
     v-if="open"
-    class="skill-picker"
-    aria-label="选择技能"
+    :key="query === undefined ? 'toolbar' : 'inline'"
+    ref="picker"
+    label="搜索技能"
+    :groups="skillGroups"
+    :inline-query="query"
+    :anchor="anchor"
+    :button-anchor="buttonAnchor"
+    @choose="choose"
+    @close="dismiss"
   >
-    <label class="skill-search">
-      <Search :size="15" />
-      <span v-if="inline">{{ query || '选择技能' }}</span>
-      <input
-        v-else
-        ref="field"
-        v-model="search"
-        spellcheck="false"
-        type="search"
-        placeholder="搜索技能"
-        aria-label="搜索技能"
-        @keydown="handleKey"
-      />
-    </label>
-    <div
-      ref="list"
-      class="skill-options"
+    <p
+      v-if="error"
+      class="skill-feedback"
+      role="alert"
     >
-      <button
-        v-for="(skill, optionIndex) in options"
-        :key="skill.id"
-        type="button"
-        class="skill-option"
-        :class="{ 'picker-current': optionIndex === index }"
-        :aria-pressed="selectedIds.includes(skill.id)"
-        :disabled="!canChoose(skill.id)"
-        :title="skill.description"
-        @pointerdown.prevent
-        @click="emit('choose', skill.id)"
-      >
-        <span class="skill-icon"><WandSparkles :size="15" /></span>
-        <span class="skill-option-copy">
-          <span class="skill-option-title">
-            <strong>{{ skill.name }}</strong
-            ><small>{{ skill.builtin ? '官方' : '自定义' }}</small>
-          </span>
-          <span class="skill-description">{{ skill.description }}</span>
-        </span>
-        <Check
-          v-if="selectedIds.includes(skill.id)"
-          class="skill-check"
-          :size="15"
-        />
-      </button>
-      <p
-        v-if="!options.length"
-        class="skill-feedback"
-      >
-        没有匹配的技能
-      </p>
-    </div>
-    <footer class="skill-actions">
-      <div
-        class="skill-create-group"
-        @mouseenter="menu = true"
-        @mouseleave="menu = false"
-      >
-        <button
-          type="button"
-          :aria-expanded="menu"
-          @click="menu = true"
-        >
-          <Plus :size="15" />新建技能<ChevronRight
-            :size="14"
-            class="skill-chevron"
-          />
-        </button>
-        <div
-          v-if="menu"
-          class="skill-create-menu"
-        >
-          <button
-            type="button"
-            @click="openDialog(false)"
-          >
-            手动创建技能
-          </button>
-          <button
-            type="button"
-            :disabled="busy"
-            @click="importSkill"
-          >
-            上传技能文件
-          </button>
-        </div>
-      </div>
-      <button
-        type="button"
-        @click="openDialog(true)"
-      >
-        <Settings2 :size="15" />管理技能
-      </button>
-      <p
-        v-if="error"
-        class="skill-feedback"
-        role="alert"
-      >
-        {{ error }}
-      </p>
-    </footer>
-  </div>
-
+      {{ error }}
+    </p>
+  </AgentPicker>
   <Teleport to="body">
     <dialog
       ref="dialog"
@@ -413,140 +326,17 @@ defineExpose({ handleKey })
 </template>
 
 <style scoped lang="less">
-.skill-picker,
-.skill-create-menu {
-  background: var(--surface);
-  border: 1px solid var(--workspace-line, var(--line));
-  border-radius: 12px;
-  box-shadow: 0 8px 24px #0006;
-}
-
-.skill-picker {
-  position: absolute;
-  z-index: 3;
-  right: 0;
-  bottom: calc(100% + 8px);
-  left: 0;
-  padding: 6px;
-}
-
-.skill-search {
-  display: flex;
-  min-height: 32px;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  margin: 2px 2px 6px;
-  padding: 0 8px;
-  color: var(--text-muted);
-  background: var(--surface-raised);
-  border-radius: 7px;
-}
-
-.skill-search input {
-  width: 100%;
-  padding-inline: 0;
-  background: transparent;
-  border: 0;
-}
-
-.skill-options {
-  display: grid;
-  max-height: min(258px, 37vh);
-  overflow: auto;
-}
-
-.skill-option,
-.skill-actions button,
 .skill-management button {
+  display: block;
+  width: 100%;
   min-width: 0;
   justify-content: flex-start;
   text-align: left;
   background: transparent;
   border: 0;
-}
-
-.skill-option {
-  min-height: 44px;
-  gap: 8px;
-  padding: 5px 7px;
-}
-
-.skill-icon {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  place-items: center;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-raised));
-  border-radius: 7px;
-}
-
-.skill-option-copy {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  gap: 1px;
-}
-
-.skill-option-title {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.skill-option-title strong,
-.skill-description,
-.skill-management button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.skill-option-title small {
-  flex: none;
-  padding: 0 4px;
-  color: var(--text-muted);
-  background: #ffffff0b;
-  border-radius: 4px;
-  font-size: 10px;
-}
-
-.skill-description {
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.skill-check {
-  flex: none;
-  color: var(--accent);
-}
-
-.skill-actions {
-  padding-top: 4px;
-  margin-top: 4px;
-  border-top: 1px solid var(--line);
-}
-
-.skill-actions button {
-  width: 100%;
-}
-
-.skill-create-group {
-  position: relative;
-}
-
-.skill-chevron {
-  margin-left: auto;
-}
-
-.skill-create-menu {
-  position: absolute;
-  right: calc(100% - 2px);
-  bottom: 0;
-  width: 144px;
-  padding: 5px;
 }
 
 .skill-feedback {
@@ -563,7 +353,7 @@ defineExpose({ handleKey })
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
-  box-shadow: 0 12px 34px #0008;
+  box-shadow: var(--popover-shadow);
 }
 
 .skill-dialog.is-management {
@@ -571,7 +361,7 @@ defineExpose({ handleKey })
 }
 
 .skill-dialog::backdrop {
-  background: #0008;
+  background: rgb(16 16 20 / 42%);
 }
 
 .skill-dialog-header,
@@ -600,20 +390,12 @@ defineExpose({ handleKey })
   overflow: auto;
 }
 
-.skill-management button {
-  display: block;
-  width: 100%;
-}
-
 .skill-management h3 {
   margin: 10px 7px 2px;
   color: var(--text-muted);
   font-size: 11px;
 }
 
-.skill-option.picker-current,
-.skill-option:hover,
-.skill-actions button:hover,
 .skill-management button:hover,
 .skill-management button[aria-current='true'] {
   background: var(--surface-raised);

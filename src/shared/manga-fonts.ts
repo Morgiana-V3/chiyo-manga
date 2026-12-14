@@ -56,6 +56,8 @@ const styleKeys = [
   'tateChuYoko',
   'verticalLanguage',
   'verticalRuby',
+  'balanceDialogue',
+  'compactPunctuation',
   'letterSpacing',
   'lineHeight',
 ] as const
@@ -87,4 +89,97 @@ export function syncSpeakerStyle(project: Project, source: Layer) {
     count++
   }
   return count
+}
+
+// Borderless lettering is drawn directly on the art. Use an opposite ink for
+// its halo, including in older projects which still store custom RGB values.
+export function letteringHalo(ink: string) {
+  if (ink === 'none') return
+  const rgb = Number.parseInt(ink.slice(1), 16)
+  const gray = (rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114
+  return gray >= 128000 ? '#171717' : '#ffffff'
+}
+
+// The same voice can be carried by different balloon shapes. These presets
+// only affect lettering, never the tail, speaker, direction, text or font size.
+export const voiceTypes = ['speech', 'inner', 'caption', 'shout', 'whisper', 'broadcast'] as const
+export type VoiceType = (typeof voiceTypes)[number]
+export const dialogueVoices: Record<
+  VoiceType,
+  {
+    name: string
+    sample: string
+    hint: string
+    family: (typeof mangaFonts)[number]['value']
+    weight: 400 | 500 | 700 | 900
+    tracking: number
+  }
+> = {
+  speech: {
+    name: '交谈',
+    sample: '等一下',
+    hint: '黑体，普通对话和同一个人接着说的话',
+    family: 'dialogue-hei',
+    weight: 400,
+    tracking: 0,
+  },
+  inner: {
+    name: '心声',
+    sample: '难道',
+    hint: '楷体，留给没说出口的念头',
+    family: 'thought-kai',
+    weight: 400,
+    tracking: 0.015,
+  },
+  caption: {
+    name: '旁白',
+    sample: '翌日',
+    hint: '宋体，叙述和时间提示',
+    family: 'narration-song',
+    weight: 400,
+    tracking: 0.03,
+  },
+  shout: {
+    name: '喊声',
+    sample: '站住',
+    hint: '特黑，短促的呼喊和打断',
+    family: 'shout-heavy',
+    weight: 900,
+    tracking: 0,
+  },
+  whisper: {
+    name: '低语',
+    sample: '小声点',
+    hint: '常规黑体略疏，适合压低声音',
+    family: 'dialogue-hei',
+    weight: 400,
+    tracking: 0.075,
+  },
+  broadcast: {
+    name: '播报',
+    sample: '请注意',
+    hint: '加重黑体，适合广播、设备提示或录音',
+    family: 'dialogue-hei',
+    weight: 700,
+    tracking: 0.04,
+  },
+}
+
+export function voiceStyle(voice: VoiceType, size: number) {
+  const style = dialogueVoices[voice]
+  return {
+    fontFamily: style.family,
+    fontWeight: style.weight,
+    letterSpacing: Math.round(size * style.tracking * 10) / 10,
+  }
+}
+export function currentVoice(layer: Layer) {
+  return voiceTypes.find((v) => {
+    const style = voiceStyle(v, layer.fontSize)
+    return (
+      layer.fontFamily === style.fontFamily &&
+      fontWeight(layer) === style.fontWeight &&
+      Math.abs((layer.letterSpacing ?? 0) - style.letterSpacing) < 0.06
+    )
+  })
 }

@@ -24,6 +24,8 @@ import {
 import { aiSettingsSchema, pageAnnotationSchema } from '../src/shared/annotations'
 import { loadAiSettings, publicAiSettings, saveAiSettings } from '../src/main/ai-settings'
 import { ProjectStore } from '../src/main/project-store'
+import { imageLayer } from '../src/shared/card-layer'
+import { makeAdoptAction } from '../src/shared/result-adoption'
 import { buildNaiV5Payload, NaiV5Queue } from '../src/main/nai-v5'
 
 async function workspace(t: TestContext) {
@@ -886,14 +888,16 @@ test('元素分组使用书稿页序并保留各卡片的画布层级', () => {
     { kind: 'image', z: 4 },
     { kind: 'nai-v5', z: 3 },
     { kind: 'page', z: 1, pageIndex: 0 },
+    { kind: 'portal', z: 4 },
   ] as const
   const items = [...cards]
   const before = structuredClone(items)
   const groups = groupBoardElements(items)
   assert.deepEqual(
     groups.map((g) => g.kind),
-    ['page', 'image', 'nai-v5', 'gpt-image', 'text'],
+    ['page', 'image', 'nai-v5', 'gpt-image', 'text', 'portal'],
   )
+  assert.deepEqual(groups.at(-1)?.rows, [cards.at(-1)])
   assert.deepEqual(
     groups[0].rows.map((r) => r.z),
     [1, 8],
@@ -908,6 +912,9 @@ test('卡片入层精确裁切、插入层序与文件夹，保留来源版本�
   const pageItemId = add(store, { kind: 'page', pageId })
   const sourceId = add(store, { kind: 'image', assetId: asset.id })
   const panel = makeLayer('panel', { rotation: 15 })
+  assert.equal(imageLayer(asset, panel).grayscale, true)
+  assert.equal(imageLayer(asset, panel, undefined, false).grayscale, false)
+  assert.equal(imageLayer(asset).grayscale, undefined)
   const folder = makeLayer('group')
   const text = makeLayer('text', { folderId: folder.id })
   for (const layer of [panel, folder, text]) command(store, { type: 'layer.add', pageId, layer })
@@ -934,6 +941,7 @@ test('卡片入层精确裁切、插入层序与文件夹，保留来源版本�
     const layer = page().layers.find((l) => l.id === store.project.selectedId)!
     assert.equal(layer.assetId, asset.id)
     assert.equal(layer.parentId, target === panel ? panel.id : null)
+    assert.equal(layer.grayscale, target === panel ? true : undefined)
     if (target === panel) {
       for (const key of ['x', 'y', 'width', 'height', 'rotation'] as const)
         assert.equal(layer[key], panel[key])
@@ -957,6 +965,10 @@ test('卡片入层精确裁切、插入层序与文件夹，保留来源版本�
       displayedAssetId: asset.id,
     })
     assert.equal(outputAsset(store.project.board!.items.find((i) => i.id === id)!), asset.id)
+    const source = store.project.board!.items.find((i) => i.id === id)!
+    assert(source.kind === 'nai-v5' || source.kind === 'gpt-image')
+    const adopt = makeAdoptAction(store.project, source, page(), panel)
+    assert.equal(adopt.layer.grayscale, true)
     command(store, { type: 'board.item.update', id, patch: { displayedAssetId: next.id } })
     insert(panel.id, 'inside', id)
     assert.equal(page().layers.find((l) => l.id === store.project.selectedId)?.assetId, asset.id)

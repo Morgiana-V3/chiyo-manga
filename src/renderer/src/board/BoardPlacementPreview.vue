@@ -2,10 +2,24 @@
 import GptBlossom from './GptBlossom.vue'
 import NovelAiQuill from './NovelAiQuill.vue'
 import { computed } from 'vue'
-import { ImageUp, Image as ImageIcon, PanelsTopLeft, Type } from 'lucide-vue-next'
+import { portalDraftSize } from './portal-options'
+import {
+  Group,
+  SquareArrowOutUpRight,
+  ImageUp,
+  Image as ImageIcon,
+  PanelsTopLeft,
+  Type,
+} from 'lucide-vue-next'
 import type { Asset } from '../../../shared/model'
 import { assetUrl } from '../editor'
-import { emptyImageSize, textSize, defaultCompositionSize, type Placement } from './board-items'
+import {
+  defaultGroupSize,
+  emptyImageSize,
+  textSize,
+  defaultCompositionSize,
+  type Placement,
+} from './board-items'
 import { nodeSize } from './nai-v5'
 import { imageSize, compositionSize } from './geometry'
 const props = defineProps<{
@@ -20,6 +34,8 @@ const preview = computed(() => {
   }
   const asset = props.asset
   const sizes = {
+    group: defaultGroupSize,
+    portal: portalDraftSize,
     'gpt-image': nodeSize,
     'nai-v5': nodeSize,
     text: textSize,
@@ -27,6 +43,8 @@ const preview = computed(() => {
     composition: compositionSize(defaultCompositionSize.width, defaultCompositionSize.height),
   }
   const titles = {
+    group: '分组',
+    portal: '联动',
     'gpt-image': 'GPT 生图',
     'nai-v5': 'V5 生图',
     text: '文字',
@@ -34,6 +52,8 @@ const preview = computed(() => {
     composition: '未命名构图',
   }
   const icons = {
+    group: Group,
+    portal: SquareArrowOutUpRight,
     'gpt-image': GptBlossom,
     'nai-v5': NovelAiQuill,
     text: Type,
@@ -61,6 +81,7 @@ const preview = computed(() => {
     <article
       v-if="preview"
       class="board-placement-preview"
+      :class="{ 'is-page': preview.kind === 'composition', 'is-group': preview.kind === 'group' }"
       :style="preview.style"
       aria-hidden="true"
     >
@@ -101,7 +122,13 @@ const preview = computed(() => {
           <small>或拖入本地文件 / 素材</small>
         </div>
         <p
-          v-else
+          v-else-if="preview.kind === 'portal'"
+          class="portal-draft"
+        >
+          <SquareArrowOutUpRight :size="17" />松开选择联动目标
+        </p>
+        <p
+          v-else-if="preview.kind !== 'group'"
           class="board-text"
         >
           编辑提示词
@@ -110,3 +137,13 @@ const preview = computed(() => {
     </article>
   </Teleport>
 </template>
+
+<style scoped lang="less">
+.portal-draft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: auto;
+  color: var(--text-muted);
+}
+</style>

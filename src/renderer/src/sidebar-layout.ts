@@ -5,7 +5,7 @@ type DockVisibility = (side: Side) => boolean
 
 export function useSidebarLayout(isOpen?: DockVisibility) {
   const windowWidth = ref(innerWidth)
-  const defaults = isOpen ? { left: 280, right: 356 } : { left: 244, right: 284 }
+  const defaults = isOpen ? { left: 280, right: 384 } : { left: 244, right: 284 }
   const preferred = ref({ ...defaults })
   const minimum = isOpen ? { left: 240, right: 300 } : { left: 190, right: 230 }
   const maximum = computed(() =>
@@ -21,8 +21,9 @@ export function useSidebarLayout(isOpen?: DockVisibility) {
   }
   const widths = computed(() => {
     const available = windowWidth.value - (isOpen ? 360 : 470)
-    const rightMinimum = !isOpen || isOpen('right') ? minimum.right : 0
-    const left = clamp('left', preferred.value.left, available - rightMinimum)
+    // A floating conversation must never resize the left dock (or the stage),
+    // including at high display zoom where the effective viewport is narrower.
+    const left = clamp('left', preferred.value.left, available - minimum.right)
     return {
       left,
       right: clamp(
@@ -142,6 +143,7 @@ export function useSidebarLayout(isOpen?: DockVisibility) {
     window.removeEventListener('blur', end)
   })
   return {
+    windowWidth,
     left,
     right,
     resizing,

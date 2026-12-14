@@ -43,7 +43,7 @@ function v5ReferenceSize(width: number, height: number) {
 }
 
 export async function prepareV5Image(
-  path: string,
+  path: string | Buffer,
   crop?: PixelRect,
   target?: { width: number; height: number },
 ) {

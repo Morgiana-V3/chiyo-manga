@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1"
+    />
+    <meta
+      name="color-scheme"
+      content="light"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-PROGRAM_HASH'; base-uri 'none'; form-action 'none'"
+    />
+    <title>漫画制作指南 · 千代</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --paper: #f8f7f3;
+        --wash: #eeede8;
+        --border: #dad9d1;
+        --main: #22221f;
+        --sub: #68685f;
+        --serif: 'Source Han Serif SC', 'Noto Serif SC', SimSun, serif;
+      }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--main);
+        font:
+          16px/1.65 'Microsoft YaHei',
+          sans-serif;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      footer {
+        padding: 22px 0;
+        font-size: 13px;
+        line-height: 1.8;
+        color: var(--sub);
+        border-top: 1px solid var(--border);
+      }
+      footer a {
+        text-decoration: underline;
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      ol,
+      figure {
+        margin: 0;
+      }
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+      a:focus-visible,
+      summary:focus-visible,
+      button:focus-visible {
+        outline: 2px solid #7d6e44;
+        outline-offset: 3px;
+      }
+      button,
+      input {
+        color: inherit;
+        font: inherit;
+      }
+      button,
+      summary {
+        cursor: pointer;
+      }
+      button {
+        border: 0;
+        background: none;
+        padding: 0;
+      }
+      main {
+        max-width: 1372px;
+        margin: auto;
+        display: grid;
+        grid-template-columns: minmax(195px, 237px) minmax(0, 1fr);
+        padding: 42px clamp(20px, 4vw, 56px);
+        gap: clamp(25px, 5vw, 72px);
+      }
+      aside {
+        align-self: start;
+        position: sticky;
+        top: 32px;
+        max-height: calc(100vh - 50px);
+        overflow: auto;
+        padding: 4px 5px;
+      }
+      h1 {
+        font: 700 29px/1.5 var(--serif);
+        letter-spacing: 1px;
+      }
+      .brand,
+      .meta,
+      aside p {
+        font-size: 13px;
+        color: var(--sub);
+      }
+      .brand {
+        font-size: 12px;
+        letter-spacing: 3px;
+        border-top: 4px solid var(--main);
+        padding: 10px 0 12px;
+      }
+      input:focus {
+        outline: none;
+        border-color: var(--sub);
+      }
+      input {
+        width: 100%;
+        min-width: 0;
+        background: white;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font-size: 14px;
+        padding: 9px 12px;
+        margin: 20px 0 10px;
+      }
+      nav {
+        display: grid;
+        gap: 2px;
+      }
+      nav button {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 9px 12px;
+        border-radius: 5px;
+        font-size: 14px;
+        white-space: nowrap;
+      }
+      nav button:hover,
+      .copy:hover {
+        background: var(--wash);
+      }
+      nav button[aria-pressed='true'],
+      dialog button[aria-pressed='true'] {
+        color: white;
+        background: var(--main);
+      }
+      nav small {
+        margin-left: 10px;
+        font-variant-numeric: tabular-nums;
+        opacity: 0.72;
+      }
+      aside p {
+        margin: 20px 5px 10px;
+      }
+      #status {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        border-bottom: 1px solid var(--border);
+        padding: 6px 0 16px;
+        color: var(--sub);
+        font-size: 14px;
+      }
+      #status button {
+        margin-left: auto;
+        text-decoration: underline;
+        text-underline-offset: 4px;
+      }
+      article {
+        position: relative;
+        padding: 36px 0 48px;
+        border-bottom: 1px solid var(--border);
+        scroll-margin: 12px;
+      }
+      .meta {
+        letter-spacing: 1.5px;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .meta span {
+        margin: 0 7px;
+        color: #a29e8b;
+      }
+      h2 {
+        font: 700 clamp(22px, 2.5vw, 32px)/1.45 var(--serif);
+        margin: 9px 0 4px;
+      }
+      .question {
+        color: var(--sub);
+      }
+      .pair {
+        margin: 24px 0;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+      }
+      figure {
+        min-width: 0;
+      }
+      .zoom,
+      img {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .zoom {
+        cursor: zoom-in;
+        background: white;
+        position: relative;
+      }
+      .zoom:after {
+        content: '＋';
+        position: absolute;
+        right: 8px;
+        bottom: 8px;
+        display: block;
+        line-height: 30px;
+        width: 30px;
+        border-radius: 30px;
+        background: #171714db;
+        color: white;
+        opacity: 0;
+      }
+      .zoom:hover:after,
+      .zoom:focus-visible:after {
+        opacity: 1;
+      }
+      figcaption {
+        font-size: 14px;
+        margin-top: 11px;
+      }
+      figcaption b {
+        font-size: 12px;
+        line-height: 1.8;
+        white-space: nowrap;
+        display: inline-block;
+        padding: 0 8px;
+        border: 1px solid currentColor;
+        border-radius: 3px;
+        font-weight: 500;
+        margin: 0 9px 4px 0;
+      }
+      figure + figure figcaption b {
+        background: var(--main);
+        color: white;
+        border-color: var(--main);
+      }
+      .notes {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px 32px;
+        background: var(--wash);
+        padding: 20px 22px;
+        border-radius: 6px;
+        font-size: 15px;
+      }
+      h3 {
+        font-size: 15px;
+        margin-bottom: 7px;
+      }
+      ol {
+        padding-left: 1.4em;
+      }
+      li + li {
+        margin-top: 5px;
+      }
+      details {
+        margin-top: 12px;
+      }
+      summary,
+      .copy {
+        font-size: 14px;
+        color: var(--sub);
+      }
+      details p {
+        margin: 8px 0;
+      }
+      .review {
+        margin-top: 16px;
+      }
+      .copy,
+      #reset {
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 12px;
+      }
+      #empty {
+        padding: 60px 0;
+      }
+      #empty p {
+        margin-bottom: 16px;
+      }
+      dialog {
+        background: var(--paper);
+        color: inherit;
+        padding: 14px 18px 18px;
+        border: 0;
+        border-radius: 8px;
+        width: min(1120px, 97vw);
+        max-width: 97vw;
+      }
+      dialog::backdrop {
+        background: #090907d9;
+      }
+      dialog header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      dialog header b {
+        margin-right: auto;
+      }
+      dialog button {
+        padding: 4px 12px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        font-size: 14px;
+      }
+      dialog img {
+        max-height: 70vh;
+        object-fit: contain;
+      }
+      dialog p {
+        margin: 12px 0 0;
+        text-align: center;
+      }
+      @media (max-width: 900px) {
+        main {
+          display: block;
+          padding: 12px clamp(16px, 5vw, 44px);
+        }
+        aside {
+          position: static;
+          max-height: none;
+          padding: 12px 0;
+        }
+        nav {
+          display: flex;
+          overflow-x: auto;
+        }
+        aside p {
+          margin: 8px 0;
+        }
+        .brand {
+          padding: 5px 0;
+        }
+        article {
+          padding: 24px 0;
+        }
+        input {
+          margin: 9px 0;
+        }
+      }
+      @media (max-width: 650px) {
+        .pair,
+        .notes {
+          grid-template-columns: 1fr;
+          margin: 15px 0;
+        }
+        .notes {
+          padding: 16px;
+        }
+        dialog header {
+          flex-wrap: wrap;
+        }
+        dialog header b {
+          width: 100%;
+        }
+        .question {
+          font-size: 15px;
+        }
+      }
+      @media print {
+        body {
+          background: #fff;
+        }
+        main {
+          display: block;
+          padding: 0;
+        }
+        nav,
+        #status,
+        aside input,
+        details,
+        dialog {
+          display: none;
+        }
+        aside {
+          position: static;
+          max-height: none;
+        }
+        article {
+          break-inside: avoid;
+        }
+        .pair,
+        .notes {
+          grid-template-columns: 1fr 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main data-initial="<!--default-group-->">
+      <aside>
+        <div class="brand">千代　/　制作笔记</div>
+        <h1>漫画制作指南</h1>
+        <input
+          id="search"
+          type="search"
+          placeholder="试试「道具 交接」"
+          aria-label="搜索画面问题、技巧和关键词"
+        />
+        <nav aria-label="制作指南分类">
+          <button
+            type="button"
+            data-group=""
+            aria-pressed="true"
+          >
+            全部<small><!--count--></small></button
+          ><!--groups-->
+        </nav>
+        <p>每组左图为修改前，右图为修改后。窄屏上下排列。图内先上后下，同排从右往左读。</p>
+        <p>点图放大，按左右键切换。按当前作品的读序检查，示例不依赖任何漫画剧情。</p>
+      </aside>
+      <div>
+        <div id="status">
+          <span
+            role="status"
+            aria-live="polite"
+            >共
+            <!--count-->
+            条指南</span
+          ><button
+            hidden
+            type="button"
+          >
+            清除筛选
+          </button>
+        </div>
+        <div
+          id="empty"
+          hidden
+        >
+          <p>没有找到匹配的指南。可以试试「视线」「接触点」「尾巴」。</p>
+          <button
+            id="reset"
+            type="button"
+          >
+            查看全部
+          </button>
+        </div>
+        <!--articles-->
+        <footer>
+          千代 · NovelAI V5 黑白画稿。练习参考《漫画分镜技巧》图册与复核笔记，取用第 09
+          例的角色造型及第 116、117、131
+          例的制作用源图，重新取景、编排与嵌字。图册未填写作者署名。教学内容沿用
+          <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans"
+            >CC BY-NC-SA 4.0</a
+          >。
+        </footer>
+      </div>
+    </main>
+    <dialog aria-labelledby="dialog-title">
+      <header>
+        <b id="dialog-title"></b
+        ><button
+          type="button"
+          data-stage="0"
+        >
+          修改前</button
+        ><button
+          type="button"
+          data-stage="1"
+        >
+          修改后</button
+        ><button
+          type="button"
+          id="close"
+        >
+          关闭
+        </button>
+      </header>
+      <img alt="" />
+      <p></p>
+    </dialog>
+    <script>
+      const find = (q) => document.querySelector(q)
+      const search = find('#search')
+      const groups = document.querySelectorAll('nav button')
+      const rows = [...document.querySelectorAll('article')].map((row) => ({
+        row,
+        text: (row.dataset.tags + ' ' + row.textContent).toLowerCase(),
+      }))
+      const clearButton = find('#status button')
+      const initial = find('main').dataset.initial
+      let active = location.hash ? '' : initial
+      function filter() {
+        const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+        groups.forEach((b) => b.setAttribute('aria-pressed', String(active === b.dataset.group)))
+        let n = 0
+        for (const { row, text } of rows) {
+          row.hidden = Boolean(
+            (active && row.dataset.group !== active && row.dataset.stageName !== active) ||
+            !terms.every((t) => text.includes(t)),
+          )
+          if (!row.hidden) n++
+        }
+        find('#status span').textContent = (active || '全部') + '　/　' + n + ' 条指南'
+        clearButton.hidden = !search.value && !active
+        find('#empty').hidden = n > 0
+        window.scrollTo(0, 0)
+      }
+      search.addEventListener('input', () => {
+        if (active === initial && search.value.trim()) active = ''
+        filter()
+      })
+      groups.forEach(
+        (b) =>
+          (b.onclick = () => {
+            active = b.dataset.group
+            filter()
+          }),
+      )
+      clearButton.onclick = find('#reset').onclick = () => {
+        active = ''
+        search.value = ''
+        filter()
+        search.focus()
+      }
+      const dlg = find('dialog'),
+        view = find('dialog img'),
+        options = dlg.querySelectorAll('[data-stage]')
+      let current
+      function show(stage) {
+        const im = current.querySelectorAll('img')[stage]
+        view.src = im.src
+        view.alt = im.alt
+        find('dialog p').textContent = im.alt
+        find('#dialog-title').textContent = current.querySelector('h2').textContent
+        options.forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.stage === stage)))
+        if (!dlg.open) dlg.showModal()
+      }
+      options.forEach((b) => (b.onclick = () => show(+b.dataset.stage)))
+      find('#close').onclick = () => dlg.close()
+      dlg.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault()
+          show(e.key === 'ArrowLeft' ? 0 : 1)
+        }
+      })
+      dlg.addEventListener('click', (e) => {
+        if (e.target !== dlg) return
+        const r = dlg.getBoundingClientRect()
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+          dlg.close()
+      })
+      document.addEventListener('click', async (e) => {
+        const button = e.target.closest('button')
+        if (!button) return
+        if (button.classList.contains('zoom')) {
+          current = button.closest('article')
+          show(button === current.querySelector('.zoom') ? 0 : 1)
+        }
+        if (button.classList.contains('copy')) {
+          const p = button.previousElementSibling
+          try {
+            await navigator.clipboard.writeText(p.textContent)
+            button.textContent = '已复制'
+          } catch {
+            const r = document.createRange()
+            r.selectNodeContents(p)
+            const selection = window.getSelection()
+            selection.removeAllRanges()
+            selection.addRange(r)
+            button.textContent = '已选中，请复制'
+          }
+          setTimeout(() => {
+            button.textContent = '复制问题'
+          }, 2500)
+        }
+      })
+      if (search.value) active = ''
+      if (!location.hash || search.value) filter()
+    </script>
+  </body>
+</html>

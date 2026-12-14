@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import BoardToolIcons from './BoardToolIcons.vue'
+import PortalPreview from './PortalPreview.vue'
+import { pageNumbers } from '../session'
 import BoardV5Artwork from './BoardV5Artwork.vue'
 import { isGenerating, outputAsset } from './nai-v5'
 import { computed, ref, nextTick } from 'vue'
@@ -10,15 +12,17 @@ import {
   Image as ImageIcon,
   Type,
   PanelsTopLeft,
-  Plus,
-  ArrowRight,
+  SquareArrowOutUpRight,
 } from 'lucide-vue-next'
 import type { CanvasItem } from './board-items'
-import type { WirePort } from './wire-target'
+import { magneticOffset, portRadius, type WirePort } from './wire-target'
 import { boxStyle, type BoardBox } from './geometry'
 import type { Asset, Page } from '../../../shared/model'
 import { findTargetPanel, isGenerationCard } from '../../../shared/board'
-import { resolvedArtwork } from '../../../shared/layers'
+import { portalInset, portalCaption, resolvePortal } from '../../../shared/board-portals'
+import { isLayerVisible, resolvedArtwork } from '../../../shared/layers'
+import { composition } from './composition-context'
+import LayerOutline from '../components/LayerOutline.vue'
 import { assetUrl, execute, state } from '../editor'
 import ArtworkSurface from '../components/ArtworkSurface.vue'
 import ReferenceCropPreview from '../components/ReferenceCropPreview.vue'
@@ -37,7 +41,6 @@ const props = defineProps<{
   flashing: boolean
   editing: boolean
   resizable: boolean
-  resizing: boolean
   compositionToolbar?: HTMLElement
   layersOpen?: boolean
 }>()
@@ -54,13 +57,60 @@ const emit = defineEmits<{
   frame: [actual?: boolean]
   toggleLayers: []
 }>()
+const inspected = computed(() => {
+  const p = props.page
+  if (!props.layersOpen || !p || props.editing || composition.inspectPage !== p.id) return
+  const layer = p.layers.find((l) => l.id === state.value?.project.selectedId)
+  return layer && isLayerVisible(p.layers, layer) ? layer : undefined
+})
 const editor = ref<InstanceType<typeof BoardCompositionEditor>>()
+const ports = computed(() => {
+  const sides: WirePort[] = []
+  if ('recipe' in props.item) sides.push('input')
+  if (outputAsset(props.item)) sides.push('output')
+  return sides
+})
+const hoverPort = ref<{ side: WirePort; x: number; y: number }>()
+function trackPort(event: PointerEvent, side: WirePort) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const offset = magneticOffset(
+    event.clientX - rect.left - rect.width / 2,
+    event.clientY - rect.top - rect.height / 2,
+  )
+  hoverPort.value = { side, ...offset }
+}
 const target = computed(() =>
   state.value && isGenerationCard(props.item)
     ? findTargetPanel(state.value.project, props.item.targetPanel)
     : undefined,
 )
 const icons = { image: ImageIcon, text: Type, page: PanelsTopLeft }
+const portalStyle = {
+  '--portal-inset': portalInset + 'px',
+  '--portal-caption': portalCaption + 'px',
+}
+const portal = computed(() =>
+  props.item.kind === 'portal' && state.value
+    ? resolvePortal(state.value.project, props.item.target)
+    : undefined,
+)
+const portalAction = computed(() => {
+  const source = portal.value
+  if (!source) return '重新选择联动目标'
+  return source.name === source.boardName
+    ? '打开画布 · ' + source.boardName
+    : '前往 ' + source.boardName + ' / ' + source.name
+})
+const pageMark = computed(() => {
+  if (props.item.kind === 'portal' && !props.item.target.itemId && portal.value?.page) {
+    return pageNumbers.value.get(portal.value.page.id)?.folio
+  }
+  const p = props.page
+  if (!p) return ''
+  const n = pageNumbers.value.get(p.id)?.folio
+  if (p.adopted === false) return n ? n + ' 备选' : '独立草稿'
+  return (n ?? '') + ' 正稿'
+})
 const field = ref<'text' | 'title'>()
 const draft = ref('')
 const input = ref<HTMLInputElement | HTMLTextAreaElement>()
@@ -117,21 +167,42 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
     class="board-card"
     :class="{
       'is-editing': editing,
+      'is-page': item.kind === 'page',
+      'is-portal': item.kind === 'portal',
       'is-selected': selected,
       'is-flashing': flashing,
     }"
     :data-element-id="item.id"
     :data-empty-image="item.kind === 'image' && !item.assetId ? '' : undefined"
-    :style="{ ...boxStyle(bounds), zIndex: editing ? 100000 : item.z }"
+    :style="[
+      boxStyle(bounds),
+      { zIndex: editing ? 100001 : item.z },
+      item.kind === 'portal' && portalStyle,
+    ]"
     @pointerdown.left="emit('capture', $event, 'move')"
     @dragstart.prevent
     @dblclick.stop="emit('open', true)"
     @contextmenu.stop="emit('menu', $event)"
   >
     <div class="board-item-label">
+      <button
+        v-if="item.kind === 'portal'"
+        class="portal-jump"
+        type="button"
+        :aria-label="portalAction"
+        :data-tooltip="portalAction"
+        @pointerdown.stop
+        @dblclick.stop
+        @click.stop="emit('open', true)"
+      >
+        <SquareArrowOutUpRight
+          :size="14"
+          aria-hidden="true"
+        />
+      </button>
       <component
         :is="icons[item.kind]"
-        v-if="!('recipe' in item)"
+        v-else-if="!('recipe' in item)"
         :size="14"
         aria-hidden="true"
       />
@@ -160,7 +231,7 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         :aria-pressed="selected"
         tabindex="-1"
         @dblclick.stop="startEditing('title')"
-        @keydown.enter.stop.prevent="emit('open', item.kind === 'image')"
+        @keydown.enter.stop.prevent="emit('open', true)"
       >
         {{ title }}
       </button>
@@ -180,9 +251,11 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         />
       </button>
       <span
-        v-if="target"
+        v-if="target && field !== 'title' && bounds.width * zoom >= 115"
         class="board-item-meta"
-        >{{ target.page.name }} · {{ target.panel.name }}</span
+        :title="target.page.name + ' · ' + target.panel.name"
+        >{{ pageNumbers.get(target.page.id)?.folio ?? target.page.name }} ·
+        {{ target.panel.name }}</span
       >
       <span
         v-if="'recipe' in item && isGenerating(item)"
@@ -190,13 +263,22 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         aria-hidden="true"
       />
       <span
-        v-if="!('recipe' in item) && field !== 'title' && bounds.width * zoom >= 150 && meta"
+        v-if="pageMark && field !== 'title' && bounds.width * zoom >= 100"
+        class="board-item-meta"
+        >{{ pageMark }}</span
+      >
+      <span
+        v-else-if="!('recipe' in item) && field !== 'title' && bounds.width * zoom >= 150 && meta"
         class="board-item-meta"
         >{{ meta }}</span
       >
     </div>
     <div class="board-artwork">
-      <template v-if="item.kind === 'image'">
+      <PortalPreview
+        v-if="item.kind === 'portal'"
+        :target="item.target"
+      />
+      <template v-else-if="item.kind === 'image'">
         <ReferenceCropPreview
           v-if="crop && asset"
           :asset="asset!"
@@ -280,38 +362,64 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
           fill="#ffffff"
         />
         <ArtworkSurface :layers="resolvedArtwork(page!, state?.project.assets ?? [], 'final')" />
+        <LayerOutline
+          v-if="inspected"
+          :page="page"
+          :layer="inspected"
+          :zoom="zoom * Math.min(bounds.width / page.width, bounds.height / page.height)"
+          :transform="`translate(${inspected.x} ${inspected.y}) rotate(${inspected.rotation} ${inspected.width / 2} ${inspected.height / 2})`"
+        />
       </svg>
     </div>
     <button
-      v-if="'recipe' in item"
+      v-for="side in ports"
+      :key="side"
       type="button"
-      class="wire-port input-port"
-      :disabled="state?.busy || item.locked || isGenerating(item)"
-      :aria-label="title + '：选择参考图片'"
-      title="选择参考图片，或拖到图片节点"
-      @pointerdown.left.stop.prevent="emit('wire', $event, 'input')"
-      @click.stop="$event.detail === 0 && emit('chooseWire', $event, 'input')"
+      class="wire-port"
+      :class="side + '-port'"
+      :style="{
+        '--port-radius': portRadius + 'px',
+        '--port-x': (hoverPort?.side === side ? hoverPort.x : 0) + 'px',
+        '--port-y': (hoverPort?.side === side ? hoverPort.y : 0) + 'px',
+      }"
+      :disabled="
+        state?.busy || (side === 'input' && 'recipe' in item && (item.locked || isGenerating(item)))
+      "
+      :aria-label="title + (side === 'input' ? '：选择参考图片' : '：连接到生图节点')"
+      :title="side === 'input' ? '选择参考图片，或拖到图片节点' : '连接到生图节点，或拖出连线'"
+      @pointermove="trackPort($event, side)"
+      @pointerleave="hoverPort = undefined"
+      @pointerdown.left.stop.prevent="emit('wire', $event, side)"
+      @click.stop="$event.detail === 0 && emit('chooseWire', $event, side)"
       @dblclick.stop
     >
-      <ArrowRight :size="14" />
-    </button>
-    <button
-      v-if="outputAsset(item)"
-      type="button"
-      class="wire-port output-port"
-      :disabled="state?.busy"
-      :aria-label="title + '：连接到生图节点'"
-      title="选择生图节点，或拖出连线"
-      @pointerdown.left.stop.prevent="emit('wire', $event, 'output')"
-      @click.stop="$event.detail === 0 && emit('chooseWire', $event, 'output')"
-      @dblclick.stop
-    >
-      <Plus :size="14" />
+      <svg
+        class="wire-port-icon"
+        viewBox="0 0 20 20"
+        width="18"
+        height="18"
+        aria-hidden="true"
+      >
+        <circle
+          cx="10"
+          cy="10"
+          r="8.7"
+          fill="transparent"
+          stroke="currentColor"
+          stroke-width="1.2"
+        />
+        <path
+          :d="side === 'input' ? 'M5 10h8m-3-3 3 3-3 3' : 'M6.3 10h7.4M10 6.3v7.4'"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
+          stroke-linecap="round"
+        />
+      </svg>
     </button>
     <div
-      v-if="resizable && !item.locked"
+      v-if="resizable && !item.locked && !editing"
       class="board-resizer"
-      :class="{ 'is-resizing': resizing }"
       aria-hidden="true"
       @pointerdown.left.stop="emit('capture', $event, 'resize')"
     />

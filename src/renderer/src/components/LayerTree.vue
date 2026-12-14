@@ -47,7 +47,18 @@ function revealLayer(layer?: Layer) {
 }
 watch(
   () => selected.value?.id,
-  () => revealLayer(selected.value),
+  async () => {
+    revealLayer(selected.value)
+    await nextTick()
+    const row = tree.value?.querySelector<HTMLElement>('.layer-row.active')
+    const scroll = row?.closest<HTMLElement>('.composition-layer-tree')
+    if (!row || !scroll || dragging.value) return
+    const bounds = row.getBoundingClientRect()
+    const clip = scroll.getBoundingClientRect()
+    if (bounds.top < clip.top) scroll.scrollTop += bounds.top - clip.top - 3
+    else if (bounds.bottom > clip.bottom) scroll.scrollTop += bounds.bottom - clip.bottom + 3
+  },
+  { immediate: true },
 )
 watch(
   renameRequest,
@@ -138,7 +149,9 @@ const icons = {
 function inspectLayer(id: string) {
   composition.settingsPage = undefined
   composition.inspectPage = page.value?.id
-  composition.inspectorHidden = false
+  if (page.value && composition.pageId === page.value.id && !composition.activeGesture) {
+    composition.tool = 'select'
+  }
   if (selected.value?.id !== id) void execute({ type: 'selection.set', id })
 }
 function toggle(id: string): void {
@@ -243,6 +256,7 @@ function toggle(id: string): void {
       <button
         v-else
         class="layer-select"
+        :aria-pressed="row.layer.id === selected?.id"
         :title="row.layer.name"
         @click="inspectLayer(row.layer.id)"
         @dblclick="renameRequest = row.layer.id"
@@ -320,6 +334,20 @@ function toggle(id: string): void {
 </template>
 
 <style scoped lang="less">
+.layer-row.active:not(.drop-inside) {
+  background: color-mix(in srgb, var(--layer-selection) 11%, transparent);
+  box-shadow: inset 3px 0 0 var(--layer-selection);
+  color: var(--text);
+}
+
+.layer-row.active .layer-select svg {
+  color: var(--layer-selection);
+}
+
+.layer-row.active .layer-select {
+  font-weight: 600;
+}
+
 .layers-section.is-embedded {
   padding: 0 10px 10px;
 }

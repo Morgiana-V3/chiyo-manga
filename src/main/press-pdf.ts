@@ -90,21 +90,25 @@ export async function writePressPdf(
   target: string,
   project: Project,
   pages: Page[],
-  proofPages: Pick<PressPage, 'width' | 'height' | 'dpi' | 'ink' | 'gray'>[],
+  proofPages: (Pick<PressPage, 'width' | 'height' | 'dpi' | 'ink' | 'gray'> & {
+    spread?: boolean
+  })[],
   settings: PrintSettings,
   read: (page: Page, index: number) => Promise<Buffer>,
+  reading = false,
 ) {
   const layouts = proofPages.map((page) => pressGeometry(page, settings))
   const binding = project.binding ?? defaultBinding
   const firstIndex = project.pages.indexOf(pages[0])
   const leftFirst =
     bookSpreads(project, binding).find((pair) => pair.includes(firstIndex))?.[0] === firstIndex
+  const boundLayout = leftFirst ? 'twoPageLeft' : 'twoPageRight'
   const pdfOptions = {
     autoFirstPage: false,
     bufferPages: false,
     displayTitle: true,
     pdfVersion: '1.7' as const,
-    pageLayout: leftFirst ? 'twoPageLeft' : 'twoPageRight',
+    pageLayout: reading ? 'singlePage' : boundLayout,
     info: { Title: project.name, Creator: '千代 · Chiyo Manga' },
   }
   const doc = new PDFDocument(pdfOptions)
@@ -129,6 +133,7 @@ export async function writePressPdf(
       const proof = proofPages[i]
       const g = layouts[i]
       doc.addPage({ size: [pt(g.mediaW), pt(g.mediaH)], margin: 0 })
+      if (reading) doc.outline.addItem(i + 1 + '　' + page.name)
       const box = (edge: number, w: number, h: number) => [edge, edge, edge + w, edge + h].map(pt)
       Object.assign(doc.page.dictionary.data, {
         TrimBox: box(g.trimX, g.trimW, g.trimH),

@@ -1,15 +1,29 @@
 <script setup lang="ts">
-import { Plus } from 'lucide-vue-next'
+import {
+  Plus,
+  BookOpen,
+  Ellipsis,
+  Folder,
+  Frame,
+  ImagePlus,
+  Library,
+  Pencil,
+  Search,
+  Trash2,
+  PanelsTopLeft,
+} from 'lucide-vue-next'
+import ManuscriptThumbnail from './ManuscriptThumbnail.vue'
 import { computed, ref, watch } from 'vue'
 import { findCanvasBoard, type BoardElement } from '../../../shared/board'
 import { assetUrl, execute, importAssets, referenceLibrary, state } from '../editor'
-import { openMenu, type MenuItem } from '../context-menu'
+import { contextMenu, openMenu, type MenuItem } from '../context-menu'
 import {
   createBoard,
   deleteBoard,
   openBoardTab,
   quoteLibraryTechnique,
   overviewMode,
+  pageNumbers,
   tabs,
 } from '../session'
 import { outputAsset } from '../board/nai-v5'
@@ -17,8 +31,17 @@ import TechniqueLibrary from './TechniqueLibrary.vue'
 import ManuscriptOverview from './ManuscriptOverview.vue'
 import PromptModal from './PromptModal.vue'
 
+const sections = [
+  { id: 'manuscript', label: '书稿', icon: BookOpen },
+  { id: 'boards', label: '画布', icon: Frame },
+  { id: 'library', label: '资料库', icon: Library },
+] as const
+const search = ref('')
+const overview = ref<HTMLElement>()
+watch(overviewMode, () => overview.value?.scrollTo(0, 0))
 const selectedGroup = ref<string | null>()
 const labels = {
+  portal: '联动',
   page: '构图',
   'nai-v5': 'V5 生图',
   'gpt-image': 'GPT 生图',
@@ -39,29 +62,49 @@ const boards = computed(() =>
       const project = state.value!.project
       const board = findCanvasBoard(project, tab.boardId)
       const items = board?.items ?? []
-      const previews = items
+      const home = board?.homePageId
+      const formal = home && items.find((i) => i.kind === 'page' && i.pageId === home)
+      const previews = (formal ? [formal] : items)
         .map((item) => ({
           id: item.id,
           asset: outputAsset(item),
+          excerpt: item.kind === 'text' ? item.text.trim().slice(0, 100) : undefined,
           page:
             item.kind === 'page'
               ? project.pages.find((page) => page.id === item.pageId)
               : undefined,
         }))
-        .filter((preview) => preview.asset || preview.page)
+        .filter((preview) => preview.asset || preview.page || preview.excerpt)
         .slice(0, 4)
-      return { ...tab, group: board?.group, summary: summarize(items), previews }
-    }),
+      return {
+        ...tab,
+        position: home ? pageNumbers.value.get(home)?.start : undefined,
+        group: board?.group,
+        summary: summarize(items),
+        previews,
+      }
+    })
+    .sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity)),
 )
 type BoardCard = (typeof boards.value)[number]
 const groups = computed(() => [
   ...new Set(boards.value.map((board) => board.group).filter((group): group is string => !!group)),
 ])
-const filtered = computed(() =>
-  boards.value.filter(
-    (board) => selectedGroup.value === undefined || (board.group ?? null) === selectedGroup.value,
-  ),
-)
+const filtered = computed(() => {
+  const query = search.value.trim().toLowerCase()
+  return boards.value.filter((board) => {
+    const inGroup =
+      selectedGroup.value === undefined || (board.group ?? null) === selectedGroup.value
+    return (
+      inGroup &&
+      [board.name, board.group, board.folio].some((text) => text?.toLowerCase().includes(query))
+    )
+  })
+})
+function resetFilters() {
+  search.value = ''
+  selectedGroup.value = undefined
+}
 watch(groups, (names) => {
   if (selectedGroup.value && !names.includes(selectedGroup.value)) {
     selectedGroup.value = undefined
@@ -71,9 +114,10 @@ const editing = ref<{ board: BoardCard; group: boolean }>()
 function menu(event: MouseEvent, board: BoardCard) {
   const disabled = state.value?.busy
   const entries: MenuItem[] = [
-    { label: '打开画布', run: () => openBoardTab(board.boardId) },
+    { label: '打开画布', icon: Frame, run: () => openBoardTab(board.boardId) },
     {
       label: '重命名',
+      icon: Pencil,
       disabled,
       run: () => {
         editing.value = { board, group: false }
@@ -81,6 +125,7 @@ function menu(event: MouseEvent, board: BoardCard) {
     },
     {
       label: '设置分组…',
+      icon: Folder,
       disabled,
       run: () => {
         editing.value = { board, group: true }
@@ -91,11 +136,17 @@ function menu(event: MouseEvent, board: BoardCard) {
   if (id) {
     entries.push({
       label: '删除画布',
+      icon: Trash2,
       dividerBefore: true,
       danger: true,
       disabled,
       run: () => deleteBoard(id, board.name),
     })
+  }
+  if (event.type === 'click') {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    contextMenu.value = { x: rect.left, y: rect.bottom + 4, items: entries }
+    return
   }
   openMenu(event, entries)
 }
@@ -120,42 +171,44 @@ async function add() {
 }
 </script>
 <template>
-  <section class="boards-overview">
+  <section
+    ref="overview"
+    class="boards-overview"
+  >
     <header class="overview-heading">
-      <h1>总览</h1>
-      <nav
-        class="segmented"
-        aria-label="总览视图"
-      >
+      <h1>作品总览</h1>
+      <nav aria-label="总览视图">
         <button
-          :aria-pressed="overviewMode === 'boards'"
-          @click="overviewMode = 'boards'"
+          v-for="section in sections"
+          :key="section.id"
+          :aria-pressed="overviewMode === section.id"
+          @click="overviewMode = section.id"
         >
-          画布
-        </button>
-        <button
-          :aria-pressed="overviewMode === 'manuscript'"
-          @click="overviewMode = 'manuscript'"
-        >
-          书稿
-        </button>
-        <button
-          :aria-pressed="overviewMode === 'library'"
-          @click="overviewMode = 'library'"
-        >
-          资料库
+          <component
+            :is="section.icon"
+            :size="16"
+          />
+          {{ section.label }}
         </button>
       </nav>
-      <span v-if="overviewMode === 'boards'"
-        >{{ boards.length }} 张画布 · {{ referenceLibrary.length }} 个全局素材</span
-      >
-      <button
+      <div
         v-if="overviewMode === 'boards'"
-        :disabled="state?.busy"
-        @click="importAssets('artwork', undefined, 'reference')"
+        class="board-actions"
       >
-        导入全局素材
-      </button>
+        <button
+          :disabled="state?.busy"
+          @click="importAssets('artwork', undefined, 'reference')"
+        >
+          <ImagePlus :size="15" />导入全局素材
+        </button>
+        <button
+          class="primary"
+          :disabled="state?.busy"
+          @click="add"
+        >
+          <Plus :size="16" />新建画布
+        </button>
+      </div>
     </header>
     <ManuscriptOverview v-if="overviewMode === 'manuscript'" />
     <TechniqueLibrary
@@ -163,6 +216,18 @@ async function add() {
       @quote="quoteLibraryTechnique"
     />
     <template v-else>
+      <div class="board-filters">
+        <span>{{ boards.length }} 张画布 · {{ referenceLibrary.length }} 个全局素材</span>
+        <label class="search-field">
+          <Search :size="15" />
+          <input
+            v-model="search"
+            type="search"
+            aria-label="搜索画布"
+            placeholder="搜索画布或分组"
+          />
+        </label>
+      </div>
       <nav
         v-if="groups.length"
         class="group-filter"
@@ -177,6 +242,7 @@ async function add() {
         <button
           v-for="group in groups"
           :key="group"
+          :title="group"
           :aria-pressed="selectedGroup === group"
           @click="selectedGroup = group"
         >
@@ -189,72 +255,90 @@ async function add() {
           未分组
         </button>
       </nav>
-      <div class="boards-grid">
-        <button
+      <div
+        v-if="filtered.length"
+        class="boards-grid"
+      >
+        <article
           v-for="board in filtered"
           :key="board.id"
           class="overview-card"
-          @click="openBoardTab(board.boardId)"
           @contextmenu.stop="menu($event, board)"
         >
-          <span
-            class="overview-preview"
-            :class="{ 'preview-grid': board.previews.length > 1 }"
+          <button
+            class="open-board"
+            :aria-label="'打开画布 ' + board.name"
+            @click="openBoardTab(board.boardId)"
           >
-            <template
-              v-for="preview in board.previews"
-              :key="preview.id"
+            <span
+              class="overview-preview"
+              :class="{
+                'preview-grid': board.previews.length > 1,
+                'two-up': board.previews.length === 2,
+              }"
             >
-              <img
-                v-if="preview.asset"
-                :src="assetUrl(preview.asset)"
-                alt=""
-                loading="lazy"
+              <PanelsTopLeft
+                v-if="!board.previews.length"
+                :size="36"
+                :stroke-width="1.25"
               />
-              <svg
-                v-else-if="preview.page"
-                :viewBox="'0 0 ' + preview.page.width + ' ' + preview.page.height"
-                aria-hidden="true"
+              <template
+                v-for="preview in board.previews"
+                :key="preview.id"
               >
-                <rect
-                  width="100%"
-                  height="100%"
-                  fill="#bbbac0"
+                <img
+                  v-if="preview.asset"
+                  :src="assetUrl(preview.asset)"
+                  alt=""
+                  loading="lazy"
                 />
-                <rect
-                  v-for="layer in preview.page.layers.filter(
-                    (layer) => layer.kind === 'panel' && layer.visible,
-                  )"
-                  :key="layer.id"
-                  :x="layer.x"
-                  :y="layer.y"
-                  :width="layer.width"
-                  :height="layer.height"
-                  fill="#e0dfe2"
-                  stroke="#424047"
-                  stroke-width="6"
+                <ManuscriptThumbnail
+                  v-else-if="preview.page && state"
+                  :page="preview.page"
+                  :assets="state.project.assets"
+                  storyboard-guides
                 />
-              </svg>
-            </template>
-          </span>
-          <span class="card-caption"
-            ><strong>{{ board.name }}</strong
-            ><small v-if="board.group">{{ board.group }}</small></span
+                <span
+                  v-else
+                  class="preview-note"
+                  >{{ preview.excerpt }}</span
+                >
+              </template>
+            </span>
+            <span class="card-caption">
+              <strong :title="board.name"
+                >{{ board.folio ? board.folio + ' · ' : '' }}{{ board.name }}</strong
+              >
+              <small
+                v-if="board.group"
+                :title="board.group"
+                >{{ board.group }}</small
+              >
+            </span>
+            <span
+              class="card-count"
+              :title="board.summary"
+              >{{ board.summary }}</span
+            >
+          </button>
+          <button
+            class="icon-button board-menu"
+            :aria-label="board.name + '的画布操作'"
+            aria-haspopup="menu"
+            @click="menu($event, board)"
           >
-          <span class="card-count">{{ board.summary }}</span>
-        </button>
-        <button
-          class="create-board"
-          aria-label="新建画布"
-          data-tooltip="新建画布"
-          :disabled="state?.busy"
-          @click="add"
-        >
-          <Plus
-            :size="28"
-            :stroke-width="1.5"
-          />
-        </button>
+            <Ellipsis :size="17" />
+          </button>
+        </article>
+      </div>
+      <div
+        v-else
+        class="empty-state"
+        role="status"
+      >
+        <Search :size="24" />
+        没有匹配的画布
+        <button @click="resetFilters">清除筛选</button>
       </div>
     </template>
     <PromptModal
@@ -271,41 +355,76 @@ async function add() {
 </template>
 <style scoped lang="less">
 .boards-overview {
+  --overview-pad: clamp(24px, 3vw, 64px);
+
   width: 100%;
   overflow: auto;
-  padding: 20px 28px 32px;
+  padding: 0 var(--overview-pad) 32px;
+  scroll-padding-top: 95px;
+  background: var(--workspace);
+}
+
+.overview-heading,
+.overview-heading nav,
+.board-actions,
+.board-filters {
+  display: flex;
+  gap: 10px;
+  align-items: center;
 }
 
 .overview-heading {
-  display: flex;
-  gap: 14px;
-  align-items: baseline;
-  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  height: 76px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+  background: var(--workspace);
 }
 
 .overview-heading h1 {
-  font-size: 22px;
+  margin: 0 20px 0 0;
+  font-size: 21px;
+  letter-spacing: 0.025em;
 }
 
-.overview-heading span,
-.card-count {
-  color: var(--text-muted);
-  font-size: 12px;
+.overview-heading nav {
+  gap: 2px;
 }
 
-.overview-heading > button {
+.board-actions {
   margin-left: auto;
+}
+
+.board-actions button {
+  height: 34px;
+  padding-inline: 14px;
+}
+
+.board-filters {
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-bottom: 18px;
+}
+
+.search-field {
+  margin: 0;
+  width: 248px;
 }
 
 .group-filter {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 12px 0 0;
+  margin: 0 0 18px;
 }
 
 .group-filter button {
-  min-height: 26px;
+  max-width: 220px;
+  overflow-wrap: anywhere;
+  min-height: 28px;
   padding: 2px 12px;
   border-radius: 20px;
   background: transparent;
@@ -316,61 +435,115 @@ async function add() {
   color: var(--accent);
 }
 
+.overview-heading nav button {
+  min-height: 35px;
+  padding-inline: 14px;
+  color: var(--text-muted);
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+}
+
+.overview-heading nav button:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.overview-heading nav button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .boards-grid {
-  margin-top: 14px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 18px;
 }
 
 .overview-card {
+  position: relative;
+  min-width: 0;
+}
+
+.open-board {
   display: flex;
+  width: 100%;
   flex-direction: column;
   align-items: stretch;
-  justify-content: flex-start;
   gap: 0;
-  overflow: hidden;
   padding: 0;
+  overflow: hidden;
   text-align: left;
   background: var(--surface);
-  border-radius: 10px;
+  border-radius: 11px;
+}
+
+.overview-card:hover .open-board {
+  border-color: var(--line-strong);
+  background: var(--surface-raised);
+}
+
+.board-menu {
+  position: absolute;
+  bottom: 31px;
+  right: 10px;
+  color: var(--text-muted);
 }
 
 .overview-preview {
   display: grid;
-  gap: 3px;
-  width: 100%;
+  place-items: center;
+  gap: 6px;
   min-height: 0;
-  flex: none;
   contain: size;
   overflow: hidden;
   aspect-ratio: 16/9;
   border-bottom: 1px solid var(--line);
-  padding: 10px;
-  background-color: #191a1d;
-  background-image: radial-gradient(#fff2 1px, transparent 1px);
-  background-size: 12px 12px;
+  padding: 14px;
+  background: radial-gradient(#fff2 0.8px, transparent 1px) 0 0 / 16px 16px #1b1b20;
+  color: #827e8b;
 }
 
 .preview-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.two-up {
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .overview-preview img,
-.overview-preview svg {
-  max-width: 100%;
+.overview-preview > svg:not(.lucide) {
   width: 100%;
   height: 100%;
   min-height: 0;
+  min-width: 0;
   object-fit: contain;
+  transition: transform 220ms var(--ease-out);
+}
+
+.open-board:hover :is(img, svg) {
+  transform: scale(1.04);
+}
+
+.preview-note {
+  min-width: 0;
+  max-height: 100%;
+  overflow: hidden;
+  padding: 6px;
+  line-height: 1.6;
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .card-caption {
   display: flex;
   gap: 8px;
   align-items: center;
-  padding: 12px 12px 4px;
+  padding: 14px 42px 5px 14px;
+  font-size: 14px;
 }
 
 .card-caption strong,
@@ -388,20 +561,10 @@ async function add() {
 }
 
 .card-count {
-  padding: 0 12px 12px;
-}
-
-.create-board {
-  min-height: 144px;
-  border-radius: 10px;
-  border-style: dashed;
+  padding: 0 14px 14px;
   color: var(--text-muted);
-  background: transparent;
-}
-
-.create-board:hover {
-  color: var(--text);
-  border-color: var(--accent);
-  background: var(--surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

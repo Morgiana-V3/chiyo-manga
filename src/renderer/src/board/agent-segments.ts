@@ -1,3 +1,6 @@
+import { guideById } from '../../../shared/comic-guides'
+import { workflowReference } from '../../../shared/production-workflows'
+import { stylePreset } from '../../../shared/technique-reference'
 import type { WorkspaceAgentSegment } from '../../../shared/workspace-agent'
 export const referenceLimit = 12
 
@@ -10,6 +13,8 @@ export function serializeSegments(
       if (segment.type === 'text') {
         return segment.text
       }
+      if (segment.type === 'skill') return '/' + segment.name
+      if (segment.type === 'technique') return '@' + segment.name
       return includeIds ? '@' + segment.name + ' [' + segment.id + ']' : '@' + segment.name
     })
     .join('')
@@ -23,8 +28,17 @@ export function contextIds(
   return [...new Set([...explicit, ...selection])].slice(0, referenceLimit)
 }
 
+export function chipIds(
+  segments: readonly WorkspaceAgentSegment[],
+  type: 'skill' | 'technique',
+): string[] {
+  return [...new Set(segments.flatMap((segment) => (segment.type === type ? [segment.id] : [])))]
+}
+
 export function hasDraftContent(segments: readonly WorkspaceAgentSegment[]): boolean {
-  return segments.some((segment) => segment.type === 'ref' || !!segment.text.trim())
+  return segments.some((segment) =>
+    segment.type === 'text' ? !!segment.text.trim() : segment.type !== 'skill',
+  )
 }
 
 function matchesTerm(value: string, term: string): boolean {
@@ -46,4 +60,35 @@ export function fuzzySearch(query: string, ...fields: string[]): boolean {
     .trim()
     .split(/\s+/)
     .every((term) => fields.some((value) => matchesTerm(value, term)))
+}
+
+/** A guide and optional target chips form a complete review request by themselves. */
+export function segmentRequest(segments: readonly WorkspaceAgentSegment[]) {
+  const text = serializeSegments(segments).trim()
+  const ids = chipIds(segments, 'technique')
+  if (!ids.length || segments.some((p) => p.type === 'text' && p.text.trim())) return text
+  const targets = segments.some((p) => p.type === 'ref')
+  const workflows = ids.map(workflowReference).filter((entry) => !!entry)
+  if (workflows.length) {
+    const steps = workflows.map((entry) =>
+      entry.step
+        ? entry.step.prompt
+        : '按所附制作流程判断作品当前阶段，给出接下来一步、建议工具、所需素材和验收方法。',
+    )
+    return [targets ? text : '', ...steps, '只评估已提供的材料，缺失的信息请标明。']
+      .filter(Boolean)
+      .join('\n')
+  }
+  if (ids.some((id) => guideById.has(id))) {
+    const scope = targets ? '我引用的内容' : '当前作品'
+    const task =
+      '请按所附制作指南审阅' +
+      scope +
+      '，优先指出影响理解的具体画格和最小改法。对照图只演示技巧。没有看到的画面请明确说明。'
+    return targets ? text + '\n' + task : task
+  }
+  if (targets) return text
+  return ids.includes(stylePreset.id)
+    ? '请参考所附资料，为当前画布提供 V5 提示词。'
+    : '请结合所附技法为当前画布提供分镜思路。'
 }

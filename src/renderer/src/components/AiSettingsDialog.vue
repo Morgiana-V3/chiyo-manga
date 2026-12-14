@@ -2,38 +2,115 @@
 import { useAnimatedDialog } from '../backdrop-close'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { aiSettingsSchema, type AiSettingsPublic } from '../../../shared/annotations'
-import { chatModel, saveChatModel } from '../board/workspace-chat-model'
+import { applyChatModels } from '../board/workspace-chat-model'
+import { useChatProfiles } from '../board/use-chat-profiles'
+import {
+  aiProviders,
+  reasoningLevels,
+  effortLabel,
+  type AiProvider,
+} from '../../../shared/chat-profiles'
+import GptBlossom from '../board/GptBlossom.vue'
+import NovelAiQuill from '../board/NovelAiQuill.vue'
 import ModelField from '../board/ModelField.vue'
 import type { AiConnectionResult } from '../../../shared/model'
-import { Eye, EyeOff, X } from 'lucide-vue-next'
+import {
+  Eye,
+  EyeOff,
+  Plus,
+  X,
+  HardDrive,
+  Sparkles,
+  LoaderCircle,
+  Cable,
+  WandSparkles,
+} from 'lucide-vue-next'
 import { aiSettingsTab, error, run, state, notifyUndo } from '../editor'
 
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const closeDialog = useAnimatedDialog(dialog, () => emit('close'))
-const sections = { ai: '主 Agent', gpt: 'GPT 生图', nai: 'NovelAI V5', storage: '工程与存储' }
+const sectionIcons = {
+  ai: Sparkles,
+  gpt: GptBlossom,
+  nai: NovelAiQuill,
+  banana: WandSparkles,
+  storage: HardDrive,
+}
+const sections = {
+  ai: '画布 AI',
+  gpt: 'GPT 生图',
+  nai: 'NovelAI V5',
+  banana: 'Banana 3',
+  storage: '工程与存储',
+}
+const savedBanana = ref(false)
+const bananaKey = ref('')
+const clearBanana = ref(false)
+function toggleBananaRemoval() {
+  bananaKey.value = ''
+  clearBanana.value = savedBanana.value && !clearBanana.value
+}
 type Service = 'ai' | 'gpt' | 'nai'
 const defaults = aiSettingsSchema.parse({})
-const effort = ref(defaults.reasoningEffort)
-const effortLabels = { auto: '自动', none: '关闭', low: '低', medium: '中', high: '高' }
+const chat = useChatProfiles()
+const {
+  active,
+  selected,
+  defaultId,
+  profileNames,
+  suggestions,
+  query: modelInput,
+  addModel,
+  removeModel,
+} = chat
 const loaded = ref(false)
 const loading = ref(true)
 const loadError = ref('')
 const saving = ref(false)
 const pruning = ref(false)
 const cleanupMessage = ref('')
-const keys = reactive({ nai: '', ai: '', gpt: '' })
-const urls = reactive({ ai: '', gpt: '' })
-const models = reactive({ ai: chatModel.value, gpt: defaults.gptImageModel })
+const keys = reactive({
+  nai: '',
+  get ai() {
+    return active.value.key
+  },
+  set ai(value: string) {
+    active.value.key = value
+  },
+  gpt: '',
+})
+const urls = reactive({
+  get ai() {
+    return active.value.baseUrl
+  },
+  set ai(value: string) {
+    chat.changeUrl(value)
+  },
+  gpt: '',
+})
+const models = reactive({
+  get ai() {
+    return active.value.model ?? ''
+  },
+  gpt: defaults.gptImageModel,
+})
+const registeredModels = computed(() => active.value.models)
+const availableModels = computed(() =>
+  [...new Set([...(results.ai?.models ?? []), ...suggestions.value])].filter(
+    (id) => id.length <= 150 && !registeredModels.value.includes(id),
+  ),
+)
+const quickModels = computed(() =>
+  suggestions.value.filter((name) => !registeredModels.value.includes(name)).slice(0, 4),
+)
 const reveal = reactive({ nai: false, ai: false, gpt: false })
 const testing = reactive({ nai: false, ai: false, gpt: false })
 const results = reactive<Partial<Record<Service, AiConnectionResult>>>({})
 const assetCount = computed(() => state.value?.project.assets.length ?? 0)
 const envKey = ref(false)
 function applyPublic(data: AiSettingsPublic) {
-  effort.value = data.reasoningEffort
-  models.ai = data.agentModel ?? chatModel.value
-  urls.ai = data.baseUrl
+  savedBanana.value = !!data.hasBananaApiKey
   urls.gpt = data.gptImageBaseUrl
   models.gpt = data.gptImageModel
 }
@@ -45,7 +122,8 @@ async function load(): Promise<void> {
       window.chiyo.aiSettingsGet(),
       window.chiyo.aiSettingsSecrets(),
     ])
-    Object.assign(keys, { ai: secrets.apiKey, nai: secrets.naiToken, gpt: secrets.gptImageApiKey })
+    chat.load(data, secrets)
+    Object.assign(keys, { nai: secrets.naiToken, gpt: secrets.gptImageApiKey })
     envKey.value = data.hasApiKey && !secrets.apiKey
     applyPublic(data)
     loaded.value = true
@@ -65,17 +143,17 @@ async function save(): Promise<void> {
   try {
     await run(async () => {
       const saved = await window.chiyo.aiSettingsSave({
-        reasoningEffort: effort.value,
-        agentModel: models.ai.trim() || chatModel.value,
-        baseUrl: urls.ai.trim(),
-        apiKey: keys.ai,
+        ...chat.patch(),
         naiToken: keys.nai,
+        ...(clearBanana.value || bananaKey.value.trim()
+          ? { bananaApiKey: clearBanana.value ? '' : bananaKey.value.trim() }
+          : {}),
         gptImageBaseUrl: urls.gpt.trim(),
         gptImageApiKey: keys.gpt,
         gptImageModel: models.gpt.trim() || defaults.gptImageModel,
       })
       applyPublic(saved)
-      saveChatModel(saved.agentModel ?? models.ai)
+      applyChatModels(saved)
       closeDialog()
     })
   } finally {
@@ -84,15 +162,16 @@ async function save(): Promise<void> {
 }
 
 async function clearKey(service: Service) {
-  const field = { ai: 'apiKey', gpt: 'gptImageApiKey', nai: 'naiToken' }[service]
+  if (service === 'ai') {
+    keys.ai = ''
+    return
+  }
+  const field = { gpt: 'gptImageApiKey', nai: 'naiToken' }[service]
   saving.value = true
   try {
     await run(async () => {
-      const saved = await window.chiyo.aiSettingsSave({ [field]: '' })
+      await window.chiyo.aiSettingsSave({ [field]: '' })
       keys[service] = ''
-      if (service === 'ai') {
-        envKey.value = saved.hasApiKey
-      }
     })
   } finally {
     saving.value = false
@@ -100,9 +179,16 @@ async function clearKey(service: Service) {
 }
 
 const revisions = { nai: 0, ai: 0, gpt: 0 }
+watch([selected, () => active.value.provider], () => {
+  reveal.ai = false
+})
 for (const service of ['ai', 'gpt', 'nai'] as const) {
   watch(
-    () => [keys[service], service === 'nai' ? '' : urls[service]],
+    () => [
+      keys[service],
+      service === 'nai' ? '' : urls[service],
+      service === 'ai' ? selected.value + active.value.provider : '',
+    ],
     () => {
       revisions[service]++
       testing[service] = false
@@ -114,7 +200,7 @@ for (const service of ['ai', 'gpt', 'nai'] as const) {
 async function fetchModels(service: Service, auto = false) {
   if (
     auto &&
-    (service === 'nai' ||
+    (service !== 'gpt' ||
       !keys[service].trim() ||
       !urls[service].trim() ||
       testing[service] ||
@@ -130,6 +216,7 @@ async function fetchModels(service: Service, auto = false) {
         ? { service, naiToken: keys.nai }
         : {
             service: service === 'ai' ? ('openai' as const) : ('gpt-image' as const),
+            ...(service === 'ai' && { profileId: selected.value, provider: active.value.provider }),
             baseUrl: urls[service],
             apiKey: keys[service],
             model: models[service],
@@ -205,7 +292,10 @@ onMounted(async () => {
           :aria-current="aiSettingsTab === key ? 'page' : undefined"
           @click="aiSettingsTab = key"
         >
-          {{ name }}
+          <component
+            :is="sectionIcons[key]"
+            :size="16"
+          />{{ name }}
         </button>
       </nav>
       <section
@@ -230,13 +320,13 @@ onMounted(async () => {
             </div>
           </div>
           <div class="cleanup-card">
-            <strong>未引用的工作废稿</strong>
-            <p>清理工程中已无引用的工作图，释放素材槽位。</p>
+            <strong>未使用的工作图</strong>
+            <p>移除未使用的工作图，腾出素材空间。</p>
             <button
               :disabled="pruning || state?.busy"
               @click="pruneUnused"
             >
-              {{ pruning ? '清理中…' : '清理未引用工作废稿' }}
+              {{ pruning ? '清理中…' : '清理未使用的工作图' }}
             </button>
             <p
               v-if="cleanupMessage"
@@ -254,14 +344,115 @@ onMounted(async () => {
           {{ loadError }} <button @click="load">重试</button>
         </div>
         <fieldset
+          v-else-if="aiSettingsTab === 'banana'"
+          :disabled="saving || !loaded"
+        >
+          <label for="banana-secret">Penguin Go API Key</label>
+          <div class="banana-key">
+            <input
+              id="banana-secret"
+              v-model="bananaKey"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="4096"
+              :placeholder="
+                clearBanana
+                  ? '保存后清除密钥'
+                  : savedBanana
+                    ? '已配置，输入新密钥可更换'
+                    : '输入 Penguin Go 密钥'
+              "
+              @input="clearBanana = false"
+            />
+            <button
+              type="button"
+              :disabled="!savedBanana && !bananaKey"
+              @click="toggleBananaRemoval"
+            >
+              {{ clearBanana ? '撤销清除' : '清除' }}
+            </button>
+          </div>
+          <p>选中画稿，按 L 圈选要改的地方，再点「AI 修稿」。</p>
+          <p>
+            仅在你点击生成时向 go.penguin.ooo 发送取景范围内的原稿、修改要求和你指定的参考图。使用
+            gemini-nano-banana-3，分辨率 1K。
+          </p>
+        </fieldset>
+        <fieldset
           v-else
           :disabled="saving || !loaded"
         >
+          <div
+            v-if="aiSettingsTab === 'ai'"
+            class="profile-panel"
+          >
+            <div class="profile-switch">
+              <select
+                v-model="selected"
+                aria-label="模型配置"
+              >
+                <option
+                  v-for="p in profileNames"
+                  :key="p.id"
+                  :value="p.id"
+                >
+                  {{ p.label }}{{ defaultId === p.id ? ' · 默认' : '' }}
+                </option>
+              </select>
+              <button
+                type="button"
+                @click="chat.addProfile"
+              >
+                <Plus :size="14" />新建配置
+              </button>
+              <button
+                v-if="selected !== 'primary'"
+                type="button"
+                @click="chat.removeProfile"
+              >
+                移除配置
+              </button>
+            </div>
+            <div class="profile-fields">
+              <label
+                >服务商<select
+                  :value="active.provider"
+                  @change="
+                    chat.changeProvider(($event.target as HTMLSelectElement).value as AiProvider)
+                  "
+                >
+                  <option
+                    v-for="(provider, id) in aiProviders"
+                    :key="id"
+                    :value="id"
+                  >
+                    {{ provider.label }}
+                  </option>
+                </select></label
+              >
+              <label
+                >配置名称<input
+                  v-model="active.name"
+                  :placeholder="aiProviders[active.provider].label"
+                  maxlength="80"
+              /></label>
+            </div>
+          </div>
           <div class="key-heading">
             <label for="service-key">{{
               aiSettingsTab === 'nai' ? 'NovelAI Persistent Token' : 'API Key'
             }}</label
-            ><span v-if="aiSettingsTab === 'ai' && envKey && !keys.ai">来自环境变量</span>
+            ><span
+              v-if="
+                aiSettingsTab === 'ai' &&
+                selected === 'primary' &&
+                urls.ai === aiProviders.openai.baseUrl &&
+                envKey &&
+                !keys.ai
+              "
+              >来自环境变量</span
+            >
           </div>
           <div class="settings-row">
             <div class="secret-field">
@@ -302,52 +493,131 @@ onMounted(async () => {
               :disabled="testing[aiSettingsTab]"
               @click="fetchModels(aiSettingsTab)"
             >
-              {{ testing[aiSettingsTab] ? '连接中…' : '测试连接' }}
-            </button>
-            <button
-              v-if="aiSettingsTab !== 'nai'"
-              :disabled="testing[aiSettingsTab]"
-              @click="fetchModels(aiSettingsTab)"
-            >
-              拉取模型
+              <LoaderCircle
+                v-if="testing[aiSettingsTab]"
+                class="spinning"
+                :size="14"
+              /><Cable
+                v-else
+                :size="14"
+              />
+              <template v-if="testing[aiSettingsTab]">连接中…</template>
+              <template v-else>{{
+                aiSettingsTab === 'nai' ? '测试连接' : '测试连接并获取模型'
+              }}</template>
             </button>
             <span
               v-if="results[aiSettingsTab]"
               role="status"
               :class="{ failure: !results[aiSettingsTab]?.ok }"
-              >{{ results[aiSettingsTab]?.message }} ·
-              {{ results[aiSettingsTab]?.latencyMs }} ms</span
+              >{{ results[aiSettingsTab]?.message
+              }}<template v-if="results[aiSettingsTab]?.models">
+                · {{ results[aiSettingsTab]?.models?.length }} 个模型</template
+              >
+              · {{ results[aiSettingsTab]?.latencyMs }} ms</span
             >
           </div>
-          <ModelField
-            v-if="aiSettingsTab !== 'nai'"
-            v-model="models[aiSettingsTab]"
-            :options="results[aiSettingsTab]?.models ?? []"
-            :label="aiSettingsTab === 'ai' ? '主 Agent 模型' : '默认生图模型'"
-            @open="fetchModels(aiSettingsTab, true)"
-          />
-          <div
-            v-if="aiSettingsTab === 'ai'"
-            class="effort-field"
-          >
-            <span>思考强度</span>
-            <div
-              class="effort-options"
-              role="group"
-              aria-label="思考强度"
-            >
+          <template v-if="aiSettingsTab === 'ai'">
+            <div class="add-model-row">
+              <ModelField
+                v-model="modelInput"
+                label="对话模型"
+                placeholder="选择或输入模型 ID"
+                :max-length="150"
+                :options="availableModels"
+                @open="fetchModels('ai', true)"
+                @confirm="addModel"
+              />
               <button
-                v-for="(label, key) in effortLabels"
-                :key="key"
                 type="button"
-                :aria-pressed="effort === key"
-                @click="effort = key"
+                :disabled="!modelInput.trim() || registeredModels.includes(modelInput.trim())"
+                @click="addModel(modelInput)"
               >
-                {{ label }}
+                <Plus :size="14" />添加
               </button>
             </div>
-            <p class="field-note">仅推理模型生效，普通模型建议选自动。</p>
-          </div>
+            <div
+              v-if="quickModels.length"
+              class="model-presets"
+            >
+              <span>预设</span>
+              <button
+                v-for="preset in quickModels"
+                :key="preset"
+                type="button"
+                :aria-label="'添加模型 ' + preset"
+                @click="addModel(preset)"
+              >
+                {{ preset }}
+              </button>
+            </div>
+            <ul
+              v-if="registeredModels.length"
+              class="registered-models"
+              aria-label="已添加的对话模型"
+            >
+              <li
+                v-for="id in registeredModels"
+                :key="id"
+              >
+                <span :title="id">{{ id }}</span>
+                <select
+                  v-if="reasoningLevels(active.provider, id).length"
+                  :value="active.efforts[id] ?? 'auto'"
+                  :aria-label="id + ' 思考强度'"
+                  @change="
+                    active.efforts[id] = ($event.target as HTMLSelectElement)
+                      .value as typeof defaults.reasoningEffort
+                  "
+                >
+                  <option value="auto">思考 · 自动</option>
+                  <option
+                    v-for="level in reasoningLevels(active.provider, id)"
+                    :key="level"
+                    :value="level"
+                  >
+                    思考 · {{ effortLabel(id, level) }}
+                  </option>
+                </select>
+                <small v-else>模型默认</small>
+                <button
+                  type="button"
+                  :aria-label="'设为默认模型 ' + id"
+                  :aria-pressed="id === active.model && defaultId === selected"
+                  @click="chat.makeDefault(id)"
+                >
+                  {{ id === active.model && defaultId === selected ? '默认' : '设为默认' }}
+                </button>
+                <button
+                  type="button"
+                  :aria-label="'移除模型 ' + id"
+                  title="移除模型"
+                  @click="removeModel(id)"
+                >
+                  <X :size="14" />
+                </button>
+              </li>
+            </ul>
+            <p
+              v-else
+              class="field-note"
+            >
+              添加模型后，即可在对话框中选择。
+            </p>
+          </template>
+          <ModelField
+            v-if="aiSettingsTab === 'gpt'"
+            v-model="models.gpt"
+            :options="results.gpt?.models ?? []"
+            label="默认生图模型"
+            @open="fetchModels('gpt', true)"
+          />
+          <p
+            v-if="aiSettingsTab === 'ai' && registeredModels.length"
+            class="field-note"
+          >
+            每个模型独立保存思考强度。自动沿用服务端默认值，预设模型及可用档位以服务商实际支持为准。
+          </p>
         </fieldset>
       </section>
     </div>
@@ -370,11 +640,11 @@ onMounted(async () => {
 </template>
 <style scoped lang="less">
 .settings-dialog {
-  width: min(740px, calc(100vw - 48px));
-  height: min(540px, calc(100vh - 56px));
+  width: min(780px, calc(100vw - 48px));
+  height: min(710px, calc(100vh - 56px));
   padding: 0;
   color: var(--text);
-  background: #202126;
+  background: var(--surface);
   border: 1px solid #ffffff1c;
   border-radius: 14px;
   overflow: hidden;
@@ -412,13 +682,15 @@ h2 {
 nav {
   padding: 16px 9px;
   border-right: 1px solid var(--line);
-  background: #1c1d22;
+  background: var(--surface-sunken);
 }
 
 nav button {
   display: flex;
   width: 100%;
-  min-height: 35px;
+  gap: 10px;
+  min-height: 38px;
+  font-size: 13px;
   justify-content: flex-start;
   margin-bottom: 4px;
   padding-left: 13px;
@@ -428,20 +700,21 @@ nav button {
 }
 
 nav button[aria-current] {
-  color: #f2d6df;
-  background: #332c34;
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .settings-content {
   min-height: 0;
-  padding: 23px 25px;
+  padding: 18px 25px;
+  animation: surface-in var(--motion-panel) var(--ease-out);
   overflow: auto;
 }
 
 h3 {
   font-size: 16px;
   font-weight: 600;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
 }
 
 .key-heading,
@@ -462,6 +735,22 @@ h3 {
 
 .key-heading label {
   margin: 0;
+}
+
+.banana-key {
+  display: flex;
+  gap: 8px;
+}
+
+.banana-key input {
+  flex: 1;
+  min-width: 0;
+}
+
+.banana-key ~ p {
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text-muted);
 }
 
 .secret-field {
@@ -499,7 +788,17 @@ h3 {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 14px 0;
+  margin: 12px 0;
+}
+
+.spinning {
+  animation: settings-spin 900ms linear infinite;
+}
+
+@keyframes settings-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .connection-test button {
@@ -521,28 +820,106 @@ footer span {
   color: #e5a4b1;
 }
 
-.effort-field {
-  margin-top: 16px;
-}
-
-.effort-options {
+.profile-switch,
+.profile-fields,
+.model-presets {
   display: flex;
-  gap: 2px;
-  padding: 3px;
-  margin-top: 6px;
-  background: #191a1e;
-  border-radius: 7px;
+  gap: 8px;
+  align-items: center;
 }
 
-.effort-options button {
+.profile-switch button {
+  flex: none;
+}
+
+.profile-fields label {
   flex: 1;
+  min-width: 0;
+  margin: 12px 0 0;
+}
+
+.model-presets {
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.model-presets button {
+  min-height: 23px;
+  padding: 3px 6px;
+  background: transparent;
+}
+
+.registered-models select {
+  width: 138px;
+  font-size: 11px;
+  padding: 4px 6px;
+}
+
+.registered-models small {
+  width: 138px;
+  padding-left: 6px;
+}
+
+.add-model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.add-model-row > button {
+  height: 32px;
+}
+
+.registered-models {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.registered-models li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.registered-models li > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.registered-models button {
+  min-height: 24px;
+  padding: 3px 6px;
+  color: var(--text-muted);
   background: transparent;
   border: 0;
+  font-size: 11px;
 }
 
-.effort-options [aria-pressed='true'] {
+.model-presets button:hover {
+  color: var(--text);
+  background: var(--control-hover);
+}
+
+.registered-models button:hover {
+  background: var(--surface);
+}
+
+.registered-models button[aria-pressed] {
+  min-width: 58px;
+}
+
+.registered-models button[aria-pressed='true'] {
   color: var(--accent);
-  background: var(--surface-raised);
 }
 
 .field-note,
@@ -557,7 +934,7 @@ footer span {
 .cleanup-card {
   padding: 14px;
   margin-bottom: 12px;
-  background: #27282d;
+  background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: 9px;
 }

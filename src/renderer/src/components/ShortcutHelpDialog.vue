@@ -13,10 +13,16 @@ const groups = [
     title: '画布',
     rows: [
       ['全选', 'Ctrl+A'],
-      ['扩选 / 框选', 'Shift+单击 / Shift+拖动'],
+      ['抓手 / 框选切换', 'V'],
+      ['扩选', 'Shift+单击'],
+      ['追加框选', 'Shift 或 Ctrl+拖动'],
+      ['框选成组 / 画空分组', 'Alt+拖动'],
+      ['创建分组 / 取消编组', 'Ctrl+G / Ctrl+Shift+G'],
       ['移动选区 1 / 10 px', '方向键 / Shift+方向键'],
       ['复制 / 粘贴 / 创建副本', 'Ctrl+C / Ctrl+V / Ctrl+D'],
       ['编辑 / 重命名', 'Enter / F2'],
+      ['编辑漫画页', '双击 / Enter'],
+      ['编辑时切换上 / 下一张原稿', 'PageUp / PageDown'],
       ['删除选区', 'Delete'],
       ['平移画布', '空格+拖动'],
     ],
@@ -25,20 +31,47 @@ const groups = [
     title: '构图编辑',
     rows: [
       ['选择 / 画格 / 切分 / 节点', 'V / F / K / N'],
+      ['空白页沿安全框建格', 'F 后按 Enter'],
+      ['调整画格读序', 'R'],
+      ['调整格内取景', '双击画稿 / C'],
+      ['取景时对比原稿', '按住空格'],
+      ['画稿选区 / 矩形选区', 'L / Shift+拖动'],
+      ['选区挖空 / 删除选区', 'Alt+拖动 / Delete'],
+      ['画格时暂停吸附 / 只移动格框', 'Alt+拖动'],
+      ['直线切格 / 沿单轴移动', 'Shift+拖动'],
+      ['微调图层 1 / 10 px', '方向键 / Shift+方向键'],
       ['气泡 / 文字 / 批注', 'B / T / A'],
-      ['黑笔 / 白笔', 'P / E'],
+      ['编辑所选文字 / 确认排字', 'Enter / Ctrl+Enter'],
+      ['下一处 / 上一处文字', 'Tab / Shift+Tab'],
+      ['圈选后打开 AI 修稿', 'Enter'],
       ['自由变换 / 确认', 'Ctrl+T / Enter'],
       ['退出当前操作', 'Esc'],
     ],
   },
   {
-    title: '视图缩放',
+    title: '剧本与校对',
+    rows: [
+      ['保存本页剧本', 'Ctrl+Enter'],
+      ['批量上页时选句', '↑ / ↓'],
+      ['指定画格 / 暂不放入', '1–9 / Delete'],
+      ['应用本次上页', 'Ctrl+Enter'],
+      ['查找台词', 'Ctrl+F'],
+      ['校对时切换上 / 下一句', 'Alt+↑ / Alt+↓'],
+      ['应用校对草稿', 'Ctrl+Enter'],
+    ],
+  },
+  {
+    title: '视图与试读',
     rows: [
       ['放大', 'Ctrl++ / Ctrl+='],
       ['缩小', 'Ctrl+-'],
-      ['试读阅读器 / 退出', 'F5 / Esc'],
-      ['适合窗口', 'Ctrl+0'],
-      ['实际大小', 'Ctrl+1'],
+      ['试读书稿 / 退出', 'F5 / Esc'],
+      ['逐格试读 / 读序图', 'G / M'],
+      ['逐格对照前后画面', 'C'],
+      ['无字试读 / 逐格分镜说明', 'T / N'],
+      ['试读时前进 / 后退一屏', '空格 / Shift+空格'],
+      ['适合窗口（编辑时适配整页）', 'Ctrl+0'],
+      ['实际大小（编辑时按原稿像素）', 'Ctrl+1'],
     ],
   },
   {
@@ -102,12 +135,14 @@ const groups = [
 .shortcut-groups {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-  gap: 14px 20px;
-  padding: 12px 16px;
+  gap: 22px 30px;
+  padding: 20px 22px;
 }
 
 .shortcut-groups h3 {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
+  color: var(--accent);
+  font-weight: 600;
   font-size: 13px;
 }
 
@@ -133,11 +168,12 @@ const groups = [
 }
 
 .shortcut-groups kbd {
-  padding: 1px 4px;
+  padding: 2px 5px;
+  background: var(--surface-raised);
   border: 1px solid var(--line);
   border-radius: 3px;
   white-space: nowrap;
-  color: var(--text-muted);
+  color: var(--text);
   font: inherit;
 }
 </style>

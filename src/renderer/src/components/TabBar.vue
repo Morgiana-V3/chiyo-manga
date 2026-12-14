@@ -1,12 +1,19 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Plus, X } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { BookOpen, Frame, Image, LayoutGrid, Plus, Search, X } from 'lucide-vue-next'
 import { openMenu, type MenuItem } from '../context-menu'
 import { execute, state } from '../editor'
+import { composition } from '../board/composition-context'
+import PageNavigation from './PageNavigation.vue'
+import WorkspacePanelBar from './WorkspacePanelBar.vue'
+import type { WorkspacePanel } from './WorkspaceLeftDock.vue'
 import {
   activeTabId,
+  activeTab,
   closeTab,
   openBoardsOverview,
+  overviewMode,
+  readerOpen,
   createBoard,
   deleteBoard,
   openBoardTab,
@@ -14,7 +21,48 @@ import {
   type ViewTab,
 } from '../session'
 
+import { portalDragType } from '../board/portal-options'
+
+defineProps<{ panel?: WorkspacePanel }>()
+defineEmits<{ jump: []; togglePanel: [panel?: WorkspacePanel] }>()
+const tabStrip = ref<HTMLElement>()
+watch(
+  activeTabId,
+  () => {
+    tabStrip.value
+      ?.querySelector('.active')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  },
+  { flush: 'post' },
+)
 const project = computed(() => state.value?.project)
+const canvasPage = computed(() =>
+  activeTab.value.kind === 'board' ? activeTab.value.homePageId : undefined,
+)
+const pageTabs = computed(() => tabs.value.filter((t) => t.kind === 'board' && t.folio))
+const recentPages = ref<string[]>([])
+watch(
+  () => project.value?.id,
+  () => {
+    recentPages.value = []
+  },
+)
+watch(
+  [activeTabId, canvasPage],
+  ([id, page]) => {
+    if (page) recentPages.value = [id, ...recentPages.value.filter((old) => old !== id)].slice(0, 3)
+  },
+  { immediate: true },
+)
+// The full list is available in the page switcher. Keep this strip for working tabs.
+const stripTabs = computed(() => {
+  if (pageTabs.value.length <= 4) return tabs.value
+  const recent = new Set(recentPages.value)
+  if (!pageTabs.value.some((t) => recent.has(t.id))) recent.add(pageTabs.value[0].id)
+  return tabs.value.filter(
+    (t) => t.kind !== 'board' || !t.folio || t.id === activeTabId.value || recent.has(t.id),
+  )
+})
 const newBoardId = ref<string>()
 const renamingId = ref<string>()
 const draftName = ref('')
@@ -26,10 +74,24 @@ const vFocus = {
 }
 
 function tabLabel(tab: ViewTab): string {
-  if (tab.kind === 'board') return tab.name
+  if (tab.kind === 'board') return [tab.folio, tab.name].filter(Boolean).join(' · ')
   if (tab.kind === 'asset')
     return project.value?.assets.find((a) => a.id === tab.assetId)?.name ?? '参考图'
   return '总览'
+}
+function canLink(tab: ViewTab) {
+  return (
+    tab.kind === 'board' &&
+    activeTab.value.kind === 'board' &&
+    tab.id !== activeTabId.value &&
+    !renamingId.value &&
+    !state.value?.busy
+  )
+}
+function dragSource(event: DragEvent, tab: ViewTab) {
+  if (tab.kind !== 'board' || !canLink(tab) || !event.dataTransfer || !project.value) return
+  event.dataTransfer.effectAllowed = 'copy'
+  event.dataTransfer.setData(portalDragType, project.value.id + '/' + (tab.boardId ?? 'default'))
 }
 function activate(tab: ViewTab) {
   if (tab.kind === 'board') openBoardTab(tab.boardId)
@@ -121,102 +183,180 @@ function finishRename(tab: ViewTab): void {
 </script>
 
 <template>
-  <nav
-    class="doc-tabbar"
-    role="tablist"
-    aria-label="画布标签栏"
-    @contextmenu.stop="tabMenu($event)"
-  >
-    <button
-      class="doc-tab overview-tab"
-      role="tab"
-      :aria-selected="activeTabId === 'boards-overview'"
-      :class="{ active: activeTabId === 'boards-overview' }"
-      @click="openBoardsOverview()"
-    >
-      总览
-    </button>
-    <i
-      aria-hidden="true"
-      class="tab-divider"
+  <div class="tab-row">
+    <WorkspacePanelBar
+      :panel="panel"
+      :on-board="activeTab.kind === 'board'"
+      @toggle="$emit('togglePanel', $event)"
     />
-    <div
-      class="doc-tabs-scroll"
-      @wheel.prevent="scrollTabs"
+    <nav
+      class="doc-tabbar"
+      role="tablist"
+      aria-label="画布标签栏"
+      @contextmenu.stop="tabMenu($event)"
     >
-      <div
-        v-for="tab in tabs"
-        :key="tab.id"
-        class="doc-tab"
-        :class="{ active: tab.id === activeTabId }"
+      <button
+        class="doc-tab overview-tab"
         role="tab"
-        tabindex="0"
-        :aria-selected="tab.id === activeTabId"
-        @contextmenu.stop="tabMenu($event, tab)"
-        @click="activate(tab)"
-        @dblclick="beginRename(tab)"
-        @keydown.f2.prevent="beginRename(tab)"
-        @keydown.enter.prevent="activate(tab)"
-        @keydown.space.prevent="activate(tab)"
-        @auxclick.middle.prevent="closeTab(tab.id)"
+        :aria-selected="activeTabId === 'boards-overview'"
+        :class="{ active: activeTabId === 'boards-overview' }"
+        @click="openBoardsOverview(overviewMode)"
       >
-        <input
-          v-if="renamingId === tab.id"
-          v-model="draftName"
-          v-focus
-          spellcheck="false"
-          class="tab-name-input"
-          aria-label="画布名称"
-          maxlength="80"
-          @click.stop
-          @dblclick.stop
-          @keydown.enter.stop.prevent="finishRename(tab)"
-          @keydown.ctrl.z="undoNewBoard($event, tab)"
-          @keydown.space.stop
-          @keydown.esc.stop.prevent="renamingId = undefined"
-          @blur="finishRename(tab)"
-        />
-        <span
-          v-else
-          class="doc-tab-title"
-          >{{ tabLabel(tab) }}</span
+        <LayoutGrid :size="15" />总览
+      </button>
+      <i
+        aria-hidden="true"
+        class="tab-divider"
+      />
+      <div
+        ref="tabStrip"
+        class="doc-tabs-scroll"
+        @wheel.prevent="scrollTabs"
+      >
+        <div
+          v-for="tab in stripTabs"
+          :key="tab.id"
+          class="doc-tab"
+          :class="{ active: tab.id === activeTabId }"
+          role="tab"
+          tabindex="0"
+          :aria-selected="tab.id === activeTabId"
+          :draggable="canLink(tab)"
+          @dragstart="dragSource($event, tab)"
+          @contextmenu.stop="tabMenu($event, tab)"
+          @click="activate(tab)"
+          @dblclick="beginRename(tab)"
+          @keydown.f2.prevent="beginRename(tab)"
+          @keydown.enter.prevent="activate(tab)"
+          @keydown.space.prevent="activate(tab)"
+          @auxclick.middle.prevent="closeTab(tab.id)"
         >
-        <button
-          v-if="tab.kind === 'asset'"
-          type="button"
-          class="tab-close"
-          aria-label="关闭标签"
-          @pointerdown.prevent
-          @click.stop="closeTab(tab.id)"
-          @keydown.stop
-        >
-          <X :size="11" />
-        </button>
+          <component
+            :is="tab.kind === 'board' ? Frame : Image"
+            :size="14"
+          />
+          <input
+            v-if="renamingId === tab.id"
+            v-model="draftName"
+            v-focus
+            spellcheck="false"
+            class="tab-name-input"
+            aria-label="画布名称"
+            maxlength="100"
+            @click.stop
+            @dblclick.stop
+            @keydown.enter.stop.prevent="finishRename(tab)"
+            @keydown.ctrl.z="undoNewBoard($event, tab)"
+            @keydown.space.stop
+            @keydown.esc.stop.prevent="renamingId = undefined"
+            @blur="finishRename(tab)"
+          />
+          <span
+            v-else
+            class="doc-tab-title"
+            :title="canLink(tab) ? tabLabel(tab) + ' · 拖入画布创建联动' : tabLabel(tab)"
+            >{{ tabLabel(tab) }}</span
+          >
+          <button
+            v-if="tab.kind === 'asset'"
+            type="button"
+            class="tab-close"
+            aria-label="关闭标签"
+            @pointerdown.prevent
+            @click.stop="closeTab(tab.id)"
+            @keydown.stop
+          >
+            <X :size="11" />
+          </button>
+        </div>
       </div>
+      <button
+        type="button"
+        class="add-tab-btn"
+        :disabled="state?.busy"
+        aria-label="新建画布"
+        data-tooltip="新建画布"
+        @click="addBoard"
+      >
+        <Plus :size="15" />
+      </button>
+    </nav>
+    <div class="tab-commands">
+      <template
+        v-if="
+          project &&
+          project.pages.length > 1 &&
+          (composition.pageId || (pageTabs.length && activeTab.kind === 'board'))
+        "
+      >
+        <PageNavigation
+          :project="project"
+          :page-id="composition.pageId || canvasPage || ''"
+          :canvas="!composition.pageId"
+        />
+        <i
+          aria-hidden="true"
+          class="tab-divider"
+        />
+      </template>
+      <button
+        class="ghost quick-find"
+        aria-label="快速跳转"
+        @click="$emit('jump')"
+      >
+        <Search :size="14" />快速跳转 <kbd>Ctrl K</kbd>
+      </button>
+      <i
+        aria-hidden="true"
+        class="tab-divider"
+      />
+      <button
+        class="ghost"
+        data-shortcut="F5"
+        data-tooltip="试读书稿"
+        :disabled="state?.busy"
+        @click="readerOpen = true"
+      >
+        <BookOpen :size="15" />试读
+      </button>
     </div>
-    <button
-      type="button"
-      class="add-tab-btn"
-      :disabled="state?.busy"
-      aria-label="新建画布"
-      data-tooltip="新建画布"
-      @click="addBoard"
-    >
-      <Plus :size="15" />
-    </button>
-  </nav>
+  </div>
 </template>
 
 <style scoped lang="less">
+.tab-row {
+  display: flex;
+  flex: none;
+  height: 40px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  padding: 0 10px;
+}
+
+.tab-commands {
+  display: flex;
+  align-items: center;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.tab-commands button:hover {
+  color: var(--text);
+}
+
+.quick-find kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 10px;
+}
+
 .doc-tabbar {
   display: flex;
   align-items: stretch;
   min-width: 0;
-  flex: none;
-  height: 34px;
-  padding: 0 8px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
+  flex: 1 1 0;
   gap: 2px;
   -webkit-app-region: no-drag;
 }
@@ -249,8 +389,9 @@ function finishRename(tab: ViewTab): void {
   align-items: center;
   gap: 6px;
   max-width: 210px;
-  padding: 0 10px;
-  font-size: 11px;
+  padding: 0 14px;
+  font-size: 12px;
+  transition: var(--button-transition);
   color: var(--text-muted);
   background: transparent;
   border-radius: 0;
@@ -269,9 +410,30 @@ function finishRename(tab: ViewTab): void {
   }
 
   &.active {
-    color: #faf8fa;
-    background: #ffffff07;
-    box-shadow: inset 0 -2px var(--accent);
+    color: var(--text);
+    background: linear-gradient(transparent, #f6a9bc0e);
+    position: relative;
+  }
+}
+
+.doc-tab.active::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: select-tab var(--motion-panel) var(--ease-out);
+}
+
+.doc-tab.active > svg {
+  color: var(--accent);
+}
+
+@keyframes select-tab {
+  from {
+    transform: scaleX(0.35);
+    opacity: 0;
   }
 }
 

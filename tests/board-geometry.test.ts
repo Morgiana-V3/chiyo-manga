@@ -9,10 +9,46 @@ import test from 'node:test'
 import {
   guideCoordinates,
   imageSize,
+  pagePixelScale,
+  fitPageViewport,
   referenceWireRoute,
+  wireCurve,
   snapMove,
   snapResize,
 } from '../src/renderer/src/board/geometry'
+
+test('page fit reserves the toolbar, rail and lower-left controls at compact and full sizes', () => {
+  const controls = [
+    { right: 279, top: 594 },
+    { right: 268, top: 476 },
+  ]
+  for (const width of [424, 700, 1260]) {
+    for (const aspect of [2 / 3, 1, 1.5, 3]) {
+      const box = { x: -160, y: 242, width: 200 * aspect, height: 200 }
+      const view = { left: 64, width, height: 640 }
+      const fit = fitPageViewport(box, view, 78, controls)!
+      const left = fit.pan.x + box.x * fit.zoom
+      const top = fit.pan.y + box.y * fit.zoom
+      const bottom = top + fit.zoom * box.height
+      assert.ok(left >= 75.99 && top >= 109.99)
+      assert.ok(left + box.width * fit.zoom <= view.left + width - 11.99)
+      assert.ok(bottom <= 624.01)
+      for (const obstacle of controls) {
+        assert.ok(left >= obstacle.right + 11.99 || bottom <= obstacle.top - 11.99)
+      }
+    }
+  }
+})
+
+test('100% manga zoom refers to source pixels regardless of card size', () => {
+  for (const width of [120, 400, 1200]) {
+    const box = { x: 130, y: 80, width, height: width * 1.5 }
+    const scale = pagePixelScale(box, { width: 1200, height: 1800 })
+    const actual = fitPageViewport(box, { left: 64, width: 860, height: 680 }, 60, [], 1 / scale)!
+    assert.ok(Math.abs(1200 * scale * actual.zoom - 1200) < 1e-6)
+    assert.ok(Math.abs(actual.pan.x + (box.x + box.width / 2) * actual.zoom - 494) < 1e-6)
+  }
+})
 
 test('move and resize guides stay orthogonal in world coordinates at every zoom', () => {
   const moving = { x: -110, y: -240, width: 100, height: 150 }
@@ -109,6 +145,36 @@ test('backward wires run outside card bounds and parallel wires retain both sock
       assert.ok(path.endsWith(`${target.x} 160`))
     }
   }
+})
+
+test('正向接线与拖拽预览使用同一段曲线，窄间距也不会绕到节点底部', () => {
+  const target = { ...bounds, x: 256, y: 144 }
+  const route = referenceWireRoute(bounds, target)
+  assert.deepEqual(route, wireCurve(240, 160, 256, 304))
+  assert.equal(route.detour, undefined)
+  assert.equal(route.y, 232)
+  assert.ok(route.length >= Math.hypot(16, 144))
+  const upper = referenceWireRoute(bounds, target, -17)
+  const lower = referenceWireRoute(bounds, target, 17)
+  assert.ok(upper.x > lower.x && upper.y < lower.y)
+  assert.match(upper.path, /^M 240 160 C .+ S .+, 256 304$/)
+})
+
+test('回折连线给卡片标题和相邻连线留出空间，适合窗口计入两侧弧线', () => {
+  const source = { ...bounds, x: 620 }
+  const first = referenceWireRoute(source, bounds)
+  assert.ok(first.detour)
+  assert.ok(first.detour.x < bounds.x)
+  assert.ok(first.detour.x + first.detour.width > source.x + source.width)
+  assert.equal(first.detour.y, first.y)
+  const obstacle = { x: 321, y: first.y + 36, width: 124, height: 94 }
+  const next = referenceWireRoute(source, bounds, 0, [source, bounds, first.detour, obstacle])
+  assert.ok(Math.abs(next.y - first.y) >= 26)
+  assert.ok(next.y <= obstacle.y - 48 || next.y >= obstacle.y + obstacle.height + 26)
+  const tall = { ...obstacle, y: -60, height: 720 }
+  const around = referenceWireRoute(source, bounds, 0, [source, bounds, tall])
+  assert.ok(around.y >= tall.y + tall.height + 26)
+  assert.equal(referenceWireRoute(source, bounds, 0, [{ ...obstacle, x: 960 }]).y, first.y)
 })
 
 test('V5 batch edits respect board ownership for add, update and removal', () => {

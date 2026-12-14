@@ -1,6 +1,6 @@
 import { remapTailAnchors } from './tail-anchor'
 import { activePage, type Action, type Layer, type Project } from './model'
-import { draftLayerIds, orderedLayers, subtreeIds } from './layers'
+import { alignedPatches, draftLayerIds, orderedLayers, subtreeIds } from './layers'
 
 export interface LayerCopy {
   projectId: string
@@ -20,6 +20,7 @@ export function captureLayer(
     throw new Error('要复制的图层不存在')
   }
   const included = subtreeIds(page.layers, id)
+  for (const patch of alignedPatches(page.layers, root)) included.add(patch.id)
   let expanded = true
   while (expanded) {
     expanded = false
@@ -85,6 +86,7 @@ export function createPasteAction(
         (id) => ids.get(id) ?? (duplicate ? [id] : []),
       )
     remapTailAnchors(layer, (id) => ids.get(id))
+    if (layer.patchSourceId) layer.patchSourceId = ids.get(layer.patchSourceId)
     layer.id = ids.get(source.id)!
     layer.folderId =
       source.folderId && ids.has(source.folderId) ? ids.get(source.folderId)! : folderId

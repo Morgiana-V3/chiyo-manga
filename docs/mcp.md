@@ -1,9 +1,10 @@
-# 前台 MCP 契约 v0.5.0
+# 前台 MCP 契约 v0.6.0
 
 协议入口为 `scripts/mcp-bridge.mjs <bridge.json绝对路径>`，stdio JSON-RPC，一行一条消息；支持 initialize、notifications/initialized、ping、tools/list、tools/call。具体参数 schema 来自 `src/main/mcp.ts`，通过 tools/list 获取，不维护另一套业务模型。
 
 | 工具                     | 作用                                                                       |
 | ------------------------ | -------------------------------------------------------------------------- |
+| chiyo_comic_guides       | 查询漫画制作指南，可按唯一条目读取修改前与修改后示例图                   |
 | chiyo_get_context        | 当前工程、revision、素材与生成记录、方案、宿主路径/模式/目录、busy/editing |
 | chiyo_view_image         | 真实素材 PNG 与元数据，预览最长边 1600 像素                                |
 | chiyo_view_workspace     | 当前 Electron 可见工作区截图                                               |
@@ -13,6 +14,24 @@
 | chiyo_frontend_action    | 人工共用的单步动作；需要 revision 和唯一 operation_id                      |
 | chiyo_get_operation      | 读取编辑回执或生成记录；未找到不代表从未执行                               |
 | chiyo_export_png / chiyo_export_page        | 当前 revision 页面导出到绝对 PNG 路径，不覆盖已有文件                      |
+
+### 漫画制作指南
+
+`chiyo_comic_guides` 只读检索[制作指南](comic-guides.md)，无需工程版本号。第一次查询可用多个词缩小范围。
+
+```json
+{ "query": "道具 交接", "group": "动作接触", "limit": 5 }
+```
+
+返回总命中数、分类和条目，包含问题、步骤、复核、例外与示例图注。默认返回 5 条，可以取 1 至 40 条。要取图时请用上次返回的唯一标识。
+
+```json
+{ "query": "guide-exchange", "images": true }
+```
+
+只有总命中数为 1 且显式请求图片时才附修改前、修改后两张 JPEG，每张前面都有文字标签。多条匹配即使设为 `limit=1` 也只返回文字和提示。示例与当前作品分开。审阅实际场景时需要另看作品的画面。
+
+### 工程动作
 
 动作：layer.add/update/remove/order、selection.set、page.add/select/update、project.rename、asset.update、history.undo/redo。图层 ID、素材 ID、页面 ID 和操作 ID 为 UUID。坐标是页面像素；局部重绘区域为原图像素。更新仅包含想改动的字段；裁切 parentId=null 表示解除。
 
@@ -30,15 +49,25 @@ editing=true 时外部写入拒绝；busy=true 时等当前操作结束。陈旧
 - `chiyo_set_view`：tool 为 select/hand/panel/knife/nodes/pen/white；leftTab 为 assets/layers；rightTab 为 properties；zoom 为 0.05–4；fit、showGuides 为布尔值。只修改当前 Vue 视图，不产生撤销或脏标记。
 - `chiyo_save_project {expected_revision,path?}`：省略 path 保存当前文件，新工程必须给出绝对 .chiyo 路径。不覆盖其他已有文件。共用 ProjectStore.save。
 - `chiyo_close_window {expected_revision}`：仅在已保存、非 busy/editing 时正常关闭；延迟关闭前再次检查，不强制退出。
-- `chiyo_canvas_drag {from,to,expected_revision,operation_id,shift?,step_delay_ms?}`：from/to 为页面像素坐标。先选择工具和对象、适合窗口，再按可见几何发起拖动。主进程发送真实 Electron 鼠标事件，经过现有 Vue 指针处理器和业务提交；16 步，默认每步 40 ms。可用于切格、节点、画笔或移动。超出可见画布拒绝。回执包括最终 revision 和可选 error；同一实例保留最近 128 个编号防止重复拖动。未知结果先读取上下文和活动记录，不能自动重试。重启后去重记录不保留。
+- `chiyo_canvas_drag {from,to,expected_revision,operation_id,shift?,step_delay_ms?}`：from/to 为页面像素坐标。先选择工具和对象、适合窗口，再按可见几何发起拖动。主进程发送真实 Electron 鼠标事件，经过现有 Vue 指针处理器和业务提交；16 步，默认每步 40 ms。可用于切格、节点或移动。超出可见画布拒绝。回执包括最终 revision 和可选 error；同一实例保留最近 128 个编号防止重复拖动。未知结果先读取上下文和活动记录，不能自动重试。重启后去重记录不保留。
 
 ### 分格与气泡几何
 
-`panel.split {id,newPanelId,from,to,gap,childIds}`：切线采用页面像素坐标，格间距 gap 为 0–100 px，支持旋转格框。newPanelId 是新格框 UUID；childIds 为原裁切内容 ID 到新 UUID 的完整映射。保持原画稿坐标与素材引用，复制裁切内容到第二个格框；一次提交与撤销。锁定格框或裁切内容、缺失映射、切线不相交、退化多边形均拒绝。带裁切的文件夹暂不切分。新形状保存为 shape=polygon、vertices 为 3–32 个归一化顶点；限定凸多边形，节点拖动不得交叉。
+切格使用 `panel.split {pageId?,id,newPanelId,from,to,gap,childIds,keepLettering?}`。切线采用页面像素坐标，格距为 0–100 px，支持旋转格框。传入新的格框 UUID 和每个直接裁切子层到新 UUID 的完整映射，包括文字。默认复制裁切内容，适合旧调用方。设 `keepLettering: true` 则每条文字或气泡只保留原对象，按尾尖或中心分配到一格，跨切口时允许出格。新格使用 3–32 个归一化顶点构成凸多边形。锁定、缺映射、裁切文件夹、无效切线或退化多边形会使本次切分失败。
 
-气泡 `balloonStyle` 为 oval/organic/thought/shout/whisper/caption；`outline` 为八个归一化轮廓节点；`tails` 最多四条，每条包含归一化 tip、bend 和 width；`lobes` 最多三个，包含归一化 x/y/width/height 与独立 text。可通过 layer.update 编辑，人工控件与 Agent 共用同一动作。画布节点工具 N 编辑轮廓、尾尖、弯曲点和连体位置，K 拖动切格，Shift 限制水平/垂直切线。
+- `board.edit {boardId?,actions}` 支持 1–120 步。可在同一画布内组合多次切格等操作。构图步骤须传 `pageId`，页面必须已放在对应画布。任一步骤失败，整批不写入。
+- `layer.translate {pageId,id,dx,dy,frameOnly?}` 按页面像素平移。移动画格会带动格内内容，移动文件夹包含其后代。裁切和目录重复引用的对象只移动一次。设 `frameOnly: true` 可只移格框。
+- `panel.order {pageId,ids,automatic?}` 按传入的顺序从 1 编号。`automatic: true` 清除指定格的手动编号。锁定格不能改变编号。
+- `layer.update` 可更新 `panelStatus` 里的 `layout`、`art` 和 `lettering`。已确认部分的内容变更时，相应标记会转为 false，`pending` 列出待核对部分。确认应来自作者的明确决定。
+- 气泡可设 `balloonStyle`、八个 `outline` 节点、最多四条 `tails` 和三个独立排字的 `lobes`。`textPadding` 为像素边距，`autoFit` 自动缩字下限为 8 px。`balanceDialogue` 控制均衡换行与竖排居中。
+- 旧工程的笔画 `stroke` 保留 `inkPressure` 数据，每个值为 0–1，与 `points` 一一对应，最多 5000 个。
 
-`textPadding` 是像素边距；`autoFit` 默认启用，字号下限 8 px。超出空间时保留完整原文，前台提示，导出按气泡轮廓裁切。字体使用当前系统 Microsoft YaHei/sans-serif。旧文件缺少新字段时继续使用旧版气泡与文字渲染，不自动迁移。
+### 剧本与成页台词
+
+- `story.place-batch {pageId,entries}` 接收 1–500 个 `{layer,link}`。每项必须属于未锁定的有效画格，`link.mode` 为 `literal`，`targetId` 等于新文字或气泡的 ID。原文锚点要能唯一定位，不能重复占用同一句。整行来源可在 `link.scriptSpeaker` 记录剧本说话人，无名句写空字符串。
+- `lettering.batch {edits}` 可以混合 `lettering.edit` 和 `story.edit`。后者携带 `pageId`、页名 `name`、修改前的剧本 `before` 和新剧本 `after`。任一原文已变更则不应用整批。单独修改剧本仍可使用 `page.update`。
+- `story.reconcile {pageId,edits}` 逐项核对已存在的台词关联。传入 `{id,mode,from}`，其中 `id` 为关联 ID，`from` 为当前剧本中文句的 UTF-16 起点，`mode` 取 `literal` 采用剧本或 `adapt` 保留成页。传 `{id,mode:"unlink"}` 只解除对应。画面关联不在此动作的范围内。
+- 以上操作都使用工程的当前 revision。应用前应先核对原文、说话人、可见性和锁定状态。未应用的本机文稿草稿不会出现在工程快照中。
 
 
 ### 画稿选区与版本（v0.5）

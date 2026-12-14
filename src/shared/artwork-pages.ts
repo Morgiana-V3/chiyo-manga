@@ -1,5 +1,14 @@
 import { isReference } from './draft-studio'
-import { isBlankPage, makeLayer, type Action, type Page, type Project } from './model'
+import {
+  adoptedPages,
+  isBlankPage,
+  makeLayer,
+  maxBookPages,
+  maxPageVersions,
+  type Action,
+  type Page,
+  type Project,
+} from './model'
 
 export function artworkPages(
   project: Project,
@@ -12,7 +21,9 @@ export function artworkPages(
   if (!anchor || (useBlank && !isBlankPage(anchor)))
     throw new Error('当前页已变化，请重新选择插入位置')
   if (!orderedIds.length) throw new Error('请选择画稿')
-  if (orderedIds.length + project.pages.length - Number(useBlank) > 100)
+  if (orderedIds.length + project.pages.length - Number(useBlank) > maxPageVersions)
+    throw new Error('工程最多保留 300 个页面版本')
+  if (orderedIds.length + adoptedPages(project).length - Number(useBlank) > maxBookPages)
     throw new Error('工程最多容纳 100 页')
   const pages = orderedIds.map((id, index): Page => {
     const asset = project.assets.find((a) => a.id === id)
@@ -50,6 +61,7 @@ export function artworkPages(
   })
   return {
     type: 'pages.insert',
+    pageBoards: true,
     pages,
     anchor: { id: anchor.id, side: useBlank ? 'use-blank' : 'after' },
   }

@@ -72,12 +72,18 @@ function updateNotes(event: Event): void {
       @pointerup="endPan"
       @pointercancel="endPan"
     >
-      <div class="viewer-floating-bar">
-        <span>{{ asset.name }} · {{ asset.width }} × {{ asset.height }} px</span>
+      <div
+        class="viewer-floating-bar"
+        @pointerdown.stop
+      >
+        <span :title="asset.name"
+          >{{ asset.name }} · {{ asset.width }} × {{ asset.height }} px</span
+        >
         <button
           type="button"
           class="icon-button"
           aria-label="缩小"
+          data-tooltip="缩小"
           @click="zoom = Math.max(0.1, zoom / 1.25)"
         >
           <ZoomOut :size="14" />
@@ -87,6 +93,7 @@ function updateNotes(event: Event): void {
           type="button"
           class="icon-button"
           aria-label="放大"
+          data-tooltip="放大"
           @click="zoom = Math.min(5, zoom * 1.25)"
         >
           <ZoomIn :size="14" />
@@ -103,10 +110,10 @@ function updateNotes(event: Event): void {
         <button
           type="button"
           class="primary"
-          title="在画布角落悬浮钉住这张参考图，切回漫画页继续对照"
+          title="在画布角落显示这张参考图"
           @click="pinReference(asset.id, viewId || undefined)"
         >
-          <Pin :size="13" />钉住浮窗对照
+          <Pin :size="13" />钉住对照
         </button>
       </div>
 
@@ -123,15 +130,11 @@ function updateNotes(event: Event): void {
 
     <aside class="viewer-meta">
       <div class="section-heading">
-        <h2>单图元素信息</h2>
+        <h2>素材信息</h2>
         <span class="muted">{{ assetLabels[asset.kind] }} · v{{ asset.version }}</span>
       </div>
-      <p class="muted">
-        当前以独立图像元素查看，不会向任何漫画页写入图层。可在此放大检查细节或裁剪局部特写供 GPT
-        参考。
-      </p>
       <label>
-        辨识特征说明
+        辨识特征
         <textarea
           :value="asset.notes"
           rows="4"
@@ -176,6 +179,10 @@ function updateNotes(event: Event): void {
   top: 12px;
   left: 50%;
   z-index: 3;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  white-space: nowrap;
+  cursor: default;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -185,6 +192,12 @@ function updateNotes(event: Event): void {
   border: 1px solid var(--line);
   border-radius: 8px;
   transform: translateX(-50%);
+
+  > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .viewer-image {

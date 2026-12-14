@@ -1,8 +1,12 @@
+import { balloonNegative } from '../shared/empty-balloon'
 import { randomInt } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import { unzipSync } from 'fflate'
 import {
   allBoardItems,
   generatedCardHeight,
+  shotPrompt,
+  needsPanelDescription,
   findNaiV5Card,
   naiV5RecipeSchema,
   type NaiV5Recipe,
@@ -10,6 +14,7 @@ import {
   type NaiV5Reference,
 } from '../shared/board'
 import type { AiSettings, Project } from '../shared/model'
+import { stagedSubjects } from '../shared/standing-guide'
 import { draftCaptions } from '../shared/novel-draft'
 import { mainFetch } from './http'
 import { serviceError } from './ai-connection-test'
@@ -52,9 +57,14 @@ export async function buildNaiV5Payload(
   const parsed = naiV5RecipeSchema.parse(recipe)
   return preparePayload(parsed, referenceSources(project, parsed, assetPath))
 }
-async function preparePayload(recipe: NaiV5Recipe, sources: ReturnType<typeof referenceSources>) {
-  const { model, prompt, negative, subjects, references, width, height, steps, scale, seed } =
-    recipe
+export async function preparePayload(
+  recipe: NaiV5Recipe,
+  sources: {
+    references: { path: string | Buffer; view?: import('../shared/model').PixelRect }[]
+    base?: { path: string | Buffer; view?: import('../shared/model').PixelRect }
+  },
+) {
+  const { model, negative, subjects, references, width, height, steps, scale, seed } = recipe
   const images = await Promise.all(
     sources.references.map(async ({ path, view }) => {
       return (await prepareV5Image(path, view)).toString('base64')
@@ -63,7 +73,11 @@ async function preparePayload(recipe: NaiV5Recipe, sources: ReturnType<typeof re
   const base =
     sources.base && (await prepareV5Image(sources.base.path, sources.base.view, { width, height }))
   const effectiveSeed = seed ?? randomInt(0x100000000)
-  const { input, ...captions } = draftCaptions({ prompt, negative, subjects })
+  const { input, ...captions } = draftCaptions({
+    prompt: shotPrompt(recipe),
+    negative: balloonNegative(negative, recipe.emptyBalloon),
+    subjects: stagedSubjects(subjects, recipe.plane),
+  })
   return {
     model,
     input,
@@ -417,6 +431,44 @@ export class BoardImageQueue<Card extends GenerationCard> {
   }
 }
 
+export async function requestNaiV5(
+  payload: Awaited<ReturnType<typeof preparePayload>>,
+  token: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  const init: RequestInit = {
+    method: 'POST',
+    redirect: 'error',
+    signal,
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json',
+      Accept: 'application/zip',
+    },
+    body: JSON.stringify(payload),
+  }
+  const send = () => fetchImpl('https://image.novelai.net/ai/generate-image', init)
+  let response = await send()
+  if (response.status === 429) {
+    const message = await serviceError(response, token, 'NovelAI')
+    const delay = response.headers.get('retry-after')
+    // Only an explicit concurrency refusal is safe to resubmit. A timeout may have been billed.
+    if (
+      !message.includes('Concurrent generation is locked') ||
+      (delay !== null && !/^\d+$/.test(delay)) ||
+      Number(delay) > 60
+    )
+      throw new Error(message)
+    await wait(Math.max(15, Number(delay)) * 1000, undefined, { signal })
+    signal.throwIfAborted()
+    response = await send()
+  }
+  if (!response.ok) throw new Error(await serviceError(response, token, 'NovelAI'))
+  return responsePng(await readBoundedResponse(response))
+}
+
 export class NaiV5Queue extends BoardImageQueue<NonNullable<ReturnType<typeof findNaiV5Card>>> {
   constructor(store: ProjectStore, options: QueueOptions = {}) {
     super(
@@ -424,6 +476,7 @@ export class NaiV5Queue extends BoardImageQueue<NonNullable<ReturnType<typeof fi
       options,
       findNaiV5Card,
       (card, settings, project, path) => {
+        if (needsPanelDescription(card.recipe)) throw new Error('请先描述本格画面，再生成图片')
         const token = cleanCredential(settings.naiToken)
         if (!token) {
           throw new Error('请先设置 NovelAI Token')
@@ -435,22 +488,7 @@ export class NaiV5Queue extends BoardImageQueue<NonNullable<ReturnType<typeof fi
           provenance: card.recipe.img2img ? 'NovelAI V5 图生图' : 'NovelAI V5 生图',
           async generate(fetchImpl, signal) {
             const payload = await preparePayload(card.recipe, sources)
-            signal.throwIfAborted()
-            const response = await fetchImpl('https://image.novelai.net/ai/generate-image', {
-              method: 'POST',
-              redirect: 'error',
-              signal,
-              headers: {
-                Authorization: 'Bearer ' + token,
-                'Content-Type': 'application/json',
-                Accept: 'application/zip',
-              },
-              body: JSON.stringify(payload),
-            })
-            if (!response.ok) {
-              throw new Error(await serviceError(response, token, 'NovelAI'))
-            }
-            return responsePng(await readBoundedResponse(response))
+            return requestNaiV5(payload, token, fetchImpl, signal)
           },
         }
       },

@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   computeFloatingBarStyle,
+  edgePanSeconds,
   edgePanVelocity,
+  fitBoardViewport,
   gridStyleForViewport,
   snapMove,
   snapResize,
 } from '../src/renderer/src/board-snapping'
 import {
+  chipIds,
   contextIds,
   serializeSegments,
   fuzzySearch,
@@ -75,14 +78,56 @@ test('调整图片大小时只吸附右边和下边，内容等比且卡片尺�
   assert.deepEqual(snapResize(box, [], 12, 9000, 1), { width: 80, height: 8000, guides: [] })
 })
 
-test('边缘平移在实际可视区内渐进加速，忽略侧栏覆盖区', () => {
+test('边缘平移以可视区为准，在四周 48px 内加速，越过边界后保持最大速度', () => {
   const view = { left: 80, width: 540, height: 350 }
-  assert.deepEqual(edgePanVelocity({ x: 80, y: 0 }, view), { x: 14, y: 14 })
-  assert.deepEqual(edgePanVelocity({ x: 620, y: 350 }, view), { x: -14, y: -14 })
-  assert.deepEqual(edgePanVelocity({ x: 100, y: 330 }, view), { x: 3.5, y: -3.5 })
-  assert.deepEqual(edgePanVelocity({ x: 120, y: 310 }, view), { x: 0, y: 0 })
-  assert.deepEqual(edgePanVelocity({ x: 79, y: 15 }, view), { x: 0, y: 0 })
-  assert.deepEqual(edgePanVelocity({ x: 621, y: 349 }, view), { x: 0, y: 0 })
+  assert.deepEqual(edgePanVelocity({ x: 80, y: 0 }, view), { x: 640, y: 640 })
+  assert.deepEqual(edgePanVelocity({ x: 620, y: 350 }, view), { x: -640, y: -640 })
+  assert.deepEqual(edgePanVelocity({ x: 104, y: 326 }, view), { x: 250, y: -250 })
+  assert.deepEqual(edgePanVelocity({ x: 128, y: 302 }, view), { x: 0, y: 0 })
+  assert.deepEqual(edgePanVelocity({ x: 79, y: 150 }, view), { x: 640, y: 0 })
+  assert.deepEqual(edgePanVelocity({ x: 700, y: 410 }, view), { x: -640, y: -640 })
+  assert.deepEqual(edgePanVelocity({ x: 10, y: 10 }, { ...view, width: 0 }), { x: 0, y: 0 })
+})
+
+test('边缘平移按实际帧间隔计算，首帧和长时间暂停后不跳动', () => {
+  assert.equal(edgePanSeconds(100), 0)
+  assert.equal(edgePanSeconds(116, 100), 0.016)
+  assert.equal(edgePanSeconds(108, 100) * 2, edgePanSeconds(116, 100))
+  assert.equal(edgePanSeconds(900, 100), 0.05)
+  assert.equal(edgePanSeconds(99, 100), 0)
+})
+
+test('适合窗口时避开左下角的小地图和工具条，未遮挡的内容仍居中', () => {
+  const view = { left: 64, width: 1000, height: 700 }
+  const controls = [
+    { right: 204, top: 536 },
+    { right: 278, top: 654 },
+  ]
+  const topLeft = { x: -100, y: -100, width: 100, height: 100 }
+  const lowerRight = { ...topLeft, x: 700, y: 400 }
+  const clear = [topLeft, lowerRight]
+  assert.deepEqual(fitBoardViewport(clear, view, controls), fitBoardViewport(clear, view, []))
+  const lowerLeft = { ...topLeft, y: 400 }
+  const scene = [...clear, lowerLeft]
+  const fitted = fitBoardViewport(scene, view, controls)!
+  assert.ok(fitted.pan.y + (lowerLeft.y + lowerLeft.height) * fitted.zoom <= 524)
+  assert.ok(fitted.pan.y + topLeft.y * fitted.zoom >= 35)
+  assert.equal(fitBoardViewport(scene, view, [])?.zoom, 1)
+  assert.equal(fitBoardViewport([], view, controls), undefined)
+})
+
+test('侧栏入口移到标签栏后，适合窗口可用满左上角，标题和小地图仍留间距', () => {
+  const view = { left: 64, width: 940, height: 760 }
+  const controls = [{ right: 204, top: 643 }]
+  const boxes = [{ x: -540, y: -80, width: 890, height: 670 }]
+  const fit = fitBoardViewport(boxes, view, controls)!
+  assert.ok(fit.pan.y + (-80 - 28) * fit.zoom > 0)
+  assert.ok(Math.abs(fit.pan.y - 80 * fit.zoom - 35) < 1e-6)
+  assert.ok(fit.pan.y + 590 * fit.zoom <= 631 + 1e-6)
+  const center = [{ ...boxes[0], width: 300 }]
+  assert.deepEqual(fitBoardViewport(center, view, controls), fitBoardViewport(center, view, []))
+  const safe = [{ ...boxes[0], height: 240 }]
+  assert.deepEqual(fitBoardViewport(safe, view, controls), fitBoardViewport(safe, view, []))
 })
 
 test('屏幕工具栏上方优先，翻转、夹紧，并隐藏完全移出的锚点', () => {
@@ -183,6 +228,28 @@ test('Markdown 安全保留原始 HTML、链接和未闭合标记，识别行内
   assert.deepEqual(parseBoardMarkdown(''), [])
 })
 
+test('分镜表格处理对齐、转义竖线和短行，任务清单只在列表内显示勾选状态', () => {
+  const source =
+    '镜头安排\n| 镜头 | 动作 |\n| :--- | :---: |\n| **近景** | 推门\\|停顿 |\n| 远景 |\n\n- [x] 分镜\n- [ ] 排字'
+  const blocks = parseBoardMarkdown(source)
+  const table = blocks[1]
+  assert.equal(table.type, 'table')
+  assert.deepEqual(table.align, ['left', 'center'])
+  assert.equal(table.rows[0][0][0].type, 'strong')
+  assert.deepEqual(table.rows[0][1], [{ type: 'text', text: '推门|停顿' }])
+  assert.deepEqual(table.rows[1][1], [])
+  const tasks = blocks[2]
+  assert.equal(tasks.type, 'list')
+  assert.deepEqual(
+    tasks.items.map((item) => item[0]),
+    [
+      { type: 'checkbox', checked: true },
+      { type: 'checkbox', checked: false },
+    ],
+  )
+  assert.equal(parseBoardMarkdown('~~~\n' + source + '\n~~~')[0].type, 'code')
+})
+
 test('引用按原位序列化，消息保留元素 ID，对话标题使用名称', () => {
   const image: WorkspaceAgentReference = { type: 'ref', id: 'img', kind: 'image', name: '分镜 A' }
   const draft: WorkspaceAgentSegment[] = [
@@ -197,6 +264,25 @@ test('引用按原位序列化，消息保留元素 ID，对话标题使用名�
   assert.equal(hasDraftContent([{ type: 'text', text: ' \n　' }]), false)
   assert.equal(hasDraftContent([]), false)
 })
+test('富文本中的技能、资料与画布引用各按原位序列化，独立传给助手', () => {
+  const skill = { type: 'skill', id: 'script', name: '分镜脚本' } as const
+  const technique = { type: 'technique', id: 'four-beat', name: '四格' } as const
+  const draft: WorkspaceAgentSegment[] = [
+    { type: 'text', text: '请用' },
+    skill,
+    { type: 'text', text: '分析' },
+    technique,
+    { type: 'text', text: '，参考' },
+    { type: 'ref', id: 'page-1', kind: 'page', name: '第 1 页' },
+  ]
+  assert.equal(serializeSegments(draft), '请用/分镜脚本分析@四格，参考@第 1 页 [page-1]')
+  assert.deepEqual(chipIds([...draft, skill], 'skill'), ['script'])
+  assert.deepEqual(chipIds(draft, 'technique'), ['four-beat'])
+  assert.deepEqual(contextIds(draft), ['page-1'])
+  assert.equal(hasDraftContent([skill]), false)
+  assert.equal(hasDraftContent([technique]), true)
+})
+
 test('上下文优先保留显式引用，去重后补齐选中元素并截断', () => {
   const ids = Array.from({ length: 16 }, (_, i) => String(i))
   const refs: WorkspaceAgentReference[] = ids.map((id) => ({

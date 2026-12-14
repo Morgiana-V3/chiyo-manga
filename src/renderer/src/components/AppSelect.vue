@@ -132,7 +132,9 @@ watch(opened, (value, _, cleanup) => {
     @blur="close"
     @keydown="keydown"
   >
-    {{ label }}<ChevronDown :size="13" />
+    <span
+      ><slot>{{ label }}</slot></span
+    ><ChevronDown :size="13" />
   </button>
   <Teleport :to="portal"
     ><Transition name="dialog-popup"
@@ -174,6 +176,10 @@ watch(opened, (value, _, cleanup) => {
 .app-select span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.app-select svg {
+  flex-shrink: 0;
 }
 
 .select-menu {

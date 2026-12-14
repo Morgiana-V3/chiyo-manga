@@ -1,4 +1,5 @@
 import { fitAspect, generatedCardHeight } from '../../../shared/board'
+import { fitPortalBounds } from '../../../shared/board-portals'
 import { outputAsset } from './nai-v5'
 import { shallowReactive } from 'vue'
 import { execute } from '../editor'
@@ -28,6 +29,7 @@ export function useBoardLayout(model: BoardItems) {
     if (!source) {
       return bounds
     }
+    if (item.kind === 'portal') return fitPortalBounds(bounds, source)
     // Fitted images can have a rounded or clamped height. Preserve the stored card width.
     if (item.kind === 'image' && bounds.height === generatedCardHeight(bounds.width, source)) {
       return bounds

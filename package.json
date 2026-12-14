@@ -1,6 +1,6 @@
 {
   "name": "chiyo-manga",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "千代 · AI 辅助黑白漫画编辑器",
   "author": "Chiyo contributors",
@@ -19,6 +19,8 @@
     "boundaries:check": "node scripts/check-boundaries.mjs",
     "check": "npm run typecheck && npm run lint:check && npm run style:check && npm run boundaries:check && npm run format:check",
     "test": "tsx --test tests/*.test.ts",
+    "export:guides": "tsx scripts/export-comic-guides.ts",
+    "export:review": "tsx scripts/export-reference-review.ts",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder --win portable"
   },
@@ -66,7 +68,11 @@
       "output": "release"
     },
     "files": [
-      "out/**/*"
+      "out/main/**/*",
+      "out/preload/**/*",
+      "out/renderer/**/*",
+      "!**/.v8-cache",
+      "!**/.v8-cache/**/*"
     ],
     "extraResources": [
       {

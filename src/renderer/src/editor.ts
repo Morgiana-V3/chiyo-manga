@@ -1,4 +1,14 @@
 import { isLayerLocked, subtreeIds } from '../../shared/layers'
+import {
+  applyingLettering,
+  letteringDrafts,
+  scriptDrafts,
+  resetReview,
+  restoreDrafts,
+  draftCount,
+  cacheFailure,
+} from './lettering-session'
+import { reviewConflicts, reviewKey, type ReviewEdit } from './lettering-review'
 import type { PressBook } from '../../shared/print-edition'
 import { computed, ref, toRaw, watch } from 'vue'
 import { imageLayer } from '../../shared/card-layer'
@@ -17,9 +27,16 @@ import {
   type Layer,
   type Page,
   type ChiyoApi,
+  type ScriptEdit,
+  type TextDrafts,
 } from '../../shared/model'
 
 export const state = ref<HostState>()
+// Reopening the same file keeps its project, page and layer IDs. Local UI
+// state and queued edits belong to this particular opening of the document.
+export const documentKey = computed(() =>
+  state.value ? state.value.project.id + ':' + (state.value.documentSession ?? 0) : undefined,
+)
 export const error = ref('')
 export const notice = ref('')
 export const confirmation = ref<{
@@ -29,11 +46,61 @@ export const confirmation = ref<{
   confirm: () => void
 }>()
 watch(
-  () => state.value?.project.id,
+  documentKey,
   () => {
     confirmation.value = undefined
+    notice.value = ''
+    error.value = ''
+    resetReview()
+  },
+  { flush: 'sync' },
+)
+watch(
+  [() => state.value?.project.id, () => state.value?.documentSession, draftCount],
+  ([id, session, count]) => {
+    if (id && typeof window !== 'undefined')
+      window.chiyo?.setDraftsPending?.(id, session ?? 0, count)
   },
 )
+function cacheTextDrafts() {
+  const host = state.value
+  if (typeof window === 'undefined' || !host || !window.chiyo?.cacheDrafts) return
+  const session = host.documentSession ?? 0
+  const snapshot: TextDrafts = {
+    projectId: host.project.id,
+    lettering: [...letteringDrafts.values()],
+    scripts: [...scriptDrafts.values()],
+  }
+  void window.chiyo
+    .cacheDrafts(session, JSON.parse(JSON.stringify(snapshot)))
+    .then(() => {
+      if (session === (state.value?.documentSession ?? 0)) cacheFailure.value = false
+    })
+    .catch(() => {
+      if (session === (state.value?.documentSession ?? 0)) cacheFailure.value = true
+    })
+}
+watch(
+  [() => [...letteringDrafts.values()], () => [...scriptDrafts.values()]],
+  (_next, _prev, cleanup) => {
+    if (!draftCount.value) {
+      cacheTextDrafts()
+      return
+    }
+    const timer = setTimeout(cacheTextDrafts, 350)
+    cleanup(() => clearTimeout(timer))
+  },
+)
+export function initializeDocument(initial: HostState & { recoveredDrafts?: TextDrafts }) {
+  const { recoveredDrafts, ...host } = initial
+  state.value = host
+  if (recoveredDrafts) {
+    restoreDrafts(host.project, recoveredDrafts)
+    if (draftCount.value)
+      notice.value = '已恢复 ' + draftCount.value + ' 条未应用草稿，请核对后保存'
+    else cacheTextDrafts()
+  }
+}
 const undoTarget = ref<{ id: string; revision: number; message: string }>()
 export const canUndoNotice = computed(
   () =>
@@ -85,11 +152,7 @@ export function clearLayerPreview() {
   sliderPreview.value = undefined
 }
 watch(
-  [
-    () => state.value?.project.id,
-    () => state.value?.project.revision,
-    () => state.value?.project.selectedId,
-  ],
+  [documentKey, () => state.value?.project.revision, () => state.value?.project.selectedId],
   clearLayerPreview,
   { flush: 'sync' },
 )
@@ -130,19 +193,19 @@ export const reviewingAnnotation = ref<{ pageId: string; annotationId: string }>
 export function reviewAnnotation(annotationId: string, pageId = page.value?.id) {
   if (pageId) reviewingAnnotation.value = { pageId, annotationId }
 }
-watch(
-  () => state.value?.project.id,
-  () => {
-    reviewingAnnotation.value = undefined
-    annotatingCardId.value = undefined
-  },
-)
+watch(documentKey, () => {
+  reviewingAnnotation.value = undefined
+  annotatingCardId.value = undefined
+  candidateReview.value = undefined
+  pressProof.value = undefined
+  manuscriptExportFormat.value = undefined
+})
 export const showAnnotations = ref(true)
-export const aiSettingsTab = ref<'nai' | 'ai' | 'gpt' | 'storage'>('ai')
+export const aiSettingsTab = ref<'nai' | 'ai' | 'gpt' | 'banana' | 'storage'>('ai')
 export const aiSettingsOpen = ref(false)
 export const mcpDialogOpen = ref(false)
 export const pressProof = ref<{ book: PressBook; projectId: string; revision: number }>()
-export const manuscriptExportFormat = ref<'cbz' | 'pdf'>()
+export const manuscriptExportFormat = ref<'cbz' | 'pdf' | 'html' | 'social'>()
 
 export const candidateReview = ref<{
   assetId: string
@@ -154,13 +217,10 @@ export const activeRegion = computed(() =>
   selected.value?.regions?.find((region) => region.id === activeRegionId.value),
 )
 
-watch(
-  () => `${state.value?.project.id}:${page.value?.id}`,
-  () => {
-    selectedAnnotationId.value = undefined
-    activeRegionId.value = undefined
-  },
-)
+watch([documentKey, () => page.value?.id], () => {
+  selectedAnnotationId.value = undefined
+  activeRegionId.value = undefined
+})
 
 watch(
   () => selected.value?.id,
@@ -173,6 +233,9 @@ watch(
 )
 
 let queue = Promise.resolve()
+export function waitForEdits() {
+  return queue
+}
 
 export async function run(task: () => Promise<unknown>): Promise<void> {
   error.value = ''
@@ -187,16 +250,20 @@ export async function run(task: () => Promise<unknown>): Promise<void> {
 }
 
 function queueEdit(task: () => Promise<void>): Promise<void> {
-  queue = queue.then(() => run(task))
+  const key = documentKey.value
+  queue = queue.then(() => (key === documentKey.value ? run(task) : undefined))
   return queue
 }
 async function sendAction(action: Action, expectedRevision?: number) {
   if (!state.value) return
-  state.value = await window.chiyo.execute({
+  const key = documentKey.value
+  const next = await window.chiyo.execute({
+    documentSession: state.value.documentSession ?? 0,
     action: JSON.parse(JSON.stringify(action)),
     expectedRevision: expectedRevision ?? state.value.project.revision,
     operationId: crypto.randomUUID(),
   })
+  if (key === documentKey.value) state.value = next
 }
 export function execute(
   action: Action | (() => Action | undefined),
@@ -241,7 +308,10 @@ export function patchSelected(patch: Partial<Layer>): void {
   }
 }
 
-export async function duplicatePageVariant(sourcePageId: string): Promise<string | undefined> {
+export async function duplicatePageVariant(
+  sourcePageId: string,
+  sourceItemId?: string,
+): Promise<string | undefined> {
   const source = state.value?.project.pages.find((entry) => entry.id === sourcePageId)
   if (!source) {
     return undefined
@@ -253,9 +323,11 @@ export async function duplicatePageVariant(sourcePageId: string): Promise<string
   const baseName = source.name.replace(/\s*·\s*方案\s*\d+$/, '')
   await execute({
     type: 'page.duplicate-variant',
+    place: true,
+    sourceItemId,
     sourcePageId,
     newPageId,
-    name: `${baseName} · 方案 ${existingCount + 1}`,
+    name: `${baseName.slice(0, 186)} · 方案 ${existingCount + 1}`,
   })
   if (!error.value) {
     return newPageId
@@ -304,11 +376,67 @@ export function addFolder(): void {
   })
 }
 
+export async function applyLettering(
+  edits: ReviewEdit[],
+  message?: string,
+  scripts: ScriptEdit[] = [],
+) {
+  if (!state.value || (!edits.length && !scripts.length) || applyingLettering.value) return false
+  const projectId = state.value.project.id
+  const session = state.value.documentSession
+  applyingLettering.value = true
+  try {
+    await execute(() => {
+      const project = state.value?.project
+      if (!project || project.id !== projectId || state.value?.documentSession !== session)
+        throw new Error('当前工程已切换')
+      const conflicts = reviewConflicts(project.pages, edits)
+      if (conflicts.size)
+        throw new Error(`有 ${conflicts.size} 条校对修改需要处理，请在「台词校对」查看`)
+      return { type: 'lettering.batch', edits: [...edits, ...scripts] }
+    })
+    if (
+      error.value ||
+      state.value.project.id !== projectId ||
+      state.value.documentSession !== session
+    )
+      return false
+    for (const edit of edits) letteringDrafts.delete(reviewKey(edit.pageId, edit.id))
+    for (const edit of scripts) {
+      const current = scriptDrafts.get(edit.pageId)
+      if (current?.after === edit.after) scriptDrafts.delete(edit.pageId)
+      else if (current) scriptDrafts.set(edit.pageId, { ...current, before: edit.after })
+    }
+    notifyUndo(message ?? `已应用 ${edits.length + scripts.length} 条文稿修改`)
+    return true
+  } finally {
+    applyingLettering.value = false
+  }
+}
+
 export async function file(command: Parameters<ChiyoApi['file']>[0]): Promise<void> {
   await queue
-  await run(async () => {
-    state.value = await window.chiyo.file(command)
-  })
+  const send = () =>
+    run(async () => {
+      const next = await window.chiyo.file(command)
+      if (next.documentChanged) resetReview()
+      state.value = next
+    })
+  if ((command === 'save' || command === 'saveAs') && draftCount.value) {
+    if (
+      !(await applyLettering([...letteringDrafts.values()], undefined, [...scriptDrafts.values()]))
+    ) {
+      confirmation.value = {
+        title: '部分文稿需要处理',
+        message:
+          (error.value || '草稿未应用') + '。可以先保存工程中的已有内容，稍后核对待应用的草稿。',
+        action: '仅保存已有内容',
+        confirm: () => void send(),
+      }
+      return
+    }
+  }
+  await send()
 }
 
 export async function importAssets(
@@ -386,9 +514,6 @@ export async function placeAsset(
     drop,
     referenceLibrary.value.some((a) => a.id === asset.id),
   )
-  if (grayscale !== undefined) {
-    layer.grayscale = grayscale
-  }
   await execute({
     type: 'layer.add',
     pageId: page.value?.id,
@@ -446,7 +571,7 @@ export async function createAnnotationAt(
   if (!page.value) {
     return undefined
   }
-  const hit = annotationHitPanel(page.value, pageX, pageY)
+  const hit = annotationHitPanel(page.value, pageX, pageY, options?.panelId)
   const panelId = options?.panelId !== undefined ? options.panelId : (hit?.panel.id ?? null)
   const center: [number, number] = hit
     ? hit.local
@@ -516,17 +641,20 @@ export async function updateAnnotation(
 }
 
 export function removeAnnotation(id: string, pageId = page.value?.id): Promise<void> {
-  const projectId = state.value?.project.id
+  const key = documentKey.value
   return queueEdit(async () => {
-    if (!pageId || state.value?.project.id !== projectId) return
+    if (!pageId || documentKey.value !== key) return
     const annotation = state.value?.project.pages
       .find((p) => p.id === pageId)
       ?.annotations?.find((a) => a.id === id)
     if (!annotation) return
-    if (annotation.status === 'queued' || annotation.status === 'running')
-      state.value = await window.chiyo.annotationCancel(id, pageId)
-    if (state.value?.project.id !== projectId) return
+    if (annotation.status === 'queued' || annotation.status === 'running') {
+      const next = await window.chiyo.annotationCancel(id, pageId)
+      if (documentKey.value !== key) return
+      state.value = next
+    }
     await sendAction({ type: 'annotation.remove', pageId, id })
+    if (documentKey.value !== key) return
     if (selectedAnnotationId.value === id) selectedAnnotationId.value = undefined
     if (
       reviewingAnnotation.value?.annotationId === id &&
@@ -580,13 +708,14 @@ export async function enqueueAnnotations(
 }
 
 export async function enqueueAnnotationGroups(groups: Map<string, string[]>): Promise<void> {
-  const projectId = state.value?.project.id
+  const key = documentKey.value
   await queue
-  if (!projectId || state.value?.project.id !== projectId || !groups.size) {
+  if (!key || documentKey.value !== key || !groups.size) {
     return
   }
   await run(async () => {
     const settings = await window.chiyo.aiSettingsGet()
+    if (documentKey.value !== key) return
     if (!settings.hasApiKey) {
       aiSettingsTab.value = 'ai'
       aiSettingsOpen.value = true
@@ -594,11 +723,11 @@ export async function enqueueAnnotationGroups(groups: Map<string, string[]>): Pr
     }
     let submitted = 0
     for (const [ownerId, ids] of groups) {
-      if (state.value?.project.id !== projectId) {
+      if (documentKey.value !== key) {
         return
       }
       const next = await window.chiyo.annotationEnqueue(ownerId, ids)
-      if (state.value?.project.id !== projectId || next.project.id !== projectId) {
+      if (documentKey.value !== key || next.project.id !== state.value?.project.id) {
         return
       }
       state.value = next
@@ -629,6 +758,7 @@ export function assetUrl(id: string): string {
 
 export async function exportManuscript(format: 'cbz' | 'pdf') {
   const project = state.value?.project
+  const key = documentKey.value
   if (!project || state.value?.busy) return
   await run(async () => {
     let path: string | null
@@ -637,6 +767,7 @@ export async function exportManuscript(format: 'cbz' | 'pdf') {
       const book = await window.chiyo.choosePressBook(project.id, project.revision)
       if (
         book &&
+        key === documentKey.value &&
         state.value?.project.id === project.id &&
         state.value.project.revision === project.revision
       ) {

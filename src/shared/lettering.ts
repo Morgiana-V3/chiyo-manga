@@ -7,7 +7,8 @@ import {
   balloonPolygons,
   balloonPath,
 } from './balloon-geometry'
-import type { Point } from './panel-geometry'
+import { layerPaperPoint, type Point } from './panel-geometry'
+import { readingPanels, type Direction } from './panel-order'
 import { storyQuotations } from './story-layout'
 
 export const dialogueStyles = {
@@ -19,6 +20,7 @@ export const dialogueStyles = {
 } as const
 
 export function profiledBalloon(layer: Layer) {
+  if (layer.balloonInk) return false
   return (
     layer.balloonStyle === 'burst' ||
     layer.balloonStyle === 'radio' ||
@@ -83,6 +85,19 @@ export function dialoguePath(layer: Layer, includeTails = true) {
   return balloonPath(dialogueGeometry(layer), includeTails)
 }
 
+export function letteringOutline(layer: Layer): Point[] {
+  const points: Point[] =
+    layer.kind === 'balloon'
+      ? dialoguePolygons(layer).flat(2)
+      : [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 1],
+        ]
+  return points.map(([x, y]) => layerPaperPoint(layer, [x * layer.width, y * layer.height]))
+}
+
 export function speakerName(layer: Layer) {
   return layer.speaker ?? layer.name.match(/^(.+?)\s*·\s*对白$/u)?.[1].trim() ?? ''
 }
@@ -112,7 +127,7 @@ export function letteringValues(layer: Layer) {
   }
 }
 
-export function pageLettering(page: Page) {
+export function pageLettering(page: Page, direction?: Direction) {
   const layers = artworkLayers(page.layers, 'final')
   const byId = new Map(layers.map((l) => [l.id, l]))
   function printed(l: Layer) {
@@ -126,7 +141,9 @@ export function pageLettering(page: Page) {
   }
   const scene = orderedLayers(layers)
   const byOrder = (a: Layer, b: Layer) => (a.readingOrder ?? 501) - (b.readingOrder ?? 501)
-  const panels = scene.filter((l) => l.kind === 'panel').sort(byOrder)
+  const panels = direction
+    ? readingPanels(page, direction)
+    : scene.filter((l) => l.kind === 'panel').sort(byOrder)
   const rank = new Map(panels.map((p, i) => [p.id, i]))
   return scene
     .filter((l) => (l.kind === 'balloon' || l.kind === 'text') && printed(l))

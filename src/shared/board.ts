@@ -1,3 +1,6 @@
+import { emptyBalloonSchema, emptyBalloonInstruction } from './empty-balloon'
+import { footingSchema, groundPlaneSchema } from './standing-guide'
+import { cameraInstruction, cameraSchema } from './shot-camera'
 import { pageAnnotationSchema } from './annotations'
 import { z } from 'zod'
 import type { Project } from './model'
@@ -17,11 +20,16 @@ export const naiV5SubjectSchema = z.object({
   prompt: z.string().trim().min(1).max(3000),
   negative: z.string().max(2000).default(''),
   center: z.tuple([unit, unit]).optional(),
+  footing: footingSchema.optional(),
 })
 export const naiV5RecipeSchema = z.object({
   model: z
     .enum(['nai-diffusion-5-full', 'nai-diffusion-5-curated'])
     .default('nai-diffusion-5-full'),
+  seriesPrompt: z.string().max(10000).optional(),
+  camera: cameraSchema.optional(),
+  plane: groundPlaneSchema.optional(),
+  emptyBalloon: emptyBalloonSchema.optional(),
   prompt: z
     .string()
     .max(10000)
@@ -46,6 +54,50 @@ export const naiV5RecipeSchema = z.object({
 })
 export type NaiV5Recipe = z.infer<typeof naiV5RecipeSchema>
 export type NaiV5Reference = z.infer<typeof naiV5ReferenceSchema>
+
+// Keep cast and style. Holding the actors' positions is opt-in for a matching shot.
+export function nextShotRecipe(source: NaiV5Recipe, keepPositions = false) {
+  const { model, negative, seriesPrompt, width, height, steps, scale, references, subjects } =
+    source
+  return naiV5RecipeSchema.parse({
+    model,
+    negative,
+    seriesPrompt,
+    width,
+    height,
+    steps,
+    scale,
+    references,
+    subjects: keepPositions
+      ? subjects
+      : subjects.map(({ prompt, negative }) => ({ prompt, negative })),
+    ...(keepPositions && source.plane ? { plane: source.plane } : {}),
+    ...(keepPositions && source.camera ? { camera: source.camera } : {}),
+    prompt: '',
+  })
+}
+
+export const panelInkStyle =
+  'monochrome, greyscale, manga, clean ink lineart, solid blacks, white paper, sparse screentone, single scene'
+
+// Prepared panels intentionally start with only a style. Choosing Generate on
+// an empty one should open its editor instead of submitting a paid request.
+export function needsPanelDescription(recipe: NaiV5Recipe) {
+  return (
+    recipe.seriesPrompt?.trim() === panelInkStyle &&
+    !recipe.prompt.trim() &&
+    !recipe.img2img &&
+    !recipe.subjects.some((actor) => actor.prompt.trim())
+  )
+}
+
+export function shotPrompt({ seriesPrompt, prompt, camera, emptyBalloon }: NaiV5Recipe) {
+  const direction = cameraInstruction(camera)
+  if (!seriesPrompt?.trim() && !direction && !emptyBalloon) return prompt
+  return [seriesPrompt, direction, prompt, emptyBalloonInstruction(emptyBalloon)]
+    .filter((text) => text?.trim())
+    .join('\n\n')
+}
 export type NaiV5Subject = z.infer<typeof naiV5SubjectSchema>
 
 export const gptImageReferenceSchema = z.object({
@@ -92,7 +144,9 @@ const runFields = {
   status: z.enum(['idle', 'queued', 'running', 'failed']).default('idle'),
   errorMessage: z.string().max(1000).optional(),
 }
+const portalTarget = z.object({ boardId: id.optional(), itemId: id.optional() })
 export const boardItemSchema = z.discriminatedUnion('kind', [
+  z.object({ ...common, kind: z.literal('portal'), target: portalTarget }),
   z.object({ ...common, kind: z.literal('page'), pageId: id }),
   z.object({
     ...common,
@@ -113,6 +167,7 @@ export const boardItemSchema = z.discriminatedUnion('kind', [
 export const boardItemPatchSchema = z
   .strictObject({
     ...editable,
+    target: portalTarget,
     recipe: naiV5RecipeSchema,
     gptRecipe: z.strictObject(gptRecipeFields).partial(),
     targetPanel,
@@ -123,7 +178,21 @@ export const boardItemPatchSchema = z
   })
   .partial()
 export const boardNameSchema = z.string().trim().min(1).max(100)
+export const groupBoundsSchema = z.object({
+  x: z.number().min(-60000).max(60000),
+  y: z.number().min(-60000).max(60000),
+  width: z.number().min(80).max(120000),
+  height: z.number().min(80).max(120000),
+})
+export const boardGroupSchema = groupBoundsSchema.extend({
+  id,
+  title: boardNameSchema,
+  memberIds: z.array(id).max(300),
+})
+export type BoardGroup = z.infer<typeof boardGroupSchema>
 export const boardSchema = z.object({
+  homePageId: id.optional(),
+  groups: z.array(boardGroupSchema).max(300).optional(),
   name: boardNameSchema.optional(),
   group: z.string().trim().min(1).max(60).optional(),
   items: z.array(boardItemSchema).max(300).default([]),
@@ -146,6 +215,7 @@ const groupNames = {
   'nai-v5': 'V5 生图',
   'gpt-image': 'GPT 生图',
   text: '文字',
+  portal: '联动画布',
 } as const
 
 export function groupBoardElements<T extends { kind: BoardElement['kind']; pageIndex?: number }>(
@@ -214,7 +284,9 @@ type LegacyItem =
   | (Extract<BoardItem, { kind: 'image' }> & { assetId: string })
 type LegacyBoard = Omit<Board, 'items'> & { items: LegacyItem[] }
 function isLegacyItem(item: BoardElement): item is LegacyItem {
-  return item.kind !== 'gpt-image' && (item.kind !== 'image' || !!item.assetId)
+  return (
+    item.kind !== 'portal' && item.kind !== 'gpt-image' && (item.kind !== 'image' || !!item.assetId)
+  )
 }
 function supportsOriginalItems(board: Board): board is LegacyBoard {
   return board.items.every(isLegacyItem)
@@ -314,6 +386,19 @@ export function boardAssetIds(project: Project, boardId?: string) {
 }
 
 export function validateBoard(project: Project) {
+  for (const board of allBoards(project)) {
+    if (!board.groups?.length) continue
+    const available = new Set(board.items.map((item) => item.id))
+    const ids = new Set<string>()
+    for (const group of board.groups) {
+      if (ids.has(group.id) || board.items.some((item) => item.id === group.id))
+        throw new Error('分组编号重复')
+      ids.add(group.id)
+      for (const member of group.memberIds) {
+        if (!available.delete(member)) throw new Error('画布分组成员不存在或重复')
+      }
+    }
+  }
   const boards = project.boards ?? []
   if (new Set(boards.map((board) => board.id)).size !== boards.length) {
     throw new Error('画布编号重复')

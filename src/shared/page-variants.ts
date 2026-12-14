@@ -52,9 +52,11 @@ function copyVariant(project: Project, source: Page, newPageId: string, name?: s
     return layerIds.get(original)!
   }
   for (const layer of page.layers) {
+    delete layer.panelStatus
     layer.id = layerId(layer.id)
     if (layer.folderId) layer.folderId = layerId(layer.folderId)
     if (layer.parentId) layer.parentId = layerId(layer.parentId)
+    if (layer.patchSourceId) layer.patchSourceId = layerId(layer.patchSourceId)
     if (layer.draftFrame) layer.draftFrame.imageId = layerId(layer.draftFrame.imageId)
     if (layer.breakoutMask?.abovePanelIds)
       layer.breakoutMask.abovePanelIds = layer.breakoutMask.abovePanelIds.map(layerId)
@@ -100,6 +102,10 @@ export function duplicateVariant(project: Project, source: Page, newPageId: stri
 export function adoptVariant(project: Project, page: Page) {
   const previous = pageVariants(project, page).find(isAdoptedPage)
   if (previous && previous !== page) {
+    // Chapter boundaries belong to the manuscript slot, including after a later rename.
+    if (previous.chapter === 'cover' && page.spread) throw new Error('封面不能换成跨页')
+    page.chapter = previous.chapter
+    delete previous.chapter
     const oldIndex = project.pages.indexOf(previous)
     const newIndex = project.pages.indexOf(page)
     project.pages[oldIndex] = page
@@ -107,6 +113,29 @@ export function adoptVariant(project: Project, page: Page) {
     previous.adopted = false
   }
   page.adopted = true
+}
+
+export function makeCandidate(project: Project, candidate: Page, sourceId: string) {
+  delete candidate.chapter
+  delete candidate.variantGroupId
+  candidate.adopted = false
+  if (sourceId === 'standalone') return
+  const source = project.pages.find((p) => p.id === sourceId)
+  if (!source) throw new Error('要替换的页面已移除')
+  const slot = pageVariants(project, source).find(isAdoptedPage)
+  if (!slot) throw new Error('这份草稿尚未加入书稿')
+  slot.variantGroupId ??= slot.id
+  candidate.variantGroupId = slot.variantGroupId
+}
+
+export function assignCandidate(project: Project, page: Page, slotId: string) {
+  const slot = project.pages.find((p) => p.id === slotId)
+  if (!slot || !isAdoptedPage(slot)) throw new Error('正式页已变更，请重新选择')
+  if (isAdoptedPage(page)) throw new Error('请选择未入选的页面版本')
+  if (page.variantGroupId && page.variantGroupId !== slot.variantGroupId)
+    throw new Error('该方案属于其他正式页')
+  makeCandidate(project, page, slotId)
+  adoptVariant(project, page)
 }
 
 // A detached alternate has no group until it is adopted or paired again.

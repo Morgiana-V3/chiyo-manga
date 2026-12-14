@@ -1,4 +1,5 @@
 import polygonClipping, { type Polygon } from 'polygon-clipping'
+import { inkBody } from './ink-balloons'
 import { isLayerLocked } from './layers'
 import { localPoint } from './panel-geometry'
 import type { Layer, Page } from './model'
@@ -48,6 +49,8 @@ function smooth(nodes: Point[]): Point[] {
   return points
 }
 export function balloonBody(layer: Layer): Point[] {
+  if (layer.balloonInk && layer.balloonStyle !== 'borderless')
+    return inkBody(layer.balloonInk, layer.outline)
   if (layer.balloonStyle === 'caption')
     return [
       [0, 0],

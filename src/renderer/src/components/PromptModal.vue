@@ -66,9 +66,21 @@ onMounted(() => {
   padding: 20px;
 }
 
+h2 {
+  font-size: 16px;
+}
+
+label {
+  margin: 16px 0 22px;
+}
+
 footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+footer button {
+  min-width: 72px;
 }
 </style>

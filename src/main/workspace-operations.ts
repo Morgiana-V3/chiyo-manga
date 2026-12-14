@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { voiceTypes, voiceStyle } from '../shared/manga-fonts'
+import { balloonFit } from '../shared/balloon-fit'
 import {
   boardCoordinate,
   findCanvasBoard,
@@ -12,6 +14,7 @@ import {
 import { layerSchema, makeLayer, type Project, type Page, type Layer } from '../shared/model'
 import { applyBoardEditStep, type BoardEditStep } from '../shared/actions'
 import { templateIds, buildTemplatePanels } from '../shared/panel-templates'
+import { inkBalloons } from '../shared/ink-balloons'
 import { defaultTail } from '../shared/balloon-geometry'
 import { defaultMotion } from '../shared/motion-lines'
 import { defaultSoundCurve } from '../shared/sound-lettering'
@@ -52,6 +55,9 @@ const gpt = gptImageRecipeSchema.shape
 // Unwrap recipe defaults so a sparse update never supplies a missing field.
 const naiFields = {
   model: nai.model.unwrap(),
+  camera: nai.camera,
+  plane: nai.plane,
+  emptyBalloon: nai.emptyBalloon,
   prompt: nai.prompt.unwrap(),
   negative: nai.negative.unwrap(),
   width: nai.width.unwrap(),
@@ -99,6 +105,11 @@ export const operation = z.discriminatedUnion('type', [
     text: layer.text.unwrap().optional(),
     speaker: layer.speaker,
     balloonStyle: layer.balloonStyle,
+    balloonInk: layer.balloonInk,
+    voice: z.enum(voiceTypes).optional(),
+    fitText: z.boolean().optional(),
+    dialogueAlign: layer.dialogueAlign,
+    tails: layer.tails,
     vertical: z.boolean().optional(),
     fontSize: layer.fontSize.unwrap().optional(),
     x: layer.x.optional(),
@@ -225,7 +236,10 @@ function letteringLayer(command: Lettering, page: Page, panel?: Layer) {
   const textHeight = frame.height * (command.vertical ? 0.55 : 0.28)
   const height = command.height ?? Math.max(8, effect ? frame.height : textHeight)
   const insetY = effect ? 0 : frame.height * 0.06
-  return makeLayer(command.kind, {
+  const style = command.balloonInk
+    ? inkBalloons[command.balloonInk].base
+    : (command.balloonStyle ?? 'oval')
+  const item = makeLayer(command.kind, {
     x: command.x ?? frame.x + (effect ? 0 : (frame.width - width) * 0.9),
     y: command.y ?? frame.y + (command.crossPanel && panel ? -height * 0.18 : insetY),
     width,
@@ -240,8 +254,16 @@ function letteringLayer(command: Lettering, page: Page, panel?: Layer) {
     fontSize: command.fontSize,
     ...(command.kind === 'balloon'
       ? {
-          balloonStyle: command.balloonStyle ?? 'oval',
-          tails: command.balloonStyle === 'caption' ? [] : [defaultTail()],
+          balloonStyle: style,
+          balloonInk: command.balloonInk,
+          tails:
+            style === 'borderless'
+              ? []
+              : (command.tails ??
+                (style === 'caption' || style === 'thought' ? [] : [defaultTail()])),
+          dialogueAlign: command.dialogueAlign,
+          balanceDialogue: true,
+          ...(style === 'borderless' ? { strokeWidth: 0, textPadding: 1 } : {}),
           lobes: command.lobes,
           autoFit: true,
         }
@@ -264,6 +286,10 @@ function letteringLayer(command: Lettering, page: Page, panel?: Layer) {
         }
       : {}),
   })
+  if (command.voice && item.kind !== 'effect')
+    Object.assign(item, voiceStyle(command.voice, item.fontSize))
+  if (command.fitText) Object.assign(item, balloonFit(item, undefined, !!command.tails))
+  return item
 }
 
 export function canvasActions(

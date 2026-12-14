@@ -3,12 +3,14 @@ export { outputAsset }
 import type { BoardElement, GenerationCard, NaiV5Reference } from '../../../shared/board'
 import type { Asset } from '../../../shared/model'
 
-export type V5ConfigTab = 'prompt' | 'params' | 'references'
 export const configTabs = {
-  prompt: '提示词与角色',
-  params: '生图参数',
+  prompt: '提示词',
+  camera: '分镜',
+  positions: '角色站位',
   references: '底图与参考',
+  params: '生图参数',
 } as const
+export type V5ConfigTab = keyof typeof configTabs
 export const nodeSize = { width: 320, height: 380 }
 export const roleLabels = { character: '人物', outfit: '服装', style: '画风' }
 
@@ -80,5 +82,7 @@ export function subjectColor(index: number) {
   return subjectColors[index % subjectColors.length]
 }
 export function subjectPosition(center?: [number, number]) {
-  return center ? center.map((value) => value.toFixed(2)).join(', ') : '自动'
+  return center
+    ? center.map((v, i) => (i ? 'Y ' : 'X ') + Math.round(v * 100) + '%').join('  ·  ')
+    : '自动'
 }

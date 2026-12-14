@@ -1,3 +1,5 @@
+import type { SurfaceText } from '../../shared/surface-text'
+import { surfaceInk } from './surface-ink'
 import { projectScreen, type ScreenPhoto } from '../../shared/screen-photo'
 import { assetUrl } from './editor'
 type Raster = { url: string; x: number; y: number; width: number; height: number }
@@ -14,7 +16,18 @@ export function screenRaster(key: string) {
   return job
 }
 async function render(key: string): Promise<Raster> {
-  const [width, height, spec] = JSON.parse(key) as [number, number, ScreenPhoto]
+  const [width, height, spec] = JSON.parse(key) as [number, number, ScreenPhoto | SurfaceText]
+  if ('kind' in spec) {
+    return rasterUrl(
+      projectScreen(
+        width,
+        height,
+        { corners: spec.corners, zoom: 1, focus: [0.5, 0.5] },
+        surfaceInk(spec),
+        true,
+      ),
+    )
+  }
   const response = await fetch(assetUrl(spec.assetId))
   if (!response.ok) throw new Error('屏内照片无法读取')
   const bitmap = await createImageBitmap(await response.blob())
@@ -26,21 +39,25 @@ async function render(key: string): Promise<Raster> {
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
     const source = ctx.getImageData(0, 0, canvas.width, canvas.height)
-    const out = projectScreen(width, height, spec, source)
-    canvas.width = out.ow
-    canvas.height = out.oh
-    const data = ctx.createImageData(out.ow, out.oh)
-    data.data.set(out.pixels)
-    ctx.putImageData(data, 0, 0)
-    return {
-      url: canvas.toDataURL('image/png'),
-      x: out.left,
-      y: out.top,
-      width: out.width,
-      height: out.height,
-    }
+    return rasterUrl(projectScreen(width, height, spec, source))
   } finally {
     bitmap.close()
+  }
+}
+function rasterUrl(out: ReturnType<typeof projectScreen>) {
+  const canvas = document.createElement('canvas')
+  canvas.width = out.ow
+  canvas.height = out.oh
+  const ctx = canvas.getContext('2d')!
+  const data = ctx.createImageData(out.ow, out.oh)
+  data.data.set(out.pixels)
+  ctx.putImageData(data, 0, 0)
+  return {
+    url: canvas.toDataURL('image/png'),
+    x: out.left,
+    y: out.top,
+    width: out.width,
+    height: out.height,
   }
 }
 export function writeScreenRaster(el: Element, r: Raster) {

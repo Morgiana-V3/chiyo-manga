@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { wireTarget, type WirePort } from './wire-target'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { portRadius, wireTarget, type WirePort } from './wire-target'
 import type {
   BoardElement,
   GptImageReference,
@@ -13,8 +13,9 @@ import { execute, notice, state } from '../editor'
 import Img2imgOptions from './Img2imgOptions.vue'
 import BoardReferenceOptions from './BoardReferenceOptions.vue'
 import BoardPopover from './BoardPopover.vue'
+import RelationWire from './RelationWire.vue'
 import type { BoardItems, Point } from './board-items'
-import { referenceWireRoute, type BoardBox } from './geometry'
+import { referenceWireRoute, wireCurve, type BoardBox } from './geometry'
 import {
   defaultReference,
   isGenerating,
@@ -29,6 +30,9 @@ const props = defineProps<{
   bounds: (item: BoardElement) => BoardBox
   world: (x: number, y: number) => Point
   zoom: number
+  selected: ReadonlySet<string>
+  visible: boolean
+  focusEnabled: boolean
 }>()
 const emit = defineEmits<{
   dragging: [active: boolean]
@@ -55,15 +59,13 @@ try {
   // Asset and crop matching also works without local preferences.
 }
 const editor = ref<{ key: string; x: number; y: number }>()
+const hoveredWire = ref<string>()
+const focusedWire = ref<string>()
 let capture: Element | undefined
 
 function port(item: BoardElement, output: boolean): Point {
   const box = props.bounds(item)
   return [box.x + (output ? box.width : 0), box.y + box.height / 2]
-}
-function curve([x, y]: Point, [endX, endY]: Point) {
-  const handle = Math.max(44, Math.min(300, Math.abs(endX - x) * 0.48))
-  return `M ${x} ${y} C ${x + handle} ${y}, ${endX - handle} ${endY}, ${endX} ${endY}`
 }
 function openEditor(event: MouseEvent, key: string) {
   picker.value = undefined
@@ -75,8 +77,10 @@ function wireKey(id: string, reference: Link) {
   const key = [id, reference.assetId, reference.viewId].join('/')
   return 'noise' in reference ? key + '/base' : key
 }
+const cardBounds = computed(() => props.model.items.value.map((item) => props.bounds(item)))
 const wires = computed(() => {
   const items = props.model.items.value
+  const occupied = [...cardBounds.value]
   return items.flatMap((target) => {
     if (!('recipe' in target)) {
       return []
@@ -85,31 +89,52 @@ const wires = computed(() => {
     if (target.kind === 'nai-v5' && target.recipe.img2img) {
       links.push(target.recipe.img2img)
     }
-    return links.flatMap((reference, index) => {
+    const connected = links.flatMap((reference, index) => {
       const sourceKey = wireKey(target.id, reference)
       const key = sourceKey + ':' + index
       const source = referenceSource(items, target, reference, chosenSources.get(sourceKey))
       if (!source) {
         return []
       }
-      const shared = links.filter(
-        (link) => link.assetId === reference.assetId && link.viewId === reference.viewId,
+      return [{ key, source, target, reference, index }]
+    })
+    return connected.map((wire) => {
+      const shared = connected.filter((other) => other.source.id === wire.source.id)
+      const offset = (shared.indexOf(wire) - (shared.length - 1) / 2) * 34
+      const route = referenceWireRoute(
+        props.bounds(wire.source),
+        props.bounds(target),
+        offset,
+        occupied,
       )
-      const offset = (shared.indexOf(reference) - (shared.length - 1) / 2) * 30
-      return [
-        {
-          key,
-          source,
-          target,
-          reference,
-          index,
-          ...referenceWireRoute(props.bounds(source), props.bounds(target), offset),
-        },
-      ]
+      if (route.detour) occupied.push(route.detour)
+      return { ...wire, ...route }
     })
   })
 })
 const editing = computed(() => wires.value.find((wire) => wire.key === editor.value?.key))
+watch(
+  () => props.visible,
+  (visible) => {
+    if (visible) return
+    hoveredWire.value = undefined
+    focusedWire.value = undefined
+    editor.value = undefined
+  },
+)
+const visibleWires = computed(() => {
+  if (!props.visible) return []
+  const hot = hoveredWire.value ?? focusedWire.value
+  return wires.value.map((wire) => {
+    const editingWire = editing.value?.key === wire.key
+    const inspecting = !drag.value && hot === wire.key
+    const active =
+      editingWire ||
+      (props.focusEnabled &&
+        (props.selected.has(wire.source.id) || props.selected.has(wire.target.id)))
+    return { ...wire, active, editingWire, inspecting }
+  })
+})
 const dragOrigin = computed(() => {
   const id = drag.value?.id
   return id ? props.model.items.value.find((item) => item.id === id) : undefined
@@ -121,11 +146,14 @@ const preview = computed(() => {
   const target = props.model.items.value.find((item) => item.id === gesture.target)
   if (target) {
     const [source, sink] = gesture.port === 'output' ? [origin, target] : [target, origin]
-    return referenceWireRoute(props.bounds(source), props.bounds(sink)).path
+    return referenceWireRoute(props.bounds(source), props.bounds(sink), 0, [
+      ...cardBounds.value,
+      ...detours(),
+    ]).path
   }
   return gesture.port === 'output'
-    ? curve(port(origin, true), gesture.end)
-    : curve(gesture.end, port(origin, false))
+    ? wireCurve(...port(origin, true), ...gesture.end).path
+    : wireCurve(...gesture.end, ...port(origin, false)).path
 })
 const choices = computed(() => {
   const choice = picker.value
@@ -157,6 +185,12 @@ function saveGpt(target: GptImageCard, references: GptImageReference[]) {
   })
 }
 type Wire = (typeof wires.value)[number]
+function wireName(wire: Wire) {
+  const ref = wire.reference
+  if ('role' in ref) return roleLabels[ref.role] + ' · ' + ref.strength.toFixed(2)
+  if ('noise' in ref) return '图生图 · ' + ref.strength.toFixed(2)
+  return '参考图'
+}
 let pressed: { key: string; x: number; y: number; id: number } | undefined
 function pressWire(event: PointerEvent, wire: Wire) {
   if (event.button !== 0 || !event.isPrimary) {
@@ -350,7 +384,7 @@ function locate(event: PointerEvent, origin: BoardElement, side: WirePort) {
   if (element !== stage && !element.matches('.board-camera')) return {}
   const point = props.world(event.clientX, event.clientY)
   let nearest: BoardElement | undefined
-  let radius = 20 / props.zoom
+  let radius = portRadius / props.zoom
   for (const item of items) {
     const pair = wireTarget(origin, item, side)
     if (!pair || pair.issue) continue
@@ -470,33 +504,49 @@ function chooseTarget(other: BoardElement) {
 function targetClass(item: BoardElement) {
   const gesture = drag.value
   if (!gesture?.moved) return
-  if (gesture.id === item.id) return 'wire-origin'
-  if (gesture.target === item.id) return 'wire-snap-target'
+  if (gesture.id === item.id) return 'wire-origin wire-' + gesture.port
+  const side = gesture.port === 'input' ? 'wire-output' : 'wire-input'
+  if (gesture.target === item.id) return 'wire-snap-target ' + side
   const origin = dragOrigin.value
   const pair = origin && wireTarget(origin, item, gesture.port)
-  return pair && !pair.issue ? 'wire-candidate' : 'wire-unavailable'
+  return pair && !pair.issue ? 'wire-candidate ' + side : 'wire-unavailable'
 }
-defineExpose({ start, choose, targetClass })
+function detours() {
+  if (!props.visible) return []
+  return wires.value.flatMap((wire) => (wire.detour ? [wire.detour] : []))
+}
+const minimapEdges = computed(() => {
+  if (!props.visible) return ''
+  function center(item: BoardElement) {
+    const box = props.bounds(item)
+    return `${box.x + box.width / 2} ${box.y + box.height / 2}`
+  }
+  return wires.value.map(({ source, target }) => `M${center(source)}L${center(target)}`).join(' ')
+})
+defineExpose({ start, choose, targetClass, detours, minimapEdges })
 </script>
 <template>
   <svg
+    v-if="visible"
     class="board-wires"
     aria-hidden="true"
   >
-    <g
-      v-for="wire in wires"
+    <RelationWire
+      v-for="wire in visibleWires"
       :key="wire.key"
-      class="wire-group"
+      :path="wire.path"
+      :flow="wire.active"
+      :class="{
+        'is-active': wire.active,
+        'is-inspecting': wire.inspecting,
+        'is-editing': wire.editingWire,
+      }"
     >
-      <path
-        class="wire-line"
-        :d="wire.path"
-        vector-effect="non-scaling-stroke"
-      />
       <path
         class="wire-hit"
         :d="wire.path"
-        vector-effect="non-scaling-stroke"
+        @pointerenter="hoveredWire = wire.key"
+        @pointerleave="hoveredWire = undefined"
         @pointerdown.stop="pressWire($event, wire)"
         @pointermove="trackWire"
         @pointerup.stop="releaseWire($event, wire)"
@@ -505,34 +555,45 @@ defineExpose({ start, choose, targetClass })
         @dblclick.stop
         @contextmenu.stop.prevent
       >
-        <title>查看或编辑参考连线</title>
+        <title>{{ wireName(wire) }} · 点击编辑连线</title>
       </path>
-    </g>
+    </RelationWire>
+  </svg>
+  <svg
+    v-if="preview"
+    class="board-wires wire-preview"
+    :class="{ 'is-snapped': drag?.target }"
+    aria-hidden="true"
+  >
     <path
-      v-if="preview"
-      class="wire-preview"
+      class="wire-line"
       :d="preview"
-      vector-effect="non-scaling-stroke"
     />
   </svg>
   <button
-    v-for="wire in wires"
+    v-for="wire in visibleWires"
     :key="wire.key"
+    type="button"
     class="wire-label"
+    :class="{ 'is-visible': focusedWire === wire.key }"
     :style="{ left: wire.x + 'px', top: wire.y + 'px' }"
-    aria-label="编辑参考连线"
+    :aria-label="
+      '编辑连线 · ' +
+      model.itemTitle(wire.source) +
+      ' → ' +
+      model.itemTitle(wire.target) +
+      ' · ' +
+      wireName(wire)
+    "
+    :aria-expanded="wire.editingWire"
+    @focus="focusedWire = wire.key"
+    @blur="focusedWire = undefined"
     @pointerdown.stop
     @dblclick.stop
     @contextmenu.stop.prevent
     @click="openEditor($event, wire.key)"
   >
-    <template v-if="'role' in wire.reference"
-      >{{ roleLabels[wire.reference.role] }} · {{ wire.reference.strength.toFixed(2) }}</template
-    >
-    <template v-else-if="'noise' in wire.reference"
-      >图生图 · {{ wire.reference.strength.toFixed(2) }}</template
-    >
-    <template v-else>参考图</template>
+    {{ wireName(wire) }}
   </button>
   <BoardPopover
     v-if="picker"
@@ -625,6 +686,15 @@ defineExpose({ start, choose, targetClass })
 </template>
 <style scoped lang="less">
 .board-wires {
+  --color-wire: #8da5ff;
+  --color-wire-idle: #6c6c6c;
+  --color-wire-active: #8fa3f0;
+  --color-wire-hover: #a9b9ff;
+  --color-wire-flow: #c9d4ff;
+  --color-wire-flow-tail: #b9a2ff;
+  --wire-idle-opacity: 0.42;
+  --ease-out: cubic-bezier(0.2, 0.78, 0.2, 1);
+
   position: absolute;
   inset: 0;
   width: 1px;
@@ -632,26 +702,19 @@ defineExpose({ start, choose, targetClass })
   overflow: visible;
   pointer-events: none;
   fill: none;
-  stroke: #9294a4;
-  stroke-width: 1.35px;
 }
 
 .wire-hit {
   pointer-events: stroke;
   stroke: transparent;
-  stroke-width: 14px;
+  stroke-width: calc(12px * var(--board-tool-scale));
   cursor: pointer;
 }
 
-.wire-group:has(.wire-hit:hover) .wire-line {
-  stroke: var(--accent);
-  stroke-width: 2px;
-}
-
-.wire-preview {
-  stroke: var(--accent);
-  stroke-width: 2px;
-  stroke-dasharray: 5 4;
+.wire-preview .wire-line {
+  stroke: var(--color-wire);
+  stroke-opacity: var(--wire-idle-opacity);
+  stroke-width: calc(1px * var(--board-tool-scale));
 }
 
 .wire-choices {
@@ -682,14 +745,30 @@ defineExpose({ start, choose, targetClass })
 .wire-label {
   position: absolute;
   z-index: 100001;
-  min-height: 21px;
-  padding: 2px 7px;
-  color: #d5d4dc;
+  min-height: 22px;
+  padding: 2px 8px;
+  color: var(--text);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  background: var(--surface-raised);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--board-selection) 44%, var(--surface));
   border-radius: 12px;
+  box-shadow: 0 2px 9px #0004;
+  pointer-events: none;
+  opacity: 0;
   transform: translate(-50%, -50%) scale(var(--board-tool-scale));
+  transition: opacity var(--motion-fast);
+}
+
+.wire-label.is-visible {
+  pointer-events: auto;
+  opacity: 1;
+}
+
+.is-wiring .wire-label,
+.is-wiring .wire-hit {
+  pointer-events: none;
 }
 
 .wire-heading {

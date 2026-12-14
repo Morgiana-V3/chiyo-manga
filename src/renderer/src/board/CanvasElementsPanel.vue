@@ -5,6 +5,7 @@ import NovelAiQuill from './NovelAiQuill.vue'
 import { computed, ref, watch, nextTick } from 'vue'
 import {
   Frame,
+  SquareArrowOutUpRight,
   Type,
   Image,
   Search,
@@ -22,6 +23,7 @@ const emit = defineEmits<{
   rowMenu: [event: MouseEvent, id: string]
 }>()
 const icons = {
+  portal: SquareArrowOutUpRight,
   page: Frame,
   text: Type,
   image: Image,
@@ -174,8 +176,8 @@ watch(
 }
 
 .composition-row.is-selected {
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--board-selection) 12%, var(--surface));
+  border-left-color: var(--board-selection);
 }
 
 .composition-row button {

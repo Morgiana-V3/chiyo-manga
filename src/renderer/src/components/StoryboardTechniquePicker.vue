@@ -5,16 +5,20 @@ import { Clapperboard, Search, X } from 'lucide-vue-next'
 import type { Layer, Page } from '../../../shared/model'
 import { isLayerLocked } from '../../../shared/layers'
 import { panelPoints } from '../../../shared/panel-geometry'
-import { techniqueArt } from '../../../shared/technique-art'
+import { techniqueArt, type TechniqueTrial } from '../../../shared/technique-art'
 import TechniqueExample from './TechniqueExample.vue'
+import {
+  browseTechniques,
+  commonTechniques,
+  libraryGroup,
+  techniqueFilters as groups,
+} from '../../../shared/library-curation'
 import {
   buildTechniqueLayers,
   canCreateTechniquePanels,
   techniquePanels,
 } from '../../../shared/storyboard-application'
 import {
-  findTechniques,
-  techniqueGroups as groups,
   storyboardTechniques,
   techniqueSources,
   type StoryboardTechnique,
@@ -64,7 +68,13 @@ const dialog = ref<HTMLDialogElement>()
 const search = ref<HTMLInputElement>()
 const isOpen = ref(false)
 const query = ref('')
-const group = ref('')
+const selectedGroup = ref<string>()
+const group = computed({
+  get: () => libraryGroup(selectedGroup.value, query.value, commonTechniques),
+  set: (name: string) => {
+    selectedGroup.value = name === commonTechniques && !query.value.trim() ? undefined : name
+  },
+})
 const selectedId = ref('')
 const drafts = ref<Record<string, Beat[]>>({})
 const layouts = ref<Record<string, TechniqueLayout | ''>>({})
@@ -73,6 +83,11 @@ const layoutOptions: { id: TechniqueLayout; name: string; min: number; max: numb
   { id: 'borderless', name: '无框格', min: 1, max: 1 },
   { id: 'panorama', name: '横向通栏', min: 1, max: 1 },
   { id: 'bleed', name: '满版出血', min: 1, max: 1 },
+  { id: 'split-top', name: '四格 · 首排分两格', min: 4, max: 4 },
+  { id: 'split-middle', name: '四格 · 中排分两格', min: 4, max: 4 },
+  { id: 'wide-first', name: '五格 · 开头宽格', min: 5, max: 5 },
+  { id: 'wide-middle', name: '五格 · 中间宽格', min: 5, max: 5 },
+  { id: 'wide-last', name: '五格 · 结尾宽格', min: 5, max: 5 },
   { id: 'column', name: '上下分排', min: 2, max: 6 },
   { id: 'pair', name: '左右并排', min: 2, max: 2 },
   { id: 'triptych', name: '三格并排', min: 3, max: 3 },
@@ -209,6 +224,8 @@ async function submitTemplate() {
     await execute(
       {
         type: 'page.add',
+        draftOf:
+          props.page.adopted === false && !props.page.variantGroupId ? 'standalone' : props.page.id,
         activate: false,
         page: preview.page,
         anchor: { id: props.page.id, side: 'after' },
@@ -239,11 +256,30 @@ const startId = ref('')
 const openedRevision = ref(0)
 const canCreate = computed(() => canCreateTechniquePanels(props.page))
 const panels = computed(() => techniquePanels(props.page, props.direction))
-const matches = computed(() => findTechniques(query.value, group.value))
+const matches = computed(() => browseTechniques(query.value, group.value))
 const current = computed(
   () => matches.value.find((entry) => entry.id === selectedId.value) ?? matches.value[0],
 )
-const beats = computed(() => (current.value && drafts.value[current.value.id]) ?? [])
+const trialSteps = ref<Record<string, number[] | undefined>>({})
+const sourceSteps = computed(() =>
+  mode.value !== 'apply' && current.value ? trialSteps.value[current.value.id] : undefined,
+)
+const beats = computed(() => {
+  const all = (current.value && drafts.value[current.value.id]) ?? []
+  return sourceSteps.value?.map((n) => all[n - 1]) ?? all
+})
+function changeLayout() {
+  const id = current.value?.id
+  if (id && !layouts.value[id]) trialSteps.value[id] = undefined
+  emit('clear-error')
+}
+function tryLayout(trial: TechniqueTrial) {
+  const technique = current.value
+  if (!technique || props.busy || mode.value === 'apply') return
+  layouts.value[technique.id] = trial.layout
+  trialSteps.value[technique.id] = trial.steps
+  emit('clear-error')
+}
 const selectedStep = computed(() =>
   mode.value === 'apply' &&
   beats.value.length > 1 &&
@@ -264,7 +300,12 @@ const appliedTechnique = computed(() => {
   const technique = current.value
   const override = technique && layouts.value[technique.id]
   return technique && override && mode.value !== 'apply'
-    ? { ...technique, layout: override }
+    ? {
+        ...technique,
+        layout: override,
+        sourceSteps: sourceSteps.value,
+        beats: sourceSteps.value?.map((n) => technique.beats[n - 1]) ?? technique.beats,
+      }
     : technique
 })
 const startIndex = computed(() => panels.value.findIndex((panel) => panel.id === startId.value))
@@ -324,10 +365,11 @@ async function open() {
   templates.value = storedTemplates()
   templateError.value = ''
   templateMode.value = 'overlay'
-  group.value = ''
+  selectedGroup.value = undefined
   query.value = ''
-  selectedId.value = storyboardTechniques[0]?.id ?? ''
+  selectedId.value = matches.value[0]?.id ?? ''
   requestedStep.value = 0
+  trialSteps.value = {}
   layouts.value = Object.fromEntries(storyboardTechniques.map((entry) => [entry.id, '']))
   drafts.value = Object.fromEntries(
     storyboardTechniques.map((entry) => [entry.id, entry.beats.map((beat) => ({ ...beat }))]),
@@ -388,7 +430,9 @@ function previewNumber(layer: Layer) {
   <button
     ref="trigger"
     type="button"
-    class="text-control technique-trigger"
+    class="technique-trigger"
+    aria-label="分镜技法"
+    data-tooltip="分镜技法"
     aria-haspopup="dialog"
     :aria-expanded="isOpen"
     :disabled="busy"
@@ -398,7 +442,7 @@ function previewNumber(layer: Layer) {
       :size="16"
       aria-hidden="true"
     />
-    分镜技法
+    <span>分镜技法</span>
   </button>
   <Teleport to="body">
     <dialog
@@ -412,7 +456,10 @@ function previewNumber(layer: Layer) {
       @wheel.stop
     >
       <header class="picker-heading">
-        <nav aria-label="分镜工具">
+        <nav
+          class="segmented"
+          aria-label="分镜工具"
+        >
           <button
             :aria-pressed="section === 'techniques'"
             @click="section = 'techniques'"
@@ -515,7 +562,9 @@ function previewNumber(layer: Layer) {
                 v-model="query"
                 type="search"
                 aria-label="搜索分镜技法"
-                placeholder="搜索名称或用途"
+                :placeholder="
+                  selectedGroup === undefined || !group ? '搜索全部技法' : '在当前分类中搜索'
+                "
                 @input="emit('clear-error')"
               />
             </label>
@@ -559,6 +608,7 @@ function previewNumber(layer: Layer) {
         </aside>
         <section
           v-if="current"
+          :key="current.id"
           class="technique-detail"
           :aria-label="current.name"
         >
@@ -576,7 +626,7 @@ function previewNumber(layer: Layer) {
                   v-model="layouts[current.id]"
                   aria-label="分格版式"
                   :disabled="busy"
-                  @change="emit('clear-error')"
+                  @change="changeLayout"
                 >
                   <option value="">技法推荐</option>
                   <option
@@ -638,7 +688,23 @@ function previewNumber(layer: Layer) {
               </figcaption>
             </figure>
           </div>
-          <TechniqueExample :id="current.id" />
+          <TechniqueExample
+            :id="current.id"
+            :trial="mode !== 'apply'"
+            :current-layout="mode !== 'apply' ? layouts[current.id] : undefined"
+            :busy="busy"
+            @try-layout="tryLayout"
+          />
+          <p
+            v-if="sourceSteps"
+            class="technique-caution"
+          >
+            {{
+              sourceSteps.length === current.beats.length
+                ? '同一组镜头，改变了出场顺序。'
+                : '试排暂时省去 ' + (current.beats.length - sourceSteps.length) + ' 格。'
+            }}切回「技法推荐」可恢复原顺序，已填的内容会保留。
+          </p>
           <details
             v-if="page.story"
             class="reference-details"
@@ -655,10 +721,13 @@ function previewNumber(layer: Layer) {
               <div class="beat-cue">
                 <span class="beat-index">第 {{ step }} {{ selectedStep ? '步' : '格' }}</span>
                 <img
-                  v-if="techniqueArt[current.id]?.steps?.[step - 1]"
+                  v-if="techniqueArt[current.id]?.steps?.[(sourceSteps?.[step - 1] ?? step) - 1]"
                   class="beat-sample"
-                  :src="'./reference/' + techniqueArt[current.id].steps![step - 1]"
-                  :alt="current.beats[step - 1]?.title + '示例'"
+                  :src="
+                    './reference/' +
+                    techniqueArt[current.id].steps![(sourceSteps?.[step - 1] ?? step) - 1]
+                  "
+                  :alt="current.beats[(sourceSteps?.[step - 1] ?? step) - 1]?.title + '示例'"
                   loading="lazy"
                 />
               </div>
@@ -732,7 +801,7 @@ function previewNumber(layer: Layer) {
           >
             <option value="overlay">仅加分镜线</option>
             <option value="remap">等比映射旧格</option>
-            <option value="new">用模板新建页</option>
+            <option value="new">用模板新建备选</option>
           </select>
           <button
             class="primary"
@@ -768,7 +837,7 @@ function previewNumber(layer: Layer) {
               >
                 在本页创建格框
               </option>
-              <option value="new">在本页后新建分镜页</option>
+              <option value="new">在本页旁新建分镜备选</option>
               <option
                 v-if="panels.length"
                 value="apply"
@@ -818,7 +887,7 @@ function previewNumber(layer: Layer) {
             :disabled="busy || !current || !!problem"
             @click="submit"
           >
-            {{ mode === 'new' ? '新建分镜页' : mode === 'apply' ? '写入已有格' : '创建分镜格' }}
+            {{ mode === 'new' ? '新建分镜备选' : mode === 'apply' ? '写入已有格' : '创建分镜格' }}
           </button>
         </div>
         <div
@@ -843,15 +912,13 @@ function previewNumber(layer: Layer) {
 
 <style scoped lang="less">
 .technique-trigger {
-  width: auto;
   gap: 4px;
-  padding: 0 6px;
   white-space: nowrap;
 }
 
 .technique-picker {
-  width: min(848px, 95vw);
-  height: min(696px, 90vh);
+  width: min(960px, 94vw);
+  height: min(760px, 90vh);
   max-width: none;
   max-height: none;
   padding: 0;
@@ -883,12 +950,7 @@ function previewNumber(layer: Layer) {
   padding: 10px 14px 10px 18px;
   border-bottom: 1px solid var(--line);
 
-  h2 {
-    margin: 0;
-    font-size: 17px;
-  }
-
-  button {
+  > button {
     padding: 4px;
     background: transparent;
     border-color: transparent;
@@ -927,7 +989,6 @@ function previewNumber(layer: Layer) {
   width: 60px;
 }
 
-.picker-heading :where(nav button[aria-pressed='true']),
 .template-browser :where(button[aria-pressed='true']) {
   background: var(--surface-raised);
   color: var(--accent);
@@ -953,20 +1014,7 @@ function previewNumber(layer: Layer) {
 }
 
 .search-field {
-  position: relative;
   margin: 0;
-
-  svg {
-    position: absolute;
-    top: 9px;
-    left: 8px;
-    color: var(--text-muted);
-    pointer-events: none;
-  }
-
-  input {
-    padding-left: 29px;
-  }
 }
 
 .technique-list,
@@ -996,7 +1044,7 @@ function previewNumber(layer: Layer) {
 
   button[aria-pressed='true'] {
     color: var(--accent);
-    background: #383039;
+    background: var(--accent-soft);
   }
 
   small,
@@ -1010,6 +1058,8 @@ function previewNumber(layer: Layer) {
 }
 
 .technique-detail {
+  --example-height: clamp(185px, 32vh, 320px);
+
   padding: 18px;
 
   h3 {

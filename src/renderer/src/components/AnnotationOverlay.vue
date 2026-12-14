@@ -24,7 +24,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{ edit: [id: string] }>()
 function pick(annotation: PageAnnotation) {
-  composition.inspectorHidden = false
   composition.settingsPage = undefined
   selectAnnotation(annotation.id)
   props.svg?.closest<HTMLElement>('.board-composition-editor')?.focus({ preventScroll: true })

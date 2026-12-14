@@ -4,9 +4,15 @@ import { computed, useId } from 'vue'
 import { imageViewport } from '../../../shared/regions'
 import type { Layer } from '../../../shared/model'
 import { state, assetUrl } from '../editor'
+import { regionShape } from '../board/art-region'
 const props = defineProps<{ layer: Layer }>()
 const asset = computed(() =>
   state.value?.project.assets.find((entry) => entry.id === props.layer.assetId),
+)
+const lettering = computed(() =>
+  props.layer.surfaceText && props.layer.surfaceText.sourceHash === asset.value?.sha256
+    ? props.layer.surfaceText
+    : undefined,
 )
 const view = computed(() =>
   asset.value ? imageViewport(props.layer, asset.value) : { x: 0, y: 0, width: 1, height: 1 },
@@ -21,6 +27,15 @@ function points(polygon: [number, number][]): string {
     .map(([x, y]) => `${x * (asset.value?.width ?? 1)},${y * (asset.value?.height ?? 1)}`)
     .join(' ')
 }
+// An SVG mask hides pixels but still intercepts clicks across the entire image.
+// A clip path lets the original receive pointer events outside a patch and in its holes.
+const regionPath = computed(() => {
+  const mask = props.layer.imageMask
+  if (!mask) return ''
+  return regionShape(mask.points, mask.holes, mask.inverted)
+    .flatMap((polygon) => polygon.map((ring) => 'M' + points(ring) + 'Z'))
+    .join(' ')
+})
 const detail = computed(() => {
   const tone = props.layer.detailTone
   const a = asset.value
@@ -147,36 +162,20 @@ const detail = computed(() => {
           />
         </template>
       </filter>
-      <mask
+      <clipPath
         v-if="layer.imageMask"
         :id="maskId"
-        maskUnits="userSpaceOnUse"
-        x="0"
-        y="0"
-        :width="asset.width"
-        :height="asset.height"
-        style="mask-type: luminance"
+        clipPathUnits="userSpaceOnUse"
       >
-        <rect
-          :width="asset.width"
-          :height="asset.height"
-          :fill="layer.imageMask.inverted ? '#ffffff' : '#000000'"
+        <path
+          :d="regionPath"
+          clip-rule="evenodd"
         />
-        <polygon
-          :points="points(layer.imageMask.points)"
-          :fill="layer.imageMask.inverted ? '#000000' : '#ffffff'"
-        />
-        <polygon
-          v-for="(hole, i) in layer.imageMask.holes ?? []"
-          :key="i"
-          :points="points(hole)"
-          :fill="layer.imageMask.inverted ? '#ffffff' : '#000000'"
-        />
-      </mask>
+      </clipPath>
     </defs>
     <g
-      v-if="layer.screenPhoto"
-      :mask="layer.imageMask ? `url(#${maskId})` : undefined"
+      v-if="layer.screenPhoto || lettering"
+      :clip-path="layer.imageMask ? `url(#${maskId})` : undefined"
       :filter="
         layer.inkDensity || layer.grayscale || layer.sample || detail
           ? `url(#${maskId}-ink)`
@@ -192,7 +191,14 @@ const detail = computed(() => {
           :height="asset.height"
         />
         <ScreenPicture
+          v-if="layer.screenPhoto"
           :spec="layer.screenPhoto"
+          :width="asset.width"
+          :height="asset.height"
+        />
+        <ScreenPicture
+          v-if="lettering"
+          :spec="lettering"
           :width="asset.width"
           :height="asset.height"
         />
@@ -210,7 +216,7 @@ const detail = computed(() => {
           ? `url(#${maskId}-ink)`
           : undefined
       "
-      :mask="layer.imageMask ? `url(#${maskId})` : undefined"
+      :clip-path="layer.imageMask ? `url(#${maskId})` : undefined"
     />
   </svg>
 </template>

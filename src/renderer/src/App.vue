@@ -11,8 +11,10 @@ import {
   watch,
   type Directive,
 } from 'vue'
-import { X } from 'lucide-vue-next'
+import { CircleAlert, Info, X } from 'lucide-vue-next'
 import { composition } from './board/composition-context'
+import { isRegionTool } from './board/art-region'
+import { regionReady, regionBusy } from './board/use-art-region'
 import { allBoardItems } from '../../shared/board'
 import AppTooltip from './components/AppTooltip.vue'
 import QuickJumpDialog from './components/QuickJumpDialog.vue'
@@ -23,12 +25,12 @@ import ConfirmDialog from './components/ConfirmDialog.vue'
 import TabBar from './components/TabBar.vue'
 import BoardsOverview from './components/BoardsOverview.vue'
 import WorkspaceShell from './components/WorkspaceShell.vue'
+import type { WorkspacePanel } from './components/WorkspaceLeftDock.vue'
 import AssetViewerTab from './components/AssetViewerTab.vue'
 import PinnedReference from './components/PinnedReference.vue'
 import ContextMenu from './components/ContextMenu.vue'
 import CandidateReview from './components/CandidateReview.vue'
 import { cardImageId, ownerAnnotation } from '../../shared/board'
-import { annotatingCardId } from './editor'
 import CardAnnotationEditor from './components/CardAnnotationEditor.vue'
 import AnnotationReviewModal from './components/AnnotationReviewModal.vue'
 import AiSettingsDialog from './components/AiSettingsDialog.vue'
@@ -37,6 +39,9 @@ import PressPdfDialog from './components/PressPdfDialog.vue'
 import ManuscriptExport from './components/ManuscriptExport.vue'
 import {
   activeRegionId,
+  documentKey,
+  annotatingCardId,
+  initializeDocument,
   aiSettingsOpen,
   candidateReview,
   canUndoNotice,
@@ -93,9 +98,9 @@ watch(
 // Queue cancellation uses the existing preload API for all board deletion entry points,
 // including redo and changes published by the host.
 watch(
-  () => state.value?.project,
-  (project, previous) => {
-    if (!previous || previous.id !== project?.id) {
+  [() => state.value?.project, documentKey],
+  ([project, key], [previous, oldKey]) => {
+    if (!project || !previous || key !== oldKey) {
       return
     }
     const running = new Map(
@@ -195,10 +200,22 @@ onUnmounted(() => window.removeEventListener('keydown', readerShortcut, true))
 
 const quickJumpOpen = ref(false)
 const shortcutsOpen = ref(false)
+watch(documentKey, () => {
+  quickJumpOpen.value = false
+  contextMenu.value = undefined
+})
 async function showTechnique(id: string) {
   returnToBoard()
   await nextTick()
   await workspace.value?.inspectTechnique(id)
+}
+
+async function toggleWorkspacePanel(next?: WorkspacePanel) {
+  if (!workspace.value) {
+    returnToBoard()
+    await nextTick()
+  }
+  workspace.value?.togglePanel(next)
 }
 
 function shortcut(event: KeyboardEvent): void {
@@ -313,9 +330,17 @@ onMounted(async () => {
       activeRegionId.value = options.regionId ?? undefined
     }
     if (options.tool) {
-      if (['region', 'region-erase', 'edit-frame', 'hand'].some((tool) => tool === options.tool))
+      if (['edit-frame', 'hand'].some((tool) => tool === options.tool))
         throw new Error('当前画布不支持此工具')
       if (!composition.itemId) throw new Error('请先打开画布中的构图')
+      if (isRegionTool(options.tool)) {
+        if (!regionReady.value || regionBusy.value) throw new Error('请先选择可编辑的原始画稿')
+        if (
+          options.tool === 'region-erase' &&
+          !selected.value?.regions?.some((r) => r.id === activeRegionId.value && !r.inverted)
+        )
+          throw new Error('请先选择要挖空的正选区域')
+      }
       composition.tool = options.tool as typeof composition.tool
     }
     if (
@@ -348,7 +373,7 @@ onMounted(async () => {
   })
 
   await run(async () => {
-    state.value = await window.chiyo.state()
+    initializeDocument(await window.chiyo.state())
   })
   window.addEventListener('keydown', shortcut)
 })
@@ -406,6 +431,13 @@ onUnmounted(() => {
     />
     <CandidateReview
       v-if="candidateReview"
+      :key="
+        [
+          candidateReview.assetId,
+          candidateReview.targetLayerId,
+          candidateReview.sourceAssetId,
+        ].join(':')
+      "
       v-bind="candidateReview"
       @close="candidateReview = undefined"
     />
@@ -433,23 +465,23 @@ onUnmounted(() => {
 
     <ManuscriptExport
       v-if="state && manuscriptExportFormat"
-      :key="state.project.id"
+      :key="documentKey"
       :format="manuscriptExportFormat"
       @close="manuscriptExportFormat = undefined"
     />
     <MangaReaderModal
       v-if="readerOpen && state"
       ref="reader"
-      :key="state.project.id"
+      :key="documentKey"
       :project="state.project"
       :initial-page-id="activeTab?.kind === 'board' ? composition.pageId : undefined"
       :busy="state.busy"
       @close="readerOpen = false"
-      @edit="locateComposition"
+      @edit="(pageId, layerId) => locateComposition(pageId, undefined, layerId)"
     />
     <QuickJumpDialog
       v-if="quickJumpOpen && state"
-      :key="state.project.id"
+      :key="documentKey"
       @close="quickJumpOpen = false"
       @help="shortcutsOpen = true"
       @element="workspace?.focusElement($event)"
@@ -465,7 +497,12 @@ onUnmounted(() => {
       @fit="workspace?.fit()"
       @zoom="workspace?.setZoom($event)"
     />
-    <TabBar v-if="state && page" />
+    <TabBar
+      v-if="state && page"
+      :panel="workspace?.panel"
+      @toggle-panel="toggleWorkspacePanel"
+      @jump="quickJumpOpen = true"
+    />
 
     <main
       v-if="state && activeTab?.kind === 'boards-overview'"
@@ -478,7 +515,7 @@ onUnmounted(() => {
       class="full-stage"
     >
       <WorkspaceShell
-        :key="state.project.id"
+        :key="documentKey"
         ref="workspace"
         :board-id="activeTab.boardId"
         :name="activeTab.name"
@@ -512,6 +549,13 @@ onUnmounted(() => {
             @mouseenter="hoverToast(true)"
             @mouseleave="hoverToast(false)"
           >
+            <CircleAlert
+              v-if="error"
+              :size="15"
+            /><Info
+              v-else
+              :size="15"
+            />
             <span :title="error || notice">{{ error || notice }}</span>
             <button
               v-if="canUndoNotice"

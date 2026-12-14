@@ -2,11 +2,13 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, net } from 'electron'
 import { registerReprint } from './reprint-dialog'
 import { AnnotationQueue } from './annotation-queue'
 import { GptImageQueue } from './gpt-image'
+import { InkRepairSession } from './ink-repair'
 import { NaiV5Queue } from './nai-v5'
 import { WorkspaceAgent } from './workspace-agent'
 import { deleteWorkspaceSkill, listWorkspaceSkills, saveWorkspaceSkill } from './workspace-skills'
 import { parseImportedSkillDocument, workspaceSkillFileLimit } from '../shared/workspace-skills'
 import { techniqueArt } from '../shared/technique-art'
+import { guideById, guideFile } from '../shared/comic-guides'
 import { techniqueById } from '../shared/storyboard-techniques'
 import { boardCoordinate } from '../shared/board'
 import { mainFetch } from './http'
@@ -25,8 +27,9 @@ import { z } from 'zod'
 import sharp from 'sharp'
 import { createHash } from 'node:crypto'
 import { sampleRequestSchema, fitsImage } from '../shared/model'
-import { foregroundService } from './foreground'
+import { foregroundService, measureFigure } from './foreground'
 import { ProjectStore } from './project-store'
+import { TextDraftRecovery } from './text-draft-recovery'
 import { artworkLayers, isLayerVisible } from '../shared/layers'
 import { convertPublishedBook } from './published-book'
 import { exportBook, encodeBookPage } from './book-export'
@@ -55,8 +58,20 @@ if (!hasLock) {
 let window: BrowserWindow
 let store: ProjectStore
 let isClosing = false
+let pendingDrafts = 0
 
 async function confirmSave(): Promise<boolean> {
+  if (pendingDrafts) {
+    const result = await dialog.showMessageBox(window, {
+      type: 'question',
+      message: `还有 ${pendingDrafts} 条剧本或台词草稿没有应用`,
+      detail: '继续会丢弃这些草稿和本机恢复副本。返回作品后按 Ctrl+S 可一并保存。',
+      buttons: ['返回作品', '放弃草稿并继续'],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    if (result.response !== 1) return false
+  }
   if (!store.dirty) {
     return true
   }
@@ -95,6 +110,7 @@ async function saveProject(saveAs: boolean): Promise<boolean> {
 async function boot(): Promise<void> {
   await app.whenReady()
   const directory = app.getPath('userData')
+  const draftRecovery = new TextDraftRecovery(directory)
   const root = app.getAppPath()
   const config = JSON.stringify(
     {
@@ -154,6 +170,10 @@ async function boot(): Promise<void> {
   })
   const naiQueue = new NaiV5Queue(store)
   const gptQueue = new GptImageQueue(store)
+  const repairs = new InkRepairSession(store)
+  ipcMain.handle('ink:repair-preview', (_event, request) => repairs.preview(request))
+  ipcMain.handle('ink:repair-apply', (_event, id) => repairs.apply(uuid.parse(id)))
+  ipcMain.handle('ink:repair-cancel', (_event, id) => repairs.cancel(uuid.parse(id)))
   gptQueue.recover()
   ipcMain.handle('board:run-gpt-image', (_event, id) => gptQueue.runCard(uuid.parse(id)))
   ipcMain.handle('board:cancel-gpt-image', (_event, id) =>
@@ -202,17 +222,26 @@ async function boot(): Promise<void> {
   )
   ipcMain.handle('board:import-technique', (_event, projectId, techniqueId, x, y, boardId) => {
     if (uuid.parse(projectId) !== store.project.id) throw new Error('当前工程已切换，请重新拖入')
-    const technique = techniqueById.get(z.string().max(80).parse(techniqueId))
+    const id = z.string().max(80).parse(techniqueId)
+    const guide = guideById.get(id)
+    const technique = techniqueById.get(id)
     const art = technique && techniqueArt[technique.id]
-    if (!technique || !art) throw new Error('这项资料尚无可导入的示例图')
+    const sources = guide
+      ? (['before', 'after'] as const).map((stage) => ({
+          path: join(referenceDirectory, guideFile(guide, stage)),
+          name: guide.name + (stage === 'before' ? ' · 修改前' : ' · 修改后'),
+          provenance: '漫画资料库 · ' + guide.group + ' · ' + guide.name,
+        }))
+      : []
+    if (technique && art)
+      sources.push({
+        path: join(referenceDirectory, art.file),
+        name: technique.name,
+        provenance: '分镜资料库 · ' + technique.name,
+      })
+    if (!sources.length) throw new Error('这项资料尚无可导入的示例图')
     return store.importBoardImages(
-      [
-        {
-          path: join(referenceDirectory, art.file),
-          name: technique.name,
-          provenance: '分镜资料库 · ' + technique.name,
-        },
-      ],
+      sources,
       boardCoordinate.parse(x),
       boardCoordinate.parse(y),
       store.projectSession,
@@ -245,7 +274,11 @@ async function boot(): Promise<void> {
     renderPage: (id) =>
       window.webContents.executeJavaScript('window.chiyoRenderPage(' + JSON.stringify(id) + ')'),
   })
-  ipcMain.handle('workspace-agent:send', (_event, request) => workspaceAgent.send(request))
+  ipcMain.handle('workspace-agent:send', ({ sender }, request) =>
+    workspaceAgent.send(request, (delta) => {
+      if (!sender.isDestroyed()) sender.send('workspace-agent:reply', request.requestId, delta)
+    }),
+  )
   ipcMain.handle('workspace-agent:cancel', (_event, id) => workspaceAgent.cancel(uuid.parse(id)))
   ipcMain.handle('workspace-skills:list', () => listWorkspaceSkills(directory))
   ipcMain.handle('workspace-skills:save', (_event, input) => saveWorkspaceSkill(directory, input))
@@ -388,6 +421,8 @@ async function boot(): Promise<void> {
     },
   })
   window.setMenuBarVisibility(false)
+  window.webContents.on('did-start-loading', () => repairs.cancel())
+  window.on('closed', () => repairs.cancel())
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   store.notify = () => {
@@ -398,15 +433,39 @@ async function boot(): Promise<void> {
   ipcMain.on('editing:set', (_event, editing) => {
     store.editing = editing === true
   })
-  ipcMain.handle('state:get', () => store.state())
+  ipcMain.on('drafts:pending', (event, id, session, count) => {
+    if (
+      event.sender === window.webContents &&
+      session === store.projectSession &&
+      id === store.project.id &&
+      Number.isSafeInteger(count) &&
+      count >= 0
+    )
+      pendingDrafts = count
+  })
+  ipcMain.handle('drafts:cache', (event, session, drafts) => {
+    if (!isClosing && event.sender === window.webContents && session === store.projectSession)
+      draftRecovery.write(store.project.id, drafts)
+  })
+  ipcMain.handle('state:get', (event) => {
+    const host = store.state()
+    if (event.sender !== window.webContents) return host
+    const recoveredDrafts = draftRecovery.read(store.project.id)
+    if (recoveredDrafts)
+      pendingDrafts = recoveredDrafts.lettering.length + recoveredDrafts.scripts.length
+    return { ...host, recoveredDrafts }
+  })
   ipcMain.handle('action:execute', (_event, request) => {
     const parsed = z
       .object({
+        documentSession: z.number().int().nonnegative(),
         action: z.unknown(),
         expectedRevision: z.number().int(),
         operationId: z.string().uuid(),
       })
       .parse(request)
+    if (parsed.documentSession !== store.projectSession)
+      throw new Error('工程已重新打开，请在当前工程中重试')
     return store.execute(parsed.action, parsed.expectedRevision, parsed.operationId)
   })
   ipcMain.handle('project:file', async (_event, command) => {
@@ -414,6 +473,7 @@ async function boot(): Promise<void> {
       throw new Error('正在执行方案，请稍候')
     }
     z.enum(['new', 'open', 'save', 'saveAs']).parse(command)
+    let documentChanged = false
     store.busy = true
     store.notify()
     try {
@@ -422,6 +482,7 @@ async function boot(): Promise<void> {
       } else if (await confirmSave()) {
         if (command === 'new') {
           store.replace(createProject())
+          documentChanged = true
         } else {
           const result = await dialog.showOpenDialog(window, {
             filters: [{ name: 'Chiyo 漫画工程', extensions: ['chiyo'] }],
@@ -429,6 +490,7 @@ async function boot(): Promise<void> {
           })
           if (!result.canceled) {
             store.open(resolve(result.filePaths[0]))
+            documentChanged = true
           }
         }
       }
@@ -436,9 +498,21 @@ async function boot(): Promise<void> {
       store.busy = false
       store.notify()
     }
-    return store.state()
+    if (documentChanged) {
+      pendingDrafts = 0
+      try {
+        draftRecovery.clear()
+      } catch {
+        void dialog.showMessageBox(window, {
+          type: 'warning',
+          message: '工程已切换，但上次的本机草稿副本未能清除。',
+        })
+      }
+    }
+    return { ...store.state(), documentChanged }
   })
   const foreground = foregroundService(store)
+  ipcMain.handle('assets:measure-figure', (_event, id) => measureFigure(store, uuid.parse(id)))
   ipcMain.handle('assets:foreground', (_event, recipe, revision, save, target) =>
     foreground(
       recipe,
@@ -686,21 +760,35 @@ async function boot(): Promise<void> {
   ipcMain.handle('proposal:adopt', (_event, id, adopt) =>
     store.adopt(z.string().uuid().parse(id), z.boolean().parse(adopt)),
   )
+  let confirmingClose = false
   window.on('close', (event) => {
     if (isClosing) {
       return
     }
     event.preventDefault()
+    if (confirmingClose) return
     if (store.busy) {
       void dialog.showMessageBox(window, { message: '当前操作尚未完成，请完成后关闭。' })
       return
     }
-    void confirmSave().then((confirmed) => {
-      if (confirmed) {
+    confirmingClose = true
+    void confirmSave()
+      .then((confirmed) => {
+        if (!confirmed) return
+        draftRecovery.clear()
         isClosing = true
         window.close()
-      }
-    })
+      })
+      .catch((failure: unknown) => {
+        void dialog.showMessageBox(window, {
+          type: 'error',
+          message: '保存或清理本机草稿时出错，窗口已保留',
+          detail: String(failure),
+        })
+      })
+      .finally(() => {
+        confirmingClose = false
+      })
   })
   app.on('second-instance', () => {
     window.show()
@@ -717,9 +805,10 @@ async function boot(): Promise<void> {
     (options) =>
       window.webContents.executeJavaScript(`window.chiyoSetView(${JSON.stringify(options)})`),
     () => {
-      if (!store.busy && !store.editing && !store.dirty) window.close()
+      if (!store.busy && !store.editing && !store.dirty && !pendingDrafts) window.close()
     },
     frontendInput(window, store),
+    referenceDirectory,
   )
   app.on('before-quit', stop)
   if (process.env.ELECTRON_RENDERER_URL) {

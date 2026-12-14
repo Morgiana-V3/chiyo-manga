@@ -12,4 +12,8 @@
 
 日志和报告放在仓库外。手动诊断客户端 `scripts/mcp-client.mjs` 的工具调用与图像证据位于 `%TEMP%/chiyo-v01-acceptance/`。客户端用于当前实例的逐步观察，不是自动外部 Agent 验收。
 
+资料库的 `src/renderer/public/reference/` 会整目录打包。这里只放署名、分镜条目使用的整页和分步图、制作指南成对的修改前后图。试画、被替换的旧稿和审核图册留在仓库外。更新时沿用条目文件名，运行 `npm test` 核对目录与实际引用，再用 `npm run export:guides` 更新本地离线指南。
+
 主进程改动前确认当前工程已保存、没有生成任务，并正常关闭 Chiyo；不要强杀用户实例。生产包只做构建检查，不用新 profile 宣称通过真实验收。
+
+打包只收录 `out/main`、`out/preload`、`out/renderer` 三个构建目录、生产依赖和清单指定的资源，并排除依赖中的 `.v8-cache`。旧验收目录可能含工程、截图与本机运行数据。检查 `win-unpacked/resources/app.asar` 时，核对三端入口和参考图，并确认归档中没有工程文件、恢复记录或用户数据目录。

@@ -39,19 +39,43 @@ onMounted(() => dialog.value?.showModal())
 
 <style scoped lang="less">
 .confirm-dialog {
-  width: min(340px, 90vw);
-  padding: 16px;
+  width: min(380px, 90vw);
+  padding: 22px;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
 }
 
+.confirm-dialog h2 {
+  font-size: 16px;
+  margin-bottom: 12px;
+}
+
 .confirm-dialog p {
+  line-height: 1.7;
+  font-size: 13px;
+  color: var(--text-muted);
   overflow-wrap: anywhere;
 }
 
 .button-row {
   justify-content: flex-end;
+  margin: 22px 0 0;
+  gap: 8px;
+}
+
+.button-row button {
+  flex: none;
+  min-width: 72px;
+}
+
+.button-row .danger {
+  background: var(--danger-surface);
+  color: var(--danger-text);
+}
+
+.button-row .danger:hover {
+  background: #73424c;
 }
 </style>

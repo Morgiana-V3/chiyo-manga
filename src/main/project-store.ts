@@ -9,6 +9,7 @@ import {
   statSync,
 } from 'node:fs'
 import { join, basename, extname } from 'node:path'
+import { syncBoardGroups } from '../shared/board-groups'
 import { createHash, randomUUID } from 'node:crypto'
 import { zipSync, strToU8 } from 'fflate'
 import sharp from 'sharp'
@@ -33,6 +34,7 @@ import { isLayerLocked } from '../shared/layers'
 import { readFont } from './fonts'
 import { readProjectArchive } from './project-archive'
 import { applyAction, applyBoardEditStep, type BoardEditStep } from '../shared/actions'
+import { refreshPanelReviews } from '../shared/panel-review'
 import { retainedAssets } from './work-assets'
 import {
   annotationOwners,
@@ -138,6 +140,7 @@ export class ProjectStore {
   isAnnotationJobActive: (jobId?: string) => boolean = () => false
   pendingAnnotationOrder: string[] = []
   projectSession = 0
+  private navigationRevisions?: { from: number; to: number }
   private reservedBoardResults = new Set<symbol>()
   private proposalBaseline?: Project
   constructor(
@@ -165,8 +168,14 @@ export class ProjectStore {
       }
     }
   }
+  // Page and layer selections advance the IPC revision while the artwork stays the same.
+  get contentRevision(): number {
+    const revision = this.project.revision
+    return this.navigationRevisions?.to === revision ? this.navigationRevisions.from : revision
+  }
   state(): HostState {
     return {
+      documentSession: this.projectSession,
       project: this.project,
       activities: this.activities,
       proposals: this.proposals,
@@ -237,7 +246,9 @@ export class ProjectStore {
       throw new Error('页面已变化，请读取最新页面后重试')
     }
     const before = structuredClone(this.project)
+    const contentRevision = this.contentRevision
     const prior = {
+      navigationRevisions: this.navigationRevisions,
       past: [...this.past],
       future: [...this.future],
       dirty: this.dirty,
@@ -313,6 +324,9 @@ export class ProjectStore {
       this.operations.delete(this.operations.keys().next().value!)
     }
     this.log(source, describeAction(action))
+    this.navigationRevisions = viewOnly
+      ? { from: contentRevision, to: this.project.revision }
+      : undefined
     try {
       this.persist()
     } catch (error) {
@@ -467,8 +481,10 @@ export class ProjectStore {
     const dirty = this.dirty
     const project = structuredClone(before)
     if (!mutate(project)) return false
+    syncBoardGroups(project, before)
     if (project.assets.length > before.assets.length) this.checkAssetCapacity(project.assets.length)
     validateProject(project)
+    if (recordHistory) refreshPanelReviews(before, project)
     project.revision = before.revision + 1
     project.updatedAt = new Date().toISOString()
     const previousOrder = this.pendingAnnotationOrder
@@ -575,6 +591,7 @@ export class ProjectStore {
         const next = applyAction(project, {
           type: 'pages.insert',
           pages: [page],
+          pageBoards: true,
           anchor: { id: currentPage.id, side: sourceIsBlank ? 'use-blank' : 'after' },
         })
         Object.assign(project, next)
@@ -847,6 +864,7 @@ export class ProjectStore {
   }
   replace(project: Project): void {
     this.projectSession++
+    this.navigationRevisions = undefined
     this.reservedBoardResults.clear()
     this.pendingAnnotationOrder = []
     this.project = project
@@ -944,11 +962,14 @@ function describeAction(action: Action): string {
   const names: Record<Action['type'], string> = {
     'dialogue.sync-speaker-style': '同步整话角色样式',
     'board.add': '新建画布',
+    'board.organize-pages': '按页整理画布',
+    'page.assign': '选用画布页面',
     'board.remove': '删除画布',
     'board.rename':
       action.type === 'board.rename' && action.group !== undefined ? '更新画布分组' : '重命名画布',
     'board.place-spread': '并排放置书稿对页',
     'board.edit': '编辑画布元素',
+    'board.group': '编辑画布分组',
     'board.item.add': '添加工作板卡片',
     'board.item.update': '修改工作板卡片',
     'board.item.remove': '移除工作板卡片',
@@ -970,9 +991,11 @@ function describeAction(action: Action): string {
     'board.annotation.add': '添加卡片批注',
     'board.annotation.adopt': '采用卡片批注修订',
     'panel.split': '切分漫画格与关联画稿',
+    'panel.order': '调整画格读序',
     'layer.paste': '粘贴图层及关联内容',
     'layer.update': '修改对象',
     'layer.transform': '自由变换',
+    'layer.translate': '移动构图内容',
     'layer.remove': '删除对象',
     'layer.order': '调整图层顺序',
     'layer.move': '移动图层或文件夹',
@@ -994,12 +1017,14 @@ function describeAction(action: Action): string {
     'draft.cut': '从底稿划分画格',
     'draft.adopt': '采用单格修订',
     'story.link.set': '保存原文对应',
+    'story.reconcile': '核对剧本与成页台词',
     'story.link.remove': '移除原文对应',
     'proof.set': '记录成页设计核对',
     'proof.remove': '移除成页核对记录',
     'lettering.edit': '校改成页台词',
-    'lettering.batch': '批量替换台词',
+    'lettering.batch': '应用剧本与台词修改',
     'story.place': '放入剧本原句',
+    'story.place-batch': '批量放入剧本台词',
     'project.binding': '修改试读装订',
     'project.rename': '重命名作品',
     'asset.update': '更新素材',

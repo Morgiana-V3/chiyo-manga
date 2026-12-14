@@ -5,25 +5,30 @@
   min-width: 0;
   min-height: 0;
   isolation: isolate;
-  background: #141519;
+  background: var(--workspace);
 }
 
 .board-stage {
-  --board-grid-color: #36383e;
+  --board-grid-color: #3e3d46;
 
   position: relative;
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  background-color: #141519;
+  background-color: var(--workspace);
   background-image: radial-gradient(var(--board-grid-dot) 0.8px, transparent 1px);
   background-size: 24px 24px;
   cursor: grab;
   touch-action: none;
 }
 
+.board-stage.is-marquee-mode,
 .board-stage.is-selecting {
   cursor: crosshair;
+}
+
+.board-stage:focus-visible {
+  outline: none;
 }
 
 .board-camera.camera-moving {
@@ -76,6 +81,21 @@
   -webkit-user-drag: none;
 }
 
+.portal-placeholder {
+  position: absolute;
+  transform-origin: top left;
+  z-index: 100002;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px dashed var(--board-selection);
+  border-radius: var(--workspace-radius);
+  pointer-events: none;
+}
+
 .board-placement-name {
   overflow: hidden;
   font-weight: 500;
@@ -112,6 +132,7 @@
 }
 
 .board-item-name {
+  display: block;
   min-width: 0;
   min-height: 22px;
   padding: 0;
@@ -136,7 +157,11 @@
 }
 
 .board-item-meta {
-  flex: none;
+  min-width: 0;
+  max-width: 54%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin-inline-start: auto;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -159,10 +184,10 @@
   overflow: hidden;
   background: var(--surface);
   border: 1px solid #383838;
-  border-radius: 10px;
+  border-radius: 12px;
   transition:
     border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
+    box-shadow var(--motion-panel) var(--ease-out);
 }
 
 .board-empty-image {
@@ -196,24 +221,44 @@
 }
 
 .board-card.is-selected .board-artwork {
-  border-color: var(--accent);
-  outline: calc(1px * var(--board-tool-scale)) solid var(--accent);
-  outline-offset: calc(2px * var(--board-tool-scale));
+  border-color: var(--board-selection);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 6%);
 }
 
 .board-card.is-drop-target .board-artwork {
-  border-color: var(--accent);
+  border-color: var(--board-selection);
 }
 
 .board-card.is-drop-target .board-empty-image {
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  background: color-mix(in srgb, var(--board-selection) 8%, var(--surface));
 }
 
 .board-card.is-editing .board-artwork {
-  overflow: hidden;
   cursor: default;
-  border-color: #a8a8b2;
-  box-shadow: 0 0 22px 2px rgb(255 255 255 / 9%);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.board-card.is-editing .board-item-label {
+  bottom: calc(100% + 6px * var(--board-tool-scale));
+  width: calc(100% / var(--board-tool-scale));
+  transform: scale(var(--board-tool-scale));
+  transform-origin: bottom left;
+  text-shadow:
+    0 1px 3px #000,
+    0 0 5px #000c;
+}
+
+.board-placement-preview.is-group .board-artwork {
+  border-radius: 0;
+  border-color: #4a4b50;
+  background: rgb(42 43 47 / 62%);
+}
+
+.board-placement-preview.is-page .board-artwork,
+.board-card.is-page .board-artwork {
+  border-radius: 0;
 }
 
 .board-card.is-flashing .board-artwork {
@@ -222,7 +267,7 @@
 
 @keyframes canvas-flash {
   45% {
-    border-color: #c2c2c2;
+    border-color: var(--board-selection);
     box-shadow: 0 0 24px 4px rgb(255 255 255 / 12%);
   }
 }
@@ -235,6 +280,47 @@
   object-position: center;
   pointer-events: none;
   -webkit-user-drag: none;
+}
+
+// The camera scales live SVGs. Keep glyphs on the same grid as their balloons
+// when Chromium switches between raster sizes at fractional zoom.
+.board-artwork svg text {
+  text-rendering: geometricprecision;
+}
+
+.board-card.is-portal .board-artwork {
+  padding: var(--portal-inset) var(--portal-inset) calc(var(--portal-inset) + var(--portal-caption));
+  border-radius: 10px;
+}
+
+.board-card.is-portal .board-item-label {
+  bottom: 1px;
+  left: 1px;
+  right: 1px;
+  height: var(--portal-caption);
+  gap: 4px;
+  padding: 0 var(--portal-inset) 5px calc(var(--portal-inset) - 3px);
+  z-index: 1;
+}
+
+.is-portal .board-item-name {
+  color: var(--text);
+}
+
+.portal-jump {
+  flex: none;
+  width: 22px;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+}
+
+.portal-jump:hover {
+  color: var(--text);
+  background: var(--control-hover);
 }
 
 .board-text,
@@ -270,12 +356,13 @@
 .board-element-tools {
   position: absolute;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 4px;
   width: max-content;
   padding: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: auto;
   white-space: nowrap;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -328,35 +415,26 @@
 
 .board-resizer {
   position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 21px;
-  height: 21px;
+  right: -3px;
+  bottom: -3px;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
   cursor: nwse-resize;
+  touch-action: none;
   transform: scale(var(--board-tool-scale));
   transform-origin: bottom right;
 }
 
-.board-resizer::after {
+.board-resizer:hover::after {
   position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 10px;
-  height: 10px;
-  border-right: 2px solid #fff8fc;
-  border-bottom: 2px solid #fff8fc;
-  border-bottom-right-radius: 4px;
-  filter: drop-shadow(0 1px 1px #0008);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--motion-exit) var(--ease-standard);
+  right: 5px;
+  bottom: 5px;
+  width: 8px;
+  height: 1px;
+  background: #aaa;
+  transform: rotate(-45deg);
   content: '';
-}
-
-.board-resizer:hover::after,
-.board-resizer.is-resizing::after,
-.board-card.is-selected .board-resizer::after {
-  opacity: 1;
 }
 
 .board-stage.is-pan-ready,
@@ -373,14 +451,28 @@
 .board-marquee {
   position: absolute;
   z-index: 100001;
-  background: rgb(232 165 182 / 15%);
-  border: 1px solid var(--accent);
   pointer-events: none;
 }
 
+.board-export-area {
+  background: color-mix(in srgb, var(--board-selection) 15%, transparent);
+  border: 1px solid var(--board-selection);
+}
+
+.group-preview-label {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  white-space: nowrap;
+  color: var(--text);
+  padding: 3px 6px;
+  background: var(--surface-raised);
+  border-radius: 4px;
+}
+
 .board-marquee {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border-style: dashed;
+  background: color-mix(in srgb, var(--board-selection) 12%, transparent);
+  border: 1px solid var(--board-selection);
+  border-radius: 3px;
 }
 
 .board-snap-guides,
@@ -396,7 +488,7 @@
   width: 1px;
   height: 1px;
   overflow: visible;
-  stroke: var(--accent);
+  stroke: var(--board-selection);
   stroke-width: 1px;
   stroke-dasharray: 4 3;
 }
@@ -405,19 +497,19 @@
   margin-left: -4px;
   padding-right: 8px;
   box-sizing: content-box;
-  border: 1px dashed #777;
+  border: calc(1px * var(--board-tool-scale)) dashed rgb(255 255 255 / 38%);
   border-radius: 10px;
 }
 
 .board-drop-zone {
   position: absolute;
   z-index: 100003;
-  inset: 8px;
+  inset: 12px max(12px, var(--board-right-inset)) 12px 70px;
   display: grid;
   place-items: center;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-  border: 1px dashed var(--accent);
+  color: var(--board-selection);
+  background: color-mix(in srgb, var(--board-selection) 9%, transparent);
+  border: 1px dashed var(--board-selection);
   border-radius: 9px;
   pointer-events: none;
 }
@@ -446,39 +538,10 @@
   display: flex;
   justify-content: center;
   left: calc((100% - var(--board-right-inset, 0px)) / 2);
-  width: max-content;
-  max-width: calc(100% - 24px - var(--board-right-inset, 0px));
+  container-type: inline-size;
+  width: calc(100% - 24px - var(--board-right-inset, 0px));
   transform: translateX(-50%);
   pointer-events: none;
-}
-
-.board-view-bar {
-  position: absolute;
-  bottom: 12px;
-  left: 12px;
-  max-width: calc(100% - 24px - var(--board-right-inset, 0px));
-  z-index: 100002;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  min-height: 36px;
-  padding: 2px 6px;
-  background: var(--surface);
-  border: 1px solid var(--workspace-line, var(--line));
-  border-radius: var(--workspace-radius);
-  box-shadow: 0 6px 18px #0004;
-  cursor: default;
-}
-
-.board-zoom-reset {
-  min-width: 43px;
-  min-height: 28px;
-  padding: 3px 4px;
-  color: var(--text-muted);
-  background: transparent;
-  border-color: transparent;
-  font-variant-numeric: tabular-nums;
 }
 
 .board-bar-divider {
@@ -488,18 +551,6 @@
   background: var(--line);
 }
 
-.board-view-count {
-  padding: 0 4px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.board-area-hint {
-  padding: 0 8px;
-  color: var(--accent);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .board-artwork,
   .board-node-enter-active,
@@ -507,9 +558,7 @@
   .board-tools-enter-active,
   .board-tools-leave-active,
   .board-drop-enter-active,
-  .board-drop-leave-active,
-  .board-resizer::after,
-  .board-view-bar {
+  .board-drop-leave-active {
     transition: none;
   }
 
@@ -525,26 +574,37 @@
   top: 50%;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: calc(2 * var(--port-radius));
+  height: calc(2 * var(--port-radius));
   min-height: 0;
   padding: 0;
-  color: var(--text);
-  background: var(--surface-raised);
-  border: 1px solid var(--text-muted);
+  color: #656565;
+  background: transparent;
+  border: 0;
   border-radius: 50%;
+  clip-path: circle(50%);
   opacity: 0;
   transform: translate(-50%, -50%) scale(var(--board-tool-scale));
   pointer-events: none;
   cursor: crosshair;
+  touch-action: none;
+  transition:
+    opacity var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.wire-port-icon {
+  display: block;
+  transform: translate(var(--port-x), var(--port-y));
+  pointer-events: none;
 }
 
 .input-port {
-  left: calc(-12px * var(--board-tool-scale));
+  left: calc(-1 * var(--port-radius) * var(--board-tool-scale));
 }
 
 .output-port {
-  left: calc(100% + 12px * var(--board-tool-scale));
+  left: calc(100% + var(--port-radius) * var(--board-tool-scale));
 }
 
 .wire-port:disabled {
@@ -552,32 +612,35 @@
 }
 
 .wire-port:focus-visible,
-.board-card.wire-candidate .wire-port,
-.board-card.wire-snap-target .wire-port,
-.board-card.wire-origin .wire-port,
+.wire-label:focus-visible {
+  outline-color: var(--board-selection);
+}
+
+.board-popover:has(.wire-heading, .wire-choices) {
+  --accent: #ececec;
+  --accent-soft: rgb(255 255 255 / 6%);
+}
+
+.wire-port:focus-visible,
+.board-card.wire-input .input-port,
+.board-card.wire-output .output-port,
 .board-card:hover .wire-port,
 .board-card.is-selected .wire-port {
   opacity: 1;
   pointer-events: auto;
 }
 
+.board-stage.is-wiring .board-card.wire-input .output-port,
+.board-stage.is-wiring .board-card.wire-output .input-port,
+.board-card.wire-unavailable .wire-port {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .wire-port:is(:hover, :focus-visible):enabled,
-.board-card.wire-snap-target .wire-port {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.board-card.wire-candidate .board-artwork {
-  outline: calc(1px * var(--board-tool-scale)) dashed var(--accent);
-  outline-offset: calc(2px * var(--board-tool-scale));
-}
-
-.board-card.wire-snap-target .board-artwork {
-  outline: calc(3px * var(--board-tool-scale)) solid var(--accent);
-}
-
-.board-card.wire-unavailable {
-  opacity: 0.55;
+.board-card:is(.wire-snap-target, .wire-origin) .wire-port {
+  color: #ececec;
+  background: transparent;
 }
 
 .vfive-busy-dot {
@@ -607,7 +670,8 @@
 }
 
 .board-stage.is-focused .board-card:not(.is-editing),
-.board-stage.is-focused .board-wires {
+.board-stage.is-focused .board-wires,
+.board-stage.is-focused .wire-label {
   opacity: 0.32;
 }
 
@@ -634,10 +698,4 @@
 .card-lock.is-locked,
 .board-card:hover .card-lock {
   opacity: 1;
-}
-
-.board-zoom-input {
-  width: 54px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
 }

@@ -1,24 +1,29 @@
 <script setup lang="ts">
 import { toggleBreakoutTarget } from '../../../shared/breakout'
 import { computed, inject, ref } from 'vue'
-import { validToneArea } from '../../../shared/regions'
+import { Crop, Check, RotateCcw } from 'lucide-vue-next'
+import { reviewParts, nextPanelStatus, pendingReview } from '../../../shared/panel-review'
+import { supportsStanding } from '../../../shared/standing-figure'
+import SurfaceTextDialog from './SurfaceTextDialog.vue'
+import StandingFigureDialog from './StandingFigureDialog.vue'
+import { isLayerLocked, isLayerVisible, linkedOriginal } from '../../../shared/layers'
 import ForegroundCutoutDialog from './ForegroundCutoutDialog.vue'
+import RegionInspector from './RegionInspector.vue'
 import { composition, openCompositionEditor } from '../board/composition-context'
 import { defaultSoundCurve, type SoundCurve, validSoundText } from '../../../shared/sound-lettering'
 import { defaultMotion } from '../../../shared/motion-lines'
 import { makeLayer, type Layer, type Page } from '../../../shared/model'
 import { panelVertices, layerPaperPoint } from '../../../shared/panel-geometry'
 import { annotationHitPanel } from '../../../shared/annotations'
-import {
-  execute,
-  notice,
-  state,
-  previewLayer,
-  clearLayerPreview,
-  commitLayerPreview,
-} from '../editor'
+import { execute, notice, selected, state } from '../editor'
+import { canDrawRegion } from '../board/art-region'
+import { regionBusy, regionReady, startRegion } from '../board/use-art-region'
+import LetteringInk from './LetteringInk.vue'
+import { letteringHalo } from '../../../shared/manga-fonts'
 import AppSelect from './AppSelect.vue'
 const props = defineProps<{ layer: Layer; page: Page; itemId?: string }>()
+const pending = computed(() => pendingReview(props.layer))
+const patchBase = computed(() => linkedOriginal(props.page.layers, props.layer))
 function patch(patch: Partial<Layer>) {
   void execute({ type: 'layer.update', id: props.layer.id, pageId: props.page.id, patch })
 }
@@ -37,7 +42,7 @@ function toggleSound() {
     notice.value = '拟声字需要 1 至 96 个单行字符'
     return
   }
-  curve({})
+  curve({ border: letteringHalo(props.layer.stroke) ?? '#ffffff' })
 }
 function bleed(side: 'left' | 'right' | 'top' | 'bottom') {
   const l = props.layer
@@ -167,51 +172,33 @@ const cutout = ref<{ partial: boolean; revision: number; layerId: string; pageId
 const source = computed(() =>
   state.value?.project.assets.find((asset) => asset.id === props.layer.assetId),
 )
+const surfaceId = ref('')
+const stageId = ref('')
+const standingPanel = computed(() => {
+  if (!source.value?.matte) return undefined
+  const panel = props.page.layers.find((l) => l.id === props.layer.parentId)
+  return panel && supportsStanding(props.layer, panel) ? panel : undefined
+})
+const canCutout = computed(() => !!source.value && !source.value.matte && !props.layer.imageMask)
+async function repairInstead() {
+  const target = cutout.value
+  cutout.value = undefined
+  if (!target || target.revision !== state.value?.project.revision) return
+  if (props.itemId) await openEditor?.(props.itemId)
+  if (selected.value?.id !== target.layerId || !regionReady.value || regionBusy.value) {
+    notice.value = '请打开漫画页，选中原画稿后按 L 圈选修改范围。'
+    return
+  }
+  startRegion()
+}
 function foreground(partial = false) {
-  if (source.value && state.value) {
+  if (canCutout.value && state.value && !state.value.busy) {
     cutout.value = {
       partial,
       revision: state.value.project.revision,
       layerId: props.layer.id,
       pageId: props.page.id,
     }
-  }
-}
-const tonePoints = computed(() => {
-  if (props.layer.detailTone) {
-    return props.layer.detailTone.points
-  }
-  const mask = props.layer.imageMask
-  if (
-    props.layer.sourceCrop &&
-    mask &&
-    !mask.inverted &&
-    mask.points.length <= 64 &&
-    validToneArea(mask.points)
-  ) {
-    return mask.points
-  }
-  return undefined
-})
-const inkFields = [
-  { key: 'inkBlackPoint', label: '黑场', min: 0, max: 220, step: 1 },
-  { key: 'inkDensity', label: '墨量', min: 0, max: 1, step: 0.01 },
-  { key: 'detailTone', label: '局部明暗', min: -100, max: 100, step: 1 },
-] as const
-type InkField = (typeof inkFields)[number]['key']
-function inkValue(field: InkField) {
-  return (field === 'detailTone' ? props.layer.detailTone?.amount : props.layer[field]) ?? 0
-}
-function adjustInk(field: InkField, event: Event, commit = false) {
-  const value = number(event)
-  const update: Partial<Layer> =
-    field === 'detailTone'
-      ? { detailTone: { points: tonePoints.value!, amount: value } }
-      : { [field]: value }
-  if (commit) {
-    void commitLayerPreview(props.page.id, props.layer.id, update)
-  } else {
-    previewLayer(props.layer.id, update)
   }
 }
 const soundFields = [
@@ -221,39 +208,83 @@ const soundFields = [
 ] as const
 </script>
 <template>
+  <SurfaceTextDialog
+    v-if="layer.kind === 'image' && surfaceId === layer.id && source"
+    :key="surfaceId"
+    :page="page"
+    :layer="layer"
+    :source="source"
+    @close="surfaceId = ''"
+  />
+  <StandingFigureDialog
+    v-if="standingPanel && stageId === layer.id && source"
+    :key="stageId"
+    :layer="layer"
+    :page="page"
+    :panel="standingPanel"
+    :source="source"
+    @close="stageId = ''"
+  />
   <ForegroundCutoutDialog
     v-if="cutout && source && cutout.layerId === layer.id"
     :key="cutout.layerId"
     v-bind="cutout"
     :source="source"
+    :can-repair="canDrawRegion(page, layer)"
+    @repair="repairInstead"
     @close="cutout = undefined"
   />
-  <details v-if="layer.kind === 'image'">
-    <summary>黑白与墨色精修</summary>
-    <label
-      ><input
-        type="checkbox"
-        :checked="layer.grayscale"
-        @change="patch({ grayscale: !layer.grayscale })"
-      />去色</label
-    >
-    <label
-      v-for="field in inkFields.filter((field) => field.key !== 'detailTone' || tonePoints)"
-      :key="field.key"
-      >{{ field.label }} · {{ inkValue(field.key) }}
-      <input
-        type="range"
-        :min="field.min"
-        :max="field.max"
-        :step="field.step"
-        :value="inkValue(field.key)"
-        :disabled="field.key === 'inkBlackPoint' && !layer.grayscale"
-        @input="adjustInk(field.key, $event)"
-        @change="adjustInk(field.key, $event, true)"
-        @pointercancel="clearLayerPreview"
-        @blur="clearLayerPreview"
-    /></label>
-  </details>
+  <button
+    v-if="layer.kind === 'image' && layer.parentId && composition.pageId === page.id"
+    class="frame-image"
+    :disabled="
+      !source ||
+      state?.busy ||
+      composition.transforming ||
+      !!composition.templatePreview ||
+      !isLayerVisible(page.layers, layer)
+    "
+    aria-keyshortcuts="c"
+    title="双击格内画稿或按 C 调整取景"
+    @click="composition.framingId = layer.id"
+  >
+    <Crop :size="15" />{{ patchBase ? '连同原稿取景' : '调整取景' }} <kbd>C</kbd>
+  </button>
+  <button
+    v-if="patchBase"
+    :disabled="state?.busy"
+    type="button"
+    @click="execute({ type: 'selection.set', id: patchBase.id })"
+  >
+    选中原稿
+  </button>
+  <button
+    v-if="
+      layer.kind === 'image' &&
+      source &&
+      !layer.screenPhoto &&
+      !layer.patchSourceId &&
+      (!source.matte || layer.surfaceText)
+    "
+    type="button"
+    :disabled="state?.busy || isLayerLocked(page.layers, layer)"
+    title="在空白屏幕或纸上透视排字，保留原画"
+    @click="surfaceId = layer.id"
+  >
+    {{ layer.surfaceText ? '编辑画内嵌字…' : '画内嵌字…' }}
+  </button>
+  <RegionInspector
+    v-if="layer.kind === 'image' && source && composition.pageId === page.id"
+    :page="page"
+    :layer="layer"
+  />
+  <label v-if="layer.kind === 'image' && !layer.imageMask">
+    <input
+      type="checkbox"
+      :checked="layer.grayscale"
+      @change="patch({ grayscale: !layer.grayscale })"
+    />灰度显示</label
+  >
   <div
     v-if="layer.kind === 'panel'"
     class="art-options"
@@ -264,14 +295,32 @@ const soundFields = [
       aria-label="按格定稿"
     >
       <button
-        v-for="(name, k) in { layout: '分镜', art: '画稿', lettering: '嵌字' }"
+        v-for="(name, k) in reviewParts"
         :key="k"
         :aria-pressed="!!layer.panelStatus?.[k]"
-        @click="patch({ panelStatus: { ...layer.panelStatus, [k]: !layer.panelStatus?.[k] } })"
+        :class="{ pending: pending.includes(k) }"
+        :aria-label="pending.includes(k) ? '重新确认' + name : name + '定稿'"
+        :title="pending.includes(k) ? '已修改，核对后重新确认' + name : name + '定稿'"
+        @click="patch({ panelStatus: nextPanelStatus(layer, k) })"
       >
-        {{ name }}{{ layer.panelStatus?.[k] ? '✓' : '' }}
+        <RotateCcw
+          v-if="pending.includes(k)"
+          :size="12"
+        />
+        <Check
+          v-else-if="layer.panelStatus?.[k]"
+          :size="13"
+        />
+        {{ name }}
       </button>
     </div>
+    <p
+      v-if="pending.length"
+      class="review-hint"
+      role="status"
+    >
+      {{ pending.map((k) => reviewParts[k]).join('、') }}有改动，核对后点击对应项重新确认。
+    </p>
     <button
       v-for="(label, side) in { top: '上', bottom: '下', left: '左', right: '右' }"
       :key="side"
@@ -296,10 +345,23 @@ const soundFields = [
     >
       {{ layer.breakout ? '裁切回格' : layer.kind === 'balloon' ? '允许跨格' : '允许出格' }}</button
     ><button
-      v-if="layer.kind === 'image' && !layer.breakoutMask"
+      v-if="layer.kind === 'image' && !layer.breakoutMask && canCutout"
+      :disabled="state?.busy"
       @click="foreground()"
     >
-      前景抠图…
+      自动去白底…
+    </button>
+    <button
+      v-if="standingPanel"
+      :disabled="
+        state?.busy ||
+        isLayerLocked(page.layers, layer) ||
+        isLayerLocked(page.layers, standingPanel) ||
+        !isLayerVisible(page.layers, layer)
+      "
+      @click="stageId = layer.id"
+    >
+      人物站位…
     </button>
   </div>
   <template v-if="layer.kind === 'image' && layer.parentId">
@@ -320,8 +382,12 @@ const soundFields = [
       <div class="art-options">
         <button @click="removePolygon()">撤销上一块</button
         ><button @click="removePolygon(true)">清空</button
-        ><button @click="foreground(true)">
-          {{ layer.breakoutMask.matteAssetId ? '重新提取透明前景' : '提取透明前景' }}
+        ><button
+          v-if="canCutout"
+          :disabled="state?.busy"
+          @click="foreground(true)"
+        >
+          {{ layer.breakoutMask.matteAssetId ? '重新去白底…' : '自动去白底…' }}
         </button>
       </div>
       <details>
@@ -370,6 +436,11 @@ const soundFields = [
     ><button @click="toggleSound">
       {{ layer.soundCurve ? '转为普通文字' : '转为弧线拟声字' }}
     </button>
+    <LetteringInk
+      v-if="!layer.soundCurve"
+      :layer="layer"
+      @patch="patch"
+    />
     <div
       v-if="layer.soundCurve"
       class="field-grid"
@@ -397,12 +468,10 @@ const soundFields = [
           :step="f.step"
           @change="curve({ [f.id]: number($event) })"
       /></label>
-      <label
-        >描边色<input
-          type="color"
-          :value="layer.soundCurve.border"
-          @change="curve({ border: ($event.target as HTMLInputElement).value })"
-      /></label>
+      <LetteringInk
+        :layer="layer"
+        @patch="patch"
+      />
       <label
         ><input
           type="checkbox"
@@ -548,6 +617,10 @@ const soundFields = [
   </template>
 </template>
 <style scoped lang="less">
+.frame-image {
+  margin-right: 6px;
+}
+
 .art-options {
   display: flex;
   flex-wrap: wrap;
@@ -562,11 +635,31 @@ const soundFields = [
 }
 
 .panel-status button {
-  border-radius: 12px;
-  padding: 2px 9px;
+  display: inline-flex;
+  flex: 1;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 3px 6px;
 }
 
 button[aria-pressed='true'] {
   color: var(--accent);
+}
+
+.panel-status button[aria-pressed='true'] {
+  color: var(--success-text);
+}
+
+.review-hint,
+.panel-status .pending {
+  color: #ebc896;
+}
+
+.review-hint {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 </style>

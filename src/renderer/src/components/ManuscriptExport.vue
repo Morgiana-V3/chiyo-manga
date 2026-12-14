@@ -1,30 +1,48 @@
 <script setup lang="ts">
+import { Download, X } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
-import { adoptedPages } from '../../../shared/model'
+import { publicationPages } from '../../../shared/model'
+import { bookChapters, folioLabel, manuscriptRange } from '../../../shared/book-spreads'
 import {
   defaultPrintSettings,
+  printProject,
+  needsColorCheck,
   manuscriptExportSettings,
   pressGeometry,
   printSettings,
   type ManuscriptExportSettings,
+  type PressGeometry,
 } from '../../../shared/print-edition'
 import { colorStats, residualCount } from '../../../shared/gray-edition'
-import { preflight } from '../../../shared/preflight'
-import { isLayerVisible, resolvedArtwork } from '../../../shared/layers'
-import { imageViewport } from '../../../shared/regions'
+import { checkManuscript, type BookCheck } from '../../../shared/book-checks'
 import { renderWorkspacePage } from '../print-page'
 import { ensureFont } from '../font-loader'
 import { layoutBalloonText } from '../balloon-text'
 import { useAnimatedDialog } from '../backdrop-close'
-import { error, notice, run, state } from '../editor'
+import { applyLettering, error, notice, run, state } from '../editor'
+import {
+  applyingLettering,
+  letteringDrafts,
+  openScriptDrafts,
+  scriptDrafts,
+} from '../lettering-session'
 import { locateComposition } from '../session'
+import BookCheckList from './BookCheckList.vue'
+import ExportProof from './ExportProof.vue'
+import SocialProof from './SocialProof.vue'
+import SocialExportOptions from './SocialExportOptions.vue'
+import { planSocial, socialPreset, type SocialPlan } from '../../../shared/social-edition'
 
-const props = defineProps<{ format: 'cbz' | 'pdf' }>()
+const props = defineProps<{ format: 'cbz' | 'pdf' | 'html' | 'social' }>()
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const closeDialog = useAnimatedDialog(dialog, () => emit('close'))
 const project = computed(() => state.value?.project)
-const pages = computed(() => (project.value ? adoptedPages(project.value) : []))
+const pages = computed(() => (project.value ? publicationPages(project.value) : []))
+const total = computed(() => pages.value.at(-1)?.end ?? 0)
+const activeSheet = computed(() =>
+  pages.value.find(({ page }) => page.id === project.value?.activePageId),
+)
 const presetKey = 'chiyo.manuscript-export-preset'
 function savedPreset() {
   try {
@@ -36,60 +54,64 @@ function savedPreset() {
 const settings = ref<ManuscriptExportSettings>({
   format: props.format,
   first: 1,
-  last: pages.value.length,
-  gray: false,
+  last: total.value,
+  gray: true,
+  artOnly: false,
   name: project.value?.name ?? '',
-  print: savedPreset(),
+  print: { doubleSpread: true, ...savedPreset() },
 })
+const proofProject = computed(
+  () => project.value && printProject(project.value, settings.value.artOnly),
+)
+const range = computed(() =>
+  manuscriptRange(
+    proofProject.value ? publicationPages(proofProject.value) : [],
+    settings.value.first,
+    settings.value.last,
+  ),
+)
+const sheets = computed(() => range.value?.sheets ?? [])
+const chapterMarks = computed(() => bookChapters(sheets.value, project.value?.binding))
+const hasCover = computed(
+  () => bookChapters(pages.value, project.value?.binding)[0]?.kind === 'cover',
+)
+const social = ref(socialPreset())
+const isSocial = computed(() => settings.value.format === 'social')
+const included = computed(() => new Set(sheets.value.map(({ page }) => page.id)))
+const drafts = computed(() =>
+  [...letteringDrafts.values()].filter((edit) => included.value.has(edit.pageId)),
+)
+const scriptCount = computed(
+  () => sheets.value.filter(({ page }) => scriptDrafts.has(page.id)).length,
+)
+const previewId = ref(activeSheet.value?.page.id ?? '')
 const inspected = ref(false)
 const exporting = ref(false)
-const raster = ref<{ url: string; width: number; height: number }>()
-const rasterPageId = ref('')
-const rasterBusy = ref(false)
-const rasterActual = ref(false)
-const pixelRatio = window.devicePixelRatio || 1
-const selectedPages = computed(() =>
-  pages.value.slice(settings.value.first - 1, settings.value.last),
-)
+const busy = computed(() => exporting.value || applyingLettering.value || !!state.value?.busy)
+const grayWarnings = ref<BookCheck[]>([])
+const grayProgress = ref('')
+const grayFailure = ref('')
+const sheetKey = computed(() => [...included.value].join('/'))
+
 watch(
-  [selectedPages, () => project.value?.revision],
-  ([pages]) => {
-    raster.value = undefined
-    if (!pages.some((page) => page.id === rasterPageId.value)) {
-      rasterPageId.value = pages[0]?.id ?? ''
-    }
+  sheetKey,
+  () => {
+    if (!included.value.has(previewId.value)) previewId.value = sheets.value[0]?.page.id ?? ''
   },
   { immediate: true },
 )
-watch(rasterPageId, () => {
-  raster.value = undefined
-})
-async function previewRaster() {
-  const target = selectedPages.value.find((page) => page.id === rasterPageId.value)
-  const revision = project.value?.revision
-  if (!target || rasterBusy.value) {
-    return
-  }
-  rasterBusy.value = true
-  try {
-    await run(async () => {
-      const url = await renderWorkspacePage(selectedPages.value, target.id)
-      if (rasterPageId.value === target.id && project.value?.revision === revision) {
-        raster.value = { url, width: target.width, height: target.height }
-      }
-    })
-  } finally {
-    rasterBusy.value = false
-  }
+function setRange(current = false) {
+  const target = current ? activeSheet.value : undefined
+  settings.value.first = target?.start ?? 1
+  settings.value.last = target?.end ?? total.value
+  if (target) previewId.value = target.page.id
 }
-const grayWarnings = ref<string[]>([])
-const grayProgress = ref('')
-const grayFailure = ref('')
+
 watch(
   [
     () => settings.value.gray,
-    () => settings.value.first,
-    () => settings.value.last,
+    () => settings.value.artOnly,
+    sheetKey,
     () => project.value?.revision,
     () => project.value?.id,
   ],
@@ -101,24 +123,18 @@ watch(
     grayWarnings.value = []
     grayFailure.value = ''
     grayProgress.value = ''
-    if (!gray || !selectedPages.value.length) {
-      return
-    }
-    const first = settings.value.first
-    const batch = selectedPages.value
+    if (!gray || !sheets.value.length) return
+    const batch = sheets.value.filter(({ page }) => needsColorCheck(page))
     try {
-      for (const [index, page] of batch.entries()) {
-        grayProgress.value = '正在检查残色 · P' + (first + index)
-        const url = await renderWorkspacePage(batch, page.id)
-        if (canceled) {
-          return
-        }
+      for (const [index, { page, start, end }] of batch.entries()) {
+        const folio = folioLabel(start, end)
+        grayProgress.value = `检查残色 · ${folio} · ${index + 1}/${batch.length}`
+        const url = await renderWorkspacePage([page], page.id)
+        if (canceled) return
         const image = new Image()
         image.src = url
         await image.decode()
-        if (canceled) {
-          return
-        }
+        if (canceled) return
         const canvas = new OffscreenCanvas(page.width, page.height)
         const context = canvas.getContext('2d', { willReadFrequently: true })!
         context.drawImage(image, 0, 0)
@@ -126,77 +142,71 @@ watch(
           colorStats(context.getImageData(0, 0, page.width, page.height).data),
           0,
         )
-        if (count) {
-          grayWarnings.value.push(
-            'P' + (first + index) + ' · 原稿含 ' + count + ' 个非纯灰像素，导出时转为灰度',
-          )
-        }
+        canvas.width = 0
+        if (count)
+          grayWarnings.value.push({
+            group: '出稿',
+            pageId: page.id,
+            folio,
+            label: `原稿有 ${count.toLocaleString()} 个非纯灰像素，导出时转为灰度`,
+          })
       }
     } catch (cause) {
-      if (!canceled) {
-        grayFailure.value = '残色预检失败：' + String(cause)
-      }
+      if (!canceled) grayFailure.value = '残色预检失败，' + String(cause)
     } finally {
-      if (!canceled) {
-        grayProgress.value = ''
-      }
+      if (!canceled) grayProgress.value = ''
     }
   },
+  { immediate: true },
 )
 const checked = computed(() => {
-  const options = manuscriptExportSettings.safeParse(settings.value)
-  if (
-    !options.success ||
-    settings.value.first > settings.value.last ||
-    settings.value.last > pages.value.length
-  ) {
-    return { message: '请填写有效的页范围和出稿参数', warnings: [] }
-  }
-  const warnings = [...grayWarnings.value]
-  if (settings.value.format === 'pdf') {
+  const selection = range.value
+  if (!selection) return { message: `请填写 1 至 ${total.value} 的页码，结束页不能小于起始页` }
+  const options = manuscriptExportSettings.safeParse({
+    ...settings.value,
+    social: isSocial.value ? social.value : undefined,
+    includeChapters: !!chapterMarks.value.length && settings.value.includeChapters,
+    first: selection.first,
+    last: selection.last,
+    print: settings.value.format === 'pdf' ? settings.value.print : defaultPrintSettings,
+  })
+  if (!options.success)
+    return {
+      message: isSocial.value ? '请检查文件名、图片尺寸和分组参数' : '请检查文件名和出稿参数',
+    }
+  let socialPlan: SocialPlan | undefined
+  if (options.data.format === 'social' && options.data.social) {
     try {
-      for (const [index, page] of selectedPages.value.entries()) {
-        const geometry = pressGeometry({ ...page, ink: null }, options.data.print)
-        const number = settings.value.first + index
-        const assets = project.value?.assets ?? []
-        for (const layer of resolvedArtwork(page, assets, 'final').filter(
-          (layer) => layer.kind === 'image' && layer.opacity && isLayerVisible(page.layers, layer),
-        )) {
-          const asset = assets.find((asset) => asset.id === layer.assetId)
-          if (!asset) {
-            continue
-          }
-          const viewport = imageViewport(layer, asset)
-          const scale = Math.max(layer.width / viewport.width, layer.height / viewport.height)
-          const dpi = Math.min(geometry.effectiveDpi, geometry.effectiveDpi / scale)
-          if (dpi < 300 && dpi < geometry.effectiveDpi - 0.5) {
-            warnings.push(
-              'P' + number + ' · ' + layer.name + ' · 画稿约 ' + Math.round(dpi) + ' DPI',
-            )
-          }
-        }
-        if (geometry.effectiveDpi < 300) {
-          warnings.push(
-            'P' +
-              (settings.value.first + index) +
-              ' · 成品有效分辨率 ' +
-              Math.round(geometry.effectiveDpi) +
-              ' DPI',
-          )
-        }
-      }
-    } catch (error) {
-      return { message: error instanceof Error ? error.message : String(error), warnings }
+      socialPlan = planSocial(selection.sheets, options.data.social)
+    } catch (cause) {
+      return { message: cause instanceof Error ? cause.message : String(cause) }
     }
   }
-  return { options: options.data, warnings }
+  const geometries = new Map<string, PressGeometry>()
+  if (options.data.format === 'pdf' || options.data.format === 'reader') {
+    for (const { page, start, end } of selection.sheets) {
+      try {
+        geometries.set(page.id, pressGeometry({ ...page, ink: null }, options.data.print))
+      } catch (cause) {
+        return {
+          message:
+            folioLabel(start, end) +
+            ' · ' +
+            (cause instanceof Error ? cause.message : String(cause)),
+        }
+      }
+    }
+  }
+  return { options: options.data, geometries, socialPlan }
 })
 const issues = computed(() => {
-  if (!project.value || !inspected.value) {
-    return []
-  }
-  const included = new Set(selectedPages.value.map((page) => page.id))
-  return preflight(project.value, layoutBalloonText).filter((issue) => included.has(issue.pageId))
+  if (!proofProject.value || !inspected.value || !range.value) return []
+  return checkManuscript(
+    proofProject.value,
+    layoutBalloonText,
+    included.value,
+    checked.value.geometries,
+  )
 })
 async function inspect() {
   await run(async () => {
@@ -205,23 +215,23 @@ async function inspect() {
   })
 }
 function savePreset() {
-  if (checked.value.options) {
+  if (!checked.value.options) return
+  try {
     localStorage.setItem(presetKey, JSON.stringify(checked.value.options.print))
     notice.value = '已保存印刷预设'
+  } catch {
+    error.value = '本地预设保存失败，当前参数仍可用于导出'
   }
 }
 async function exportPages() {
   const options = checked.value.options
   const current = project.value
-  if (!current || !options || exporting.value || grayProgress.value || grayFailure.value) {
-    return
-  }
+  if (!current || !options || busy.value || grayProgress.value || grayFailure.value) return
   if (
     document.activeElement instanceof HTMLElement &&
     dialog.value?.contains(document.activeElement)
-  ) {
+  )
     document.activeElement.blur()
-  }
   window.chiyo.setEditing(false)
   exporting.value = true
   try {
@@ -236,9 +246,9 @@ async function exportPages() {
     exporting.value = false
   }
 }
-function locate(pageId: string, annotationId?: string, layerId?: string) {
+function locate(issue: BookCheck) {
   closeDialog()
-  void locateComposition(pageId, annotationId, layerId)
+  void locateComposition(issue.pageId, issue.annotationId, issue.layerId)
 }
 onMounted(() => {
   dialog.value?.showModal()
@@ -250,222 +260,311 @@ onMounted(() => {
   <dialog
     ref="dialog"
     class="manuscript-export"
-    aria-label="书稿出稿"
-    @cancel.prevent="closeDialog()"
+    aria-label="导出书稿"
+    @cancel.prevent="!exporting && closeDialog()"
     @keydown.stop
   >
     <header class="export-heading">
-      <h2>书稿出稿</h2>
+      <h2><Download :size="17" />导出书稿</h2>
       <button
+        class="icon-button"
+        aria-label="关闭导出窗口"
         :disabled="exporting"
         @click="closeDialog()"
       >
-        关闭
+        <X :size="16" />
       </button>
     </header>
     <form @submit.prevent="exportPages">
-      <fieldset :disabled="exporting || state?.busy">
-        <div class="export-settings">
-          <label
-            >文件名<input
-              v-model="settings.name"
-              maxlength="150"
-          /></label>
-          <label
-            >格式<select v-model="settings.format">
-              <option value="cbz">漫画 CBZ</option>
-              <option value="pdf">印刷 PDF</option>
-            </select></label
-          >
-          <label
-            >起始页<input
-              v-model.number="settings.first"
-              type="number"
-              min="1"
-              :max="pages.length"
-              required
-          /></label>
-          <label
-            >结束页<input
-              v-model.number="settings.last"
-              type="number"
-              min="1"
-              :max="pages.length"
-              required
-          /></label>
-          <label
-            ><input
-              v-model="settings.gray"
-              type="checkbox"
-            />输出灰度</label
-          >
-        </div>
-        <div
-          v-if="settings.format === 'pdf'"
-          class="export-settings"
-        >
-          <label
-            >纸张<select v-model="settings.print.paper">
-              <option value="native">沿用原稿</option>
-              <option value="uniform">统一净裁尺寸</option>
-            </select></label
-          >
-          <template v-if="settings.print.paper === 'uniform'">
+      <SocialProof
+        v-if="isSocial"
+        v-model="previewId"
+        :sheets="sheets"
+        :plan="checked.socialPlan"
+        :gray="settings.gray"
+        :disabled="busy"
+        :has-cover="hasCover"
+      />
+      <ExportProof
+        v-else
+        :key="Number(settings.artOnly)"
+        v-model="previewId"
+        :sheets="sheets"
+        :press="checked.geometries?.get(previewId)"
+        :gray="settings.gray"
+        :marks="settings.format === 'pdf' && settings.print.marks"
+        :disabled="busy"
+      />
+      <div class="export-options">
+        <fieldset :disabled="busy">
+          <div class="file-settings">
             <label
-              >净裁宽 · mm<input
-                v-model.number="settings.print.width"
-                type="number"
-                min="10"
-                max="1500"
-                step="0.1"
-                required
+              >文件名<input
+                v-model="settings.name"
+                maxlength="150"
             /></label>
             <label
-              >净裁高 · mm<input
-                v-model.number="settings.print.height"
-                type="number"
-                min="10"
-                max="1500"
-                step="0.1"
-                required
-            /></label>
-            <label
-              >放置方式<select v-model="settings.print.fit">
-                <option value="inside">页内留白</option>
-                <option value="contain">完整适配</option>
-                <option value="cover">铺满出血区</option>
+              >格式<select v-model="settings.format">
+                <option value="cbz">漫画 CBZ</option>
+                <option value="reader">阅读 PDF</option>
+                <option value="html">离线试读 HTML</option>
+                <option value="social">长图与图集 ZIP</option>
+                <option value="pdf">印刷 PDF</option>
               </select></label
             >
-            <label v-if="settings.print.fit === 'inside'"
-              >页内留白 · mm<input
-                v-model.number="settings.print.inset"
+          </div>
+          <div class="range-heading">
+            <strong>书稿范围</strong>
+            <button
+              type="button"
+              :aria-pressed="settings.first === 1 && settings.last === total"
+              @click="setRange()"
+            >
+              全部 {{ total }} 页
+            </button>
+            <button
+              v-if="activeSheet"
+              type="button"
+              @click="setRange(true)"
+            >
+              当前页 · {{ folioLabel(activeSheet.start, activeSheet.end) }}
+            </button>
+          </div>
+          <div class="range-options">
+            <label
+              >起始页<input
+                v-model.number="settings.first"
+                type="number"
+                min="1"
+                :max="total"
+                required
+            /></label>
+            <label
+              >结束页<input
+                v-model.number="settings.last"
+                type="number"
+                min="1"
+                :max="total"
+                required
+            /></label>
+            <label
+              ><input
+                v-model="settings.gray"
+                type="checkbox"
+              />输出灰度</label
+            >
+            <label title="隐藏可编辑的气泡、旁白和拟声字，保留画稿本身的文字"
+              ><input
+                v-model="settings.artOnly"
+                type="checkbox"
+              />无字稿</label
+            >
+          </div>
+          <SocialExportOptions
+            v-if="isSocial"
+            v-model="social"
+            :sheets="sheets"
+            :plan="checked.socialPlan"
+            :has-cover="hasCover"
+            :disabled="busy"
+          />
+          <div
+            v-if="settings.format === 'html'"
+            class="offline-options"
+          >
+            <template v-if="!settings.artOnly">
+              <label
+                v-if="chapterMarks.length"
+                title="公开所选页的章节名。标记为试读封面的首页不计入正文页码。"
+              >
+                <input
+                  v-model="settings.includeChapters"
+                  type="checkbox"
+                />附带章节目录</label
+              >
+              <label
+                ><input
+                  v-model="settings.includeArt"
+                  type="checkbox"
+                />附带无字切换</label
+              >
+              <label title="将画格名称、画面说明和技法名称公开给读者"
+                ><input
+                  v-model="settings.includeNotes"
+                  type="checkbox"
+                />附带分镜说明</label
+              >
+            </template>
+            <p>
+              单个文件，浏览器即可离线阅读。{{ settings.artOnly ? '仅含无字稿。' : ''
+              }}{{
+                !settings.artOnly && settings.includeNotes
+                  ? '读者可以查看画格名称、画面说明和技法名称。'
+                  : '不包含剧本和分镜说明。'
+              }}{{ !settings.artOnly && settings.includeArt ? '附带无字稿会增大文件。' : '' }}
+            </p>
+          </div>
+          <p
+            v-if="range?.expanded"
+            class="spread-message"
+            role="status"
+          >
+            已包含完整跨页，将导出 {{ range.label }}
+          </p>
+          <div
+            v-if="settings.format === 'pdf'"
+            class="export-settings"
+          >
+            <label
+              >纸张<select v-model="settings.print.paper">
+                <option value="native">沿用原稿</option>
+                <option value="uniform">统一净裁尺寸</option>
+              </select></label
+            >
+            <template v-if="settings.print.paper === 'uniform'">
+              <label
+                >单页净裁宽 · mm<input
+                  v-model.number="settings.print.width"
+                  type="number"
+                  min="10"
+                  max="1500"
+                  step="0.1"
+                  required
+              /></label>
+              <label
+                >净裁高 · mm<input
+                  v-model.number="settings.print.height"
+                  type="number"
+                  min="10"
+                  max="1500"
+                  step="0.1"
+                  required
+              /></label>
+              <label
+                >放置方式<select v-model="settings.print.fit">
+                  <option value="inside">页内留白</option>
+                  <option value="contain">完整适配</option>
+                  <option value="cover">铺满出血区</option>
+                </select></label
+              >
+              <label v-if="settings.print.fit === 'inside'"
+                >页内留白 · mm<input
+                  v-model.number="settings.print.inset"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  required
+              /></label>
+              <label
+                v-if="sheets.some(({ page }) => page.spread)"
+                class="spread-option"
+              >
+                <input
+                  v-model="settings.print.doubleSpread"
+                  type="checkbox"
+                />跨页用双倍净裁宽
+              </label>
+            </template>
+            <label
+              >四边出血 · mm<input
+                v-model.number="settings.print.bleed"
                 type="number"
                 min="0"
-                max="100"
+                max="20"
                 step="0.1"
                 required
             /></label>
-          </template>
-          <label
-            >四边出血 · mm<input
-              v-model.number="settings.print.bleed"
-              type="number"
-              min="0"
-              max="20"
-              step="0.1"
-              required
-          /></label>
-          <label
-            ><input
-              v-model="settings.print.marks"
-              type="checkbox"
-            />添加裁切标记</label
-          >
-          <button
-            type="button"
-            :disabled="!checked.options"
-            @click="savePreset"
-          >
-            保存印刷预设
-          </button>
-        </div>
-      </fieldset>
-      <p
-        v-if="checked.message || error"
-        role="alert"
-      >
-        {{ checked.message || error }}
-      </p>
-      <section
-        v-if="inspected"
-        class="export-check"
-        aria-label="出稿预检"
-      >
-        <p
-          v-if="grayProgress || grayFailure"
-          role="status"
-        >
-          {{ grayProgress || grayFailure }}
-        </p>
-        <strong>所选页面 · {{ issues.length + checked.warnings.length }} 项提示</strong>
-        <ul v-if="issues.length || checked.warnings.length">
-          <li
-            v-for="warning in checked.warnings"
-            :key="warning"
-          >
-            {{ warning }}
-          </li>
-          <li
-            v-for="(issue, index) in issues"
-            :key="index"
-          >
+            <label
+              ><input
+                v-model="settings.print.marks"
+                type="checkbox"
+              />添加裁切标记</label
+            >
             <button
               type="button"
-              :disabled="exporting"
-              @click="locate(issue.pageId, issue.annotationId, issue.layerId)"
+              :disabled="!checked.options"
+              @click="savePreset"
             >
-              {{ issue.label }}
+              保存印刷预设
             </button>
-          </li>
-        </ul>
-      </section>
-      <details
-        v-if="checked.options"
-        class="export-proof"
-      >
-        <summary>成稿像素校样</summary>
-        <div class="proof-tools">
-          <label
-            >校样页<select
-              v-model="rasterPageId"
-              :disabled="rasterBusy"
-            >
-              <option
-                v-for="(page, index) in selectedPages"
-                :key="page.id"
-                :value="page.id"
-              >
-                P{{ settings.first + index }} · {{ page.name }}
-              </option>
-            </select></label
-          >
+          </div>
+        </fieldset>
+        <div
+          v-if="scriptCount && !settings.artOnly"
+          class="draft-warning"
+        >
+          <span>范围内有 {{ scriptCount }} 张原稿留有剧本草稿，导出只使用纸面上的文字。</span>
           <button
             type="button"
-            :disabled="rasterBusy || exporting"
-            @click="previewRaster"
+            :disabled="busy"
+            @click="openScriptDrafts(previewId, included)"
           >
-            {{ rasterBusy ? '正在生成校样…' : '查看画稿' }}
+            对照剧本草稿
           </button>
-          <label v-if="raster"
-            ><input
-              v-model="rasterActual"
-              type="checkbox"
-            />原始像素 100%</label
-          >
         </div>
         <div
-          v-if="raster"
-          class="proof-image"
+          v-if="drafts.length && !settings.artOnly"
+          class="draft-warning"
         >
-          <img
-            :src="raster.url"
-            :width="raster.width"
-            :height="raster.height"
-            :class="{ actual: rasterActual, gray: settings.gray }"
-            :style="{ width: rasterActual ? raster.width / pixelRatio + 'px' : undefined }"
-            alt="所选页成稿校样"
-          />
+          <span>所选范围有 {{ drafts.length }} 条校对草稿，导出使用已应用的台词。</span>
+          <button
+            type="button"
+            :disabled="busy"
+            @click="applyLettering(drafts)"
+          >
+            应用并刷新
+          </button>
         </div>
-      </details>
+        <p
+          v-if="checked.message || grayFailure || error"
+          role="alert"
+        >
+          {{ checked.message || grayFailure || error }}
+        </p>
+        <BookCheckList
+          v-if="inspected && range"
+          :issues="[...issues, ...grayWarnings]"
+          :disabled="busy"
+          :preview-id="previewId"
+          :busy="grayProgress"
+          @locate="locate"
+          @preview="previewId = $event"
+        />
+      </div>
       <footer class="export-footer">
+        <span
+          v-if="range"
+          class="range-summary"
+        >
+          <strong>{{ range.label }}</strong> · {{ range.end - range.start + 1 }} 页 ·
+          <template v-if="checked.socialPlan">
+            {{ checked.socialPlan.images.length }} 张 PNG
+            <template v-if="checked.socialPlan.groups > 1">
+              · {{ checked.socialPlan.groups }} 组</template
+            >
+          </template>
+          <template v-else>{{ sheets.length }} 张原稿</template>
+        </span>
+        <button
+          type="button"
+          :disabled="exporting"
+          @click="closeDialog()"
+        >
+          取消
+        </button>
         <button
           type="submit"
           class="primary"
-          :disabled="
-            !checked.options || exporting || state?.busy || !!grayProgress || !!grayFailure
-          "
+          :disabled="!checked.options || busy || !!grayProgress || !!grayFailure"
         >
-          {{ exporting ? '正在出稿…' : '导出 ' + settings.format.toUpperCase() }}
+          {{
+            exporting
+              ? '正在导出…'
+              : isSocial
+                ? '导出 ZIP'
+                : '导出 ' + (settings.format === 'reader' ? 'PDF' : settings.format.toUpperCase())
+          }}
         </button>
       </footer>
     </form>
@@ -474,105 +573,205 @@ onMounted(() => {
 
 <style scoped lang="less">
 .manuscript-export {
-  width: min(620px, 92vw);
-  max-height: 88vh;
-  overflow: auto;
-  padding: 18px;
+  width: min(1080px, 94vw);
+  height: min(740px, 92vh);
+  overflow: hidden;
+  padding: 0;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 13px;
 }
 
 .manuscript-export::backdrop {
   background: rgb(0 0 0 / 60%);
 }
 
-.export-heading {
+.export-heading,
+.export-heading h2,
+.export-footer,
+.range-heading,
+.draft-warning {
   display: flex;
   align-items: center;
+  gap: 8px;
+}
+
+.export-heading {
   justify-content: space-between;
+  height: 58px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
 }
 
 .export-heading h2 {
   margin: 0;
+  font-size: 16px;
 }
 
-.manuscript-export fieldset {
+form {
+  display: grid;
+  grid-template-columns: minmax(310px, 43%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: calc(100% - 58px);
+}
+
+.export-options {
+  padding: 20px;
+  overflow: auto;
+  min-height: 0;
+}
+
+fieldset {
   padding: 0;
   border: 0;
-  margin: 12px 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.file-settings,
+.range-options,
+.export-settings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.range-options {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto auto;
+  gap: 10px;
+}
+
+.file-settings {
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 34%);
+}
+
+.range-heading {
+  margin: 0 0 10px;
+
+  > strong {
+    margin-right: auto;
+  }
+
+  button {
+    font-size: 12px;
+    padding: 3px 8px;
+    min-height: 26px;
+  }
+
+  button[aria-pressed='true'] {
+    background: var(--control-hover);
+    border-color: var(--line-strong);
+  }
 }
 
 .export-settings {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(134px, 1fr));
-  align-items: end;
-  gap: 8px;
-  margin-bottom: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
 }
 
-.export-settings input,
-.export-settings select {
-  max-width: 100%;
+label {
+  margin: 0;
+  min-width: 0;
 }
 
-.export-check {
-  max-height: 22vh;
-  overflow: auto;
-  margin: 12px 0;
-}
-
-.export-check button {
-  text-align: left;
-}
-
-.export-proof {
-  margin: 12px 0;
-}
-
-.proof-tools {
-  display: flex;
-  align-items: end;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 8px 0;
-}
-
-.proof-image {
-  max-height: 44vh;
-  overflow: auto;
-}
-
-.proof-image img {
-  display: block;
-  height: auto;
-  max-width: 100%;
-}
-
-.proof-image img.actual {
-  max-width: none;
-}
-
-.proof-image img.gray {
-  filter: grayscale(1);
-}
-
-.export-settings label:has(input[type='checkbox']),
-.proof-tools label:has(input[type='checkbox']) {
+label:has(input[type='checkbox']) {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 6px;
+  min-height: 32px;
+}
+
+label.spread-option {
+  grid-column: span 2;
+}
+
+.export-settings select {
+  width: 100%;
+}
+
+.export-options [role='alert'] {
+  color: var(--danger-text);
+  overflow-wrap: anywhere;
+}
+
+.spread-message,
+.draft-warning {
+  color: #ebc896;
+  margin: 0 0 16px;
+  line-height: 1.65;
+}
+
+.draft-warning button {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .export-footer {
-  position: sticky;
-  bottom: -18px;
-  display: flex;
+  grid-column: 1 / -1;
   justify-content: flex-end;
-  padding: 9px 0;
-  background: var(--surface);
+  padding: 14px 20px;
   border-top: 1px solid var(--line);
+
+  .primary {
+    min-width: 100px;
+  }
+}
+
+.range-summary {
+  margin-right: auto;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+
+  strong {
+    color: var(--text);
+  }
+}
+
+@media (width < 850px) {
+  .range-options,
+  .export-settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .range-heading,
+  .draft-warning {
+    flex-wrap: wrap;
+  }
+}
+
+@media (width < 680px) {
+  .manuscript-export {
+    overflow: auto;
+  }
+
+  form {
+    grid-template-columns: 100%;
+    grid-template-rows: 340px auto auto;
+    height: auto;
+  }
+
+  .export-footer {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface);
+  }
+}
+
+.offline-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 10px;
+
+  p {
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.65;
+  }
 }
 </style>

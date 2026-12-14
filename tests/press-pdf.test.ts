@@ -5,9 +5,73 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync } from 'fflate'
 import sharp from 'sharp'
-import { pressGeometry, defaultPrintSettings, cropLines } from '../src/shared/print-edition'
-import { inspectPressBook, exportPressPdf } from '../src/main/press-pdf'
-import { createProject } from '../src/shared/model'
+import {
+  printProject,
+  needsColorCheck,
+  editionFilename,
+  manuscriptExportSettings,
+  pressGeometry,
+  defaultPrintSettings,
+  cropLines,
+} from '../src/shared/print-edition'
+import { inspectPressBook, exportPressPdf, writePressPdf } from '../src/main/press-pdf'
+import { createProject, makeLayer } from '../src/shared/model'
+
+test('无字稿预检和取景共用可印刷画层，原稿剧本与文字保留', () => {
+  const book = createProject('夹页')
+  const paper = book.pages[0]
+  paper.layers = [
+    makeLayer('panel'),
+    makeLayer('image', { grayscale: true }),
+    makeLayer('balloon', { text: '你好', stroke: '#123456' }),
+    makeLayer('text', { text: '咚' }),
+    makeLayer('stroke', { draft: true }),
+  ]
+  assert.equal(needsColorCheck(paper), true)
+  const clone = printProject(book, true)
+  assert.deepEqual(
+    clone.pages[0].layers.map((l) => l.kind),
+    ['panel', 'image'],
+  )
+  assert.equal(needsColorCheck(clone.pages[0]), false)
+  assert.equal(paper.layers.length, 5)
+  assert.equal(printProject(book, false), book)
+  paper.layers[1].grayscale = false
+  assert.equal(needsColorCheck(printProject(book, true).pages[0]), true)
+})
+test('阅读版保留原图比例和书签，忽略上一次印刷的出血与裁切标记', async (t) => {
+  const book = createProject('试读')
+  const page = book.pages[0]
+  const print = { ...defaultPrintSettings, paper: 'uniform', marks: true, bleed: 3 }
+  const base = { first: 1, last: 1, gray: true, name: '试读.pdf', print }
+  const reading = manuscriptExportSettings.parse({ ...base, format: 'reader' })
+  const press = manuscriptExportSettings.parse({ ...base, format: 'pdf' })
+  const raw = manuscriptExportSettings.parse({ ...base, format: 'cbz', artOnly: true })
+  assert.deepEqual(reading.print, defaultPrintSettings)
+  assert.deepEqual(press.print, print)
+  assert.equal(editionFilename(reading, book.name), '试读 · 阅读版.pdf')
+  assert.equal(editionFilename(press, book.name), '试读.pdf')
+  assert.equal(editionFilename(raw, book.name), '试读 · 无字稿.cbz')
+  const dir = await mkdtemp(join(tmpdir(), 'chiyo-pdf-read-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const pdf = join(dir, 'sample.pdf')
+  const pg = { ...page, ink: null, gray: true }
+  const ink = await sharp({
+    create: { width: page.width, height: page.height, channels: 3, background: '#fff' },
+  })
+    .toColourspace('b-w')
+    .png()
+    .toBuffer()
+  await writePressPdf(pdf, book, [page], [pg], reading.print, async () => ink, true)
+  const data = (await readFile(pdf)).toString('latin1')
+  assert.match(data, /\/SinglePage/)
+  assert.match(data, /\/Outlines/)
+  assert.match(data, /\/DeviceGray/)
+  const [trim, bleed] = ['TrimBox', 'BleedBox'].map(
+    (k) => data.split('/' + k + ' [')[1].split(']')[0],
+  )
+  assert.equal(bleed, trim)
+})
 
 test('原稿、统一净裁及出血使用真实毫米，裁切标记留在出血之外', () => {
   const pg = {

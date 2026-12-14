@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
-const props = defineProps<{ options: string[]; label: string }>()
-const emit = defineEmits<{ open: [] }>()
+const props = defineProps<{
+  options: string[]
+  label: string
+  placeholder?: string
+  maxLength?: number
+}>()
+const emit = defineEmits<{ open: []; confirm: [name: string] }>()
 const model = defineModel<string>({ required: true })
 const open = ref(false)
 const query = ref('')
@@ -24,6 +29,7 @@ function filter(event: Event) {
 function choose(name: string) {
   model.value = name
   open.value = false
+  emit('confirm', name)
 }
 function key(event: KeyboardEvent) {
   if (event.isComposing) {
@@ -34,9 +40,9 @@ function key(event: KeyboardEvent) {
     event.stopPropagation()
     open.value = false
   }
-  if (event.key === 'Enter' && open.value && filtered.value[index.value]) {
+  if (event.key === 'Enter') {
     event.preventDefault()
-    choose(filtered.value[index.value])
+    choose((open.value && filtered.value[index.value]) || model.value)
   }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
@@ -63,7 +69,8 @@ function key(event: KeyboardEvent) {
       :aria-activedescendant="index >= 0 ? id + '-' + index : undefined"
       autocomplete="off"
       spellcheck="false"
-      maxlength="120"
+      :maxlength="maxLength ?? 120"
+      :placeholder="placeholder"
       @input="filter"
       @focus="show"
       @click="show"

@@ -1,5 +1,5 @@
 import { makeLayer, type Action, type Page, type Project } from './model'
-import { insertPanelArtwork, isLayerLocked } from './layers'
+import { alignedPatches, insertPanelArtwork, isLayerLocked } from './layers'
 
 export function applyImageAction(
   project: Project,
@@ -44,6 +44,7 @@ export function applyImageAction(
       folderId: panel.folderId,
       strokeWidth: 0,
       inkDensity: layer.inkDensity,
+      inkBlackPoint: layer.inkBlackPoint,
       grayscale: layer.grayscale,
       sourceCrop: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
       referenceIds: [...new Set([...layer.referenceIds, ...region.referenceIds])].slice(0, 30),
@@ -53,18 +54,22 @@ export function applyImageAction(
     insertPanelArtwork(page.layers, panel, image)
     return image.id
   } else if (action.type === 'region.set') {
-    layer.regions = [
-      ...(layer.regions ?? []).filter((entry) => entry.id !== action.region.id),
-      structuredClone(action.region),
-    ]
+    const regions = (layer.regions ??= [])
+    const index = regions.findIndex((entry) => entry.id === action.region.id)
+    if (index < 0) regions.push(structuredClone(action.region))
+    else regions[index] = structuredClone(action.region)
   } else if (action.type === 'region.remove') {
     layer.regions = (layer.regions ?? []).filter((entry) => entry.id !== action.regionId)
   } else if (action.type === 'layer.extract' || action.type === 'image.patch') {
     const region = layer.regions?.find((entry) => entry.id === action.regionId)
     if (!region) throw new Error('选区不存在')
     if (layer.imageMask) throw new Error('请在原始画稿上提取选区，避免重复裁切')
-    if (action.type === 'layer.extract' && action.sample && layer.assetId !== action.sourceAssetId)
-      throw new Error('取样底稿已变化，请重新取样')
+    if (
+      action.type === 'layer.extract' &&
+      (action.sample || action.sourceAssetId) &&
+      layer.assetId !== action.sourceAssetId
+    )
+      throw new Error(action.sample ? '取样底稿已变化，请重新取样' : '底稿已变化，请重新圈选')
     if (action.type === 'image.patch') {
       if (layer.assetId !== action.sourceAssetId) throw new Error('底稿已变化，请重新核对')
       const source = project.assets.find((asset) => asset.id === layer.assetId)
@@ -77,7 +82,14 @@ export function applyImageAction(
       )
         throw new Error('局部贴回需要相同尺寸的底稿与候选')
     }
-    page.layers.splice(page.layers.indexOf(layer) + 1, 0, {
+    // A later correction must sit above earlier corrections to the same original.
+    const lastPatch =
+      action.type === 'image.patch' ? alignedPatches(page.layers, layer).at(-1) : undefined
+    const index = Math.max(
+      page.layers.indexOf(layer),
+      lastPatch ? page.layers.indexOf(lastPatch) : -1,
+    )
+    page.layers.splice(index + 1, 0, {
       ...structuredClone(layer),
       followArtVersion: undefined,
       id: action.newLayerId,
@@ -87,6 +99,7 @@ export function applyImageAction(
         : {}),
       assetId: action.type === 'image.patch' ? action.assetId : layer.assetId,
       imageMask: { points: region.points, holes: region.holes, inverted: region.inverted },
+      patchSourceId: action.type === 'image.patch' ? layer.id : undefined,
       regions: [],
       ...(action.type === 'layer.extract' && action.sample
         ? { sample: action.sample, name: region.name.slice(0, 190) + ' · 取样修补' }

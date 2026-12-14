@@ -1,4 +1,5 @@
-import { makeLayer, type Layer } from '../../../shared/model'
+import { balloonPreferences, makeLayer, type Layer } from '../../../shared/model'
+import { inkBalloonIds, inkBalloons, type InkBalloon } from '../../../shared/ink-balloons'
 import { dialogueStyles } from '../../../shared/lettering'
 import { defaultTail } from '../../../shared/balloon-geometry'
 import {
@@ -16,7 +17,7 @@ import { composition } from './composition-context'
 type Style = NonNullable<Layer['balloonStyle']>
 export type Preset =
   | { kind: 'template'; id: TemplateChoice; label: string }
-  | { kind: 'balloon'; id: Style; label: string }
+  | { kind: 'balloon'; id: Style; label: string; ink?: InkBalloon }
   | { kind: 'sound'; id: 'impact' | 'slant' | 'ambient'; label: string; text: string }
   | { kind: 'effect'; id: Layer['effect']; label: string }
 export type PresetHit = { x: number; y: number; panel?: Layer }
@@ -27,6 +28,12 @@ export const presets: Preset[] = [
     kind: 'balloon' as const,
     id,
     label: dialogueStyles[id],
+  })),
+  ...inkBalloonIds.map((ink) => ({
+    kind: 'balloon' as const,
+    id: inkBalloons[ink].base,
+    ink,
+    label: inkBalloons[ink].name,
   })),
   { kind: 'sound', id: 'impact', label: '冲击黑字白边', text: '轰隆' },
   { kind: 'sound', id: 'slant', label: '斜向大拟声', text: '砰！' },
@@ -44,9 +51,10 @@ function presetLayer(preset: Exclude<Preset, { kind: 'template' }>, width: numbe
     return makeLayer('balloon', {
       ...size,
       balloonStyle: preset.id,
+      balloonInk: preset.ink,
+      ...(preset.id === 'borderless' ? { strokeWidth: 0, textPadding: 1 } : { textPadding: 14 }),
       tails: ['borderless', 'caption'].includes(preset.id) ? [] : [defaultTail()],
       text: '在这里输入对白',
-      textPadding: 14,
       autoFit: true,
     })
   if (preset.kind === 'sound')
@@ -79,7 +87,11 @@ export function presetPreview(preset: Preset) {
   return [layer]
 }
 
-export function createPreset(preset: Exclude<Preset, { kind: 'template' }>, hit?: PresetHit) {
+export function createPreset(
+  preset: Exclude<Preset, { kind: 'template' }>,
+  hit?: PresetHit,
+  editText?: (layer: Layer) => void,
+) {
   const p = page.value
   if (!p) return
   const panel = hit
@@ -99,16 +111,17 @@ export function createPreset(preset: Exclude<Preset, { kind: 'template' }>, hit?
     height: p.height - 2 * p.margin,
     rotation: 0,
   }
+  const vertical = preset.kind === 'balloon' && !!balloonPreferences().vertical
   const width = Math.max(
     8,
     preset.kind === 'balloon'
-      ? Math.min(250, frame.width)
+      ? Math.min(vertical ? 160 : 250, frame.width)
       : frame.width * (preset.kind === 'sound' ? 0.7 : 1),
   )
   const height = Math.max(
     8,
     preset.kind === 'balloon'
-      ? Math.min(160, frame.height)
+      ? Math.min(vertical ? 250 : 160, frame.height)
       : frame.height * (preset.kind === 'sound' ? 0.35 : 1),
   )
   const layer = presetLayer(preset, width, height)
@@ -122,6 +135,12 @@ export function createPreset(preset: Exclude<Preset, { kind: 'template' }>, hit?
   composition.tool = 'select'
   composition.transforming = false
   composition.templatePreview = undefined
+  if (preset.kind === 'balloon' && editText) {
+    layer.text = ''
+    layer.balanceDialogue = true
+    editText(layer)
+    return
+  }
   return execute({ type: 'layer.add', pageId: p.id, layer })
 }
 export function creationOptions(kind: 'sound' | 'effect') {

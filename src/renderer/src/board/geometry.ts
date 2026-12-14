@@ -2,6 +2,8 @@ export { fitAspect } from '../../../shared/board'
 
 // The floating rail occupies the first 58 px of the stage, with a 6 px gutter.
 export const railSafeLeft = 64
+// Board item labels are 22 units tall with a six-unit gap.
+export const captionHeight = 28
 
 export interface BoardBox {
   x: number
@@ -10,31 +12,78 @@ export interface BoardBox {
   height: number
 }
 
-// Keep labels on the curve. Parallel references share sockets but separate in the middle.
-export function referenceWireRoute(source: BoardBox, target: BoardBox, lane = 0) {
+// The preview and the saved link leave both ports horizontally. For parallel
+// references, split the cubic at t=.5 and move the join with both its handles.
+export function wireCurve(sx: number, sy: number, tx: number, ty: number, lane = 0) {
+  const dx = tx - sx
+  const dy = ty - sy
+  const bend = Math.min(200, Math.max(Math.abs(dx) * 0.45, Math.min(40, Math.abs(dy) * 0.35)))
+  const shift = Math.min(Math.abs(lane), Math.abs(dx) * 0.18)
+  const x = (sx + tx) / 2 - (Math.sign(lane) * shift * dy) / Math.max(1, Math.hypot(dx, dy))
+  const y = (sy + ty) / 2 + lane
+  const hx = (dx - bend) / 4
+  const hy = dy / 4
+  const path = lane
+    ? `M ${sx} ${sy} C ${sx + bend / 2} ${sy}, ${x - hx} ${y - hy}, ${x} ${y} S ${tx - bend / 2} ${ty}, ${tx} ${ty}`
+    : `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`
+  return { x, y, path, length: Math.hypot(dx, dy) + Math.abs(lane), detour: undefined }
+}
+
+// Look for a nearby clear row before taking a longer route. Card headings
+// need extra space above the artwork. A zero-height box is an earlier return.
+function returnRow(left: number, right: number, preferred: number, occupied: readonly BoardBox[]) {
+  const ranges = occupied
+    .filter((box) => box.x < right && box.x + box.width > left)
+    .map((box) => ({
+      top: box.y - (box.height ? 48 : 26),
+      bottom: box.y + box.height + 26,
+    }))
+  if (!ranges.some(({ top, bottom }) => top < preferred && preferred < bottom)) return preferred
+  ranges.sort((a, b) => a.top - b.top)
+  let band = ranges[0]
+  for (const range of ranges) {
+    if (range.top >= band.bottom) {
+      if (preferred < band.bottom) break
+      band = range
+    } else {
+      band.bottom = Math.max(band.bottom, range.bottom)
+    }
+  }
+  return preferred - band.top < band.bottom - preferred ? band.top : band.bottom
+}
+
+export function referenceWireRoute(
+  source: BoardBox,
+  target: BoardBox,
+  lane = 0,
+  occupied: readonly BoardBox[] = [],
+) {
   const start = source.x + source.width
   const end = target.x
   const startY = source.y + source.height / 2
   const endY = target.y + target.height / 2
+  if (end > start) return wireCurve(start, startY, end, endY, lane)
   const x = (start + end) / 2
-  if (end - start >= 48) {
-    const handle = Math.min(150, (end - start) / 4)
-    const y = (startY + endY) / 2 + lane
-    return {
-      x,
-      y,
-      path: `M ${start} ${startY} C ${start + handle} ${startY}, ${x - handle} ${y}, ${x} ${y} S ${end - handle} ${endY}, ${end} ${endY}`,
-    }
-  }
   const gapTop = Math.min(source.y + source.height, target.y + target.height)
   const gapBottom = Math.max(source.y, target.y)
   const bottom = Math.max(source.y + source.height, target.y + target.height)
-  const y = gapBottom - gapTop >= 80 ? (gapTop + gapBottom) / 2 + lane : bottom + 56 + lane
-  const clearance = 44
+  const preferred = gapBottom - gapTop >= 80 ? (gapTop + gapBottom) / 2 + lane : bottom + 56 + lane
+  const y = returnRow(end, start, preferred, occupied)
+  const outgoing = clamp(Math.abs(y - startY) * 0.48, 36, 150)
+  const incoming = clamp(Math.abs(y - endY) * 0.48, 36, 150)
   return {
     x,
     y,
-    path: `M ${start} ${startY} C ${start + clearance} ${startY}, ${start + clearance} ${y}, ${start} ${y} H ${end} C ${end - clearance} ${y}, ${end - clearance} ${endY}, ${end} ${endY}`,
+    // The two control points on each side have the same x, so the hook
+    // reaches three quarters of its handle length at t=.5.
+    detour: {
+      x: end - incoming * 0.75,
+      y,
+      width: start - end + (incoming + outgoing) * 0.75,
+      height: 0,
+    },
+    length: start - end + Math.abs(y - startY) + Math.abs(y - endY) + outgoing + incoming,
+    path: `M ${start} ${startY} C ${start + outgoing} ${startY}, ${start + outgoing} ${y}, ${start} ${y} H ${end} C ${end - incoming} ${y}, ${end - incoming} ${endY}, ${end} ${endY}`,
   }
 }
 
@@ -91,6 +140,85 @@ export function enclosingBox(boxes: readonly BoardBox[]): BoardBox | undefined {
   const right = Math.max(...boxes.map((box) => box.x + box.width))
   const bottom = Math.max(...boxes.map((box) => box.y + box.height))
   return { x, y, width: right - x, height: bottom - y }
+}
+
+// Reserve space for the minimap and view controls only where they overlap artwork.
+export function fitBoardViewport(
+  boxes: BoardBox[],
+  view: { left: number; width: number; height: number },
+  controls: { right: number; top: number }[],
+) {
+  const bounds = enclosingBox(boxes)
+  if (!bounds) return
+  const { x, y, width, height } = bounds
+  const scale = Math.max(0.1, Math.min(1, (view.width - 64) / width, (view.height - 70) / height))
+  const centerX = view.left + view.width / 2
+  const originX = (zoom: number) => centerX - (x + width / 2) * zoom
+  let bottom = view.height
+  for (;;) {
+    const zoom = Math.max(0.1, Math.min(scale, (bottom - 35) / height))
+    const top = Math.max(35, Math.min((view.height - height * zoom) / 2, bottom - height * zoom))
+    const pan = { x: originX(zoom), y: top - y * zoom }
+    const before = bottom
+    for (const control of controls) {
+      if (control.top - 12 >= bottom) continue
+      if (
+        boxes.some(
+          (box) =>
+            pan.x + box.x * zoom < control.right + 12 &&
+            pan.y + (box.y + box.height) * zoom > control.top - 12,
+        )
+      )
+        bottom = control.top - 12
+    }
+    if (before === bottom) return { zoom, pan }
+  }
+}
+
+// A page card has a one-unit border. The editor zoom is relative to the source pixels.
+export function pagePixelScale(
+  bounds: Pick<BoardBox, 'width' | 'height'>,
+  page: Pick<BoardBox, 'width' | 'height'>,
+) {
+  return Math.min((bounds.width - 2) / page.width, (bounds.height - 2) / page.height)
+}
+
+export function fitPageViewport(
+  bounds: BoardBox,
+  view: { left: number; width: number; height: number },
+  toolbarBottom: number,
+  controls: { right: number; top: number }[],
+  actualZoom?: number,
+) {
+  const left = view.left + 12
+  const right = view.left + view.width - 12
+  const top = toolbarBottom + 32
+  const bottom = view.height - 16
+  const center = (left + right) / 2
+  // Try fitting above, beside or between the minimap and view bar. Prefer the
+  // largest sheet, with the least horizontal displacement when sizes tie.
+  const slots = [left, ...controls.map((control) => Math.max(left, control.right + 12))]
+  const candidates = slots.map((start) => {
+    const end = Math.min(
+      bottom,
+      ...controls
+        .filter((control) => control.right + 12 > start)
+        .map((control) => control.top - 12),
+    )
+    const zoom = Math.min((right - start) / bounds.width, (end - top) / bounds.height)
+    const x = Math.max(center, start + (bounds.width * zoom) / 2)
+    return { zoom, x, y: (top + end) / 2 }
+  })
+  const best = candidates.sort((a, b) => b.zoom - a.zoom || a.x - b.x)[0]
+  if (best.zoom <= 0) return
+  const zoom = actualZoom ?? best.zoom
+  return {
+    zoom,
+    pan: {
+      x: (actualZoom ? center : best.x) - (bounds.x + bounds.width / 2) * zoom,
+      y: (actualZoom ? (top + bottom) / 2 : best.y) - (bounds.y + bounds.height / 2) * zoom,
+    },
+  }
 }
 
 function lines(box: BoardBox, axis: SnapGuide['axis']): number[] {
@@ -167,17 +295,24 @@ export function snapResize(
   height: number,
   zoom: number,
   aspectRatio?: number,
+  frame?: Pick<BoardBox, 'width' | 'height'>,
 ): { width: number; height: number; guides: SnapGuide[] } {
   const ratio = aspectRatio ?? 0
-  const minWidth = Math.max(minSize, minSize * ratio)
-  const maxWidth = Math.min(maxSize, maxSize * ratio)
+  // Project the inner picture onto its diagonal. Snap the outer frame, including
+  // any fixed caption and padding, to the edges of other cards.
+  const dx = frame?.width ?? 0
+  const dy = frame?.height ?? 0
+  const widthFor = (h: number) => (h - dy) * ratio + dx
+  const heightFor = (w: number) => (w - dx) / ratio + dy
+  const minWidth = Math.max(minSize, widthFor(minSize))
+  const maxWidth = Math.min(maxSize, widthFor(maxSize))
   const lockRatio = Number.isFinite(ratio) && ratio > 0 && minWidth <= maxWidth
   if (lockRatio) {
     const diagonal = Math.hypot(ratio, 1)
     const unitX = ratio / diagonal
     const unitY = 1 / diagonal
-    width = clamp((width * unitX + height * unitY) * unitX, minWidth, maxWidth)
-    height = width / ratio
+    width = clamp(((width - dx) * unitX + (height - dy) * unitY) * unitX + dx, minWidth, maxWidth)
+    height = heightFor(width)
   } else {
     width = clamp(width, minSize, maxSize)
     height = clamp(height, minSize, maxSize)
@@ -200,8 +335,8 @@ export function snapResize(
     'y',
     threshold,
     true,
-    (lockRatio ? minWidth / ratio : minSize) - height,
-    (lockRatio ? maxWidth / ratio : maxSize) - height,
+    (lockRatio ? heightFor(minWidth) : minSize) - height,
+    (lockRatio ? heightFor(maxWidth) : maxSize) - height,
   )
   if (lockRatio && right && bottom && Math.abs(right.offset / ratio - bottom.offset) > 1e-9) {
     if (Math.abs(right.offset / ratio) <= Math.abs(bottom.offset)) {
@@ -213,13 +348,13 @@ export function snapResize(
   if (right) {
     width = right.at - box.x
     if (lockRatio) {
-      height = width / ratio
+      height = heightFor(width)
     }
   }
   if (bottom && (!lockRatio || !right)) {
     height = bottom.at - box.y
     if (lockRatio) {
-      width = height * ratio
+      width = widthFor(height)
     }
   }
   const aligned = {
@@ -237,28 +372,23 @@ export function snapResize(
   return { width: aligned.width, height: aligned.height, guides }
 }
 
+// Screen pixels per second, measured from the unobscured rectangle.
 export function edgePanVelocity(
   point: { x: number; y: number },
   view: { left: number; width: number; height: number },
 ) {
-  const x = point.x - view.left
-  if (
-    view.width <= 0 ||
-    view.height <= 0 ||
-    x < 0 ||
-    x > view.width ||
-    point.y < 0 ||
-    point.y > view.height
-  ) {
-    return { x: 0, y: 0 }
+  function axis(value: number, size: number) {
+    const margin = Math.min(48, size / 2)
+    const depth = Math.min(1, 1 - Math.min(value, size - value) / margin)
+    if (depth <= 0) return 0
+    return Math.sign(size / 2 - value) * (120 + 520 * depth ** 2)
   }
+  if (view.width <= 0 || view.height <= 0) return { x: 0, y: 0 }
+  return { x: axis(point.x - view.left, view.width), y: axis(point.y, view.height) }
+}
 
-  function speed(position: number, size: number): number {
-    const distance = Math.min(position, size - position)
-    const progress = clamp(1 - distance / Math.min(40, size / 2), 0, 1)
-    return (position <= size / 2 ? 1 : -1) * 14 * progress ** 2 || 0
-  }
-  return { x: speed(x, view.width), y: speed(point.y, view.height) }
+export function edgePanSeconds(timestamp: number, previous?: number) {
+  return previous === undefined ? 0 : Math.min(0.05, Math.max(0, (timestamp - previous) / 1000))
 }
 
 export function computeFloatingBarStyle(

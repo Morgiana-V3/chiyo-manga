@@ -28,8 +28,9 @@ export function validScreen(points: ScreenPoint[]) {
 export function projectScreen(
   width: number,
   height: number,
-  spec: ScreenPhoto,
+  spec: Pick<ScreenPhoto, 'corners' | 'focus' | 'zoom' | 'fit'>,
   source: { width: number; height: number; data: Uint8ClampedArray },
+  fitToCorners = false,
 ) {
   const points = spec.corners.map(([x, y]) => [x * width, y * height] as ScreenPoint)
   const xs = points.map(([x]) => x)
@@ -60,10 +61,11 @@ export function projectScreen(
     (Math.hypot(x1 - x0, y1 - y0) + Math.hypot(x2 - x3, y2 - y3)) /
     (Math.hypot(x3 - x0, y3 - y0) + Math.hypot(x2 - x1, y2 - y1))
   const whole = spec.fit === 'contain'
-  const cropW = whole
+  const imageWidth = whole
     ? Math.max(source.width, source.height * ratio)
     : Math.min(source.width, source.height * ratio) / spec.zoom
-  const cropH = cropW / ratio
+  const cropW = fitToCorners ? source.width : imageWidth
+  const cropH = fitToCorners ? source.height : cropW / ratio
   const originX = whole
     ? (source.width - cropW) / 2
     : Math.max(0, Math.min(source.width - cropW, spec.focus[0] * source.width - cropW / 2))

@@ -1,8 +1,30 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { Search, X } from 'lucide-vue-next'
-import { manuscriptPageRows, isAdoptedPage } from '../../../shared/model'
+import {
+  BookOpen,
+  Clapperboard,
+  Command,
+  Frame,
+  Keyboard,
+  Layers,
+  LibraryBig,
+  Plus,
+  ScrollText,
+  PanelsTopLeft,
+  Search,
+  X,
+  CornerDownLeft,
+} from 'lucide-vue-next'
+import {
+  manuscriptPageRows,
+  isAdoptedPage,
+  adoptedPages,
+  maxBookPages,
+  maxPageVersions,
+} from '../../../shared/model'
+import { productionWorkflows } from '../../../shared/production-workflows'
 import { folioLabel } from '../../../shared/book-spreads'
+import { comicGuides } from '../../../shared/comic-guides'
 import { storyboardTechniques } from '../../../shared/storyboard-techniques'
 import { useAnimatedDialog } from '../backdrop-close'
 import { elementTypeLabels, useBoardItems } from '../board/board-items'
@@ -28,7 +50,23 @@ const close = useAnimatedDialog(dialog, () => emit('close'))
 const model = useBoardItems(() =>
   activeTab.value?.kind === 'board' ? activeTab.value.boardId : undefined,
 )
-type Entry = { id: string; group: string; label: string; keywords?: string; run: () => unknown }
+const groupIcons = {
+  命令: Command,
+  画布: Frame,
+  书稿页: BookOpen,
+  画布元素: Layers,
+  制作指南: LibraryBig,
+  'AI 制作流程': LibraryBig,
+  分镜技法: Clapperboard,
+}
+type Entry = {
+  id: string
+  group: keyof typeof groupIcons
+  icon?: typeof Command
+  label: string
+  keywords?: string
+  run: () => unknown
+}
 async function newBoard() {
   const tab = await createBoard()
   if (tab?.kind === 'board') {
@@ -41,26 +79,54 @@ const entries = computed<Entry[]>(() => {
     return []
   }
   const commands: Entry[] = [
-    { id: 'create', group: '命令', label: '新建画布', run: newBoard },
+    { id: 'create', group: '命令', icon: Plus, label: '新建画布', run: newBoard },
     {
       id: 'book',
+      icon: PanelsTopLeft,
       group: '命令',
       label: '打开书稿总览',
       run: () => openBoardsOverview('manuscript'),
     },
     {
       id: 'reader',
+      icon: BookOpen,
       group: '命令',
-      label: '打开试读阅读器',
+      label: '试读书稿',
       keywords: 'F5',
       run: () => {
         readerOpen.value = true
       },
     },
-    { id: 'help', group: '命令', label: '快捷键速查', run: () => emit('help') },
+    {
+      id: 'library',
+      icon: LibraryBig,
+      group: '命令',
+      label: '打开漫画资料库',
+      keywords: '分镜资料库 制作指南 修改前 修改后',
+      run: () => openBoardsOverview('library'),
+    },
+    {
+      id: 'help',
+      group: '命令',
+      icon: Keyboard,
+      label: '快捷键速查',
+      keywords: 'Ctrl+/',
+      run: () => emit('help'),
+    },
   ]
-  if (project.pages.length < 100 && project.pages.some(isAdoptedPage)) {
-    commands.push({ id: 'batch', group: '命令', label: '从剧本批量建页', run: openStoryBatch })
+  if (
+    project.pages.length < maxPageVersions &&
+    adoptedPages(project).length < maxBookPages &&
+    project.pages.some(isAdoptedPage)
+  ) {
+    commands.push({
+      id: 'batch',
+      group: '命令',
+      icon: ScrollText,
+      label: '剧本分镜',
+      keywords: '从剧本批量建页',
+      run: openStoryBatch,
+    })
   }
   return [
     ...commands,
@@ -68,28 +134,44 @@ const entries = computed<Entry[]>(() => {
       .filter((tab) => tab.kind === 'board')
       .map((tab) => ({
         id: tab.id,
-        group: '画布',
+        group: '画布' as const,
         label: tab.name,
         run: () => openBoardTab(tab.boardId),
       })),
     ...manuscriptPageRows(project).map(({ page, number, end }) => ({
       id: 'page:' + page.id,
-      group: '书稿页',
+      group: '书稿页' as const,
       label: (number ? folioLabel(number, end) : '独立备选') + ' · ' + page.name,
       run: () => locateComposition(page.id),
     })),
     ...(activeTab.value?.kind === 'board'
       ? model.elementList.value.map((item) => ({
           id: 'element:' + item.id,
-          group: '画布元素',
+          group: '画布元素' as const,
           label: item.name,
           keywords: item.kind + ' ' + elementTypeLabels[item.kind],
           run: () => emit('element', item.id),
         }))
       : []),
+    ...productionWorkflows.flatMap((flow) =>
+      [flow, ...flow.steps].map((s) => ({
+        id: 'technique:' + ('tool' in s ? flow.id + '/' : '') + s.id,
+        group: 'AI 制作流程' as const,
+        label: s.name,
+        keywords: 'tool' in s ? s.tool + ' ' + s.action : flow.summary,
+        run: () => emit('technique', 'tool' in s ? flow.id + '/' + s.id : flow.id),
+      })),
+    ),
+    ...comicGuides.map((guide) => ({
+      id: 'technique:' + guide.id,
+      group: '制作指南' as const,
+      label: guide.name,
+      keywords: [guide.group, guide.id, guide.symptom, guide.keywords].join(' '),
+      run: () => emit('technique', guide.id),
+    })),
     ...storyboardTechniques.map((technique) => ({
       id: 'technique:' + technique.id,
-      group: '分镜技法',
+      group: '分镜技法' as const,
       label: technique.name,
       keywords: [technique.group, technique.id, ...technique.aliases, technique.use].join(' '),
       run: () => emit('technique', technique.id),
@@ -132,6 +214,7 @@ const results = computed(() => {
 })
 watch(results, () => {
   index.value = 0
+  list.value?.scrollTo(0, 0)
 })
 async function move(step: number) {
   index.value = Math.max(0, Math.min(results.value.length - 1, index.value + step))
@@ -171,12 +254,22 @@ onMounted(() => {
   <dialog
     ref="dialog"
     class="command-dialog quick-jump"
-    aria-labelledby="jump-heading"
+    aria-label="快速跳转"
     @cancel.prevent="close()"
     @keydown.stop="keys"
   >
-    <header>
-      <h2 id="jump-heading">快速跳转</h2>
+    <div class="jump-search">
+      <Search :size="19" /><input
+        ref="input"
+        v-model="query"
+        type="search"
+        role="combobox"
+        aria-label="搜索画布、书稿、元素、资料或命令"
+        placeholder="搜索画布、书稿、元素、资料或命令"
+        aria-controls="jump-results"
+        aria-expanded="true"
+        :aria-activedescendant="results[index] ? 'jump-' + results[index].id : undefined"
+      />
       <button
         class="icon-button"
         aria-label="关闭快速跳转"
@@ -184,19 +277,7 @@ onMounted(() => {
       >
         <X :size="16" />
       </button>
-    </header>
-    <label class="jump-search"
-      ><Search :size="16" /><input
-        ref="input"
-        v-model="query"
-        type="search"
-        role="combobox"
-        aria-label="搜索画布、书稿、元素、技法或命令"
-        placeholder="搜索画布、书稿、元素、技法或命令"
-        aria-controls="jump-results"
-        aria-expanded="true"
-        :aria-activedescendant="results[index] ? 'jump-' + results[index].id : undefined"
-    /></label>
+    </div>
     <div
       id="jump-results"
       ref="list"
@@ -211,58 +292,96 @@ onMounted(() => {
         role="option"
         :aria-selected="position === index"
         tabindex="-1"
+        :disabled="state?.busy"
+        @pointermove="index = position"
         @click="choose(entry)"
       >
-        <span>{{ entry.label }}</span
-        ><small>{{ entry.group }}</small>
+        <component
+          :is="entry.icon ?? groupIcons[entry.group]"
+          :size="15"
+          aria-hidden="true"
+        />
+        <span :title="entry.label">{{ entry.label }}</span>
+        <small>{{ entry.group }}</small>
+        <CornerDownLeft
+          v-if="position === index"
+          :size="14"
+          aria-hidden="true"
+        />
       </button>
     </div>
     <p
       v-if="!results.length"
       role="status"
     >
-      没有匹配的结果
+      没有匹配的结果，试试更短的关键词
     </p>
+    <footer>
+      <span role="status">{{ results.length }} 个结果</span>
+      <kbd>↑</kbd><kbd>↓</kbd>选择 <kbd>Enter</kbd>打开 <kbd>Esc</kbd>关闭
+    </footer>
   </dialog>
 </template>
 <style scoped lang="less">
 .quick-jump {
-  width: min(500px, 92vw);
+  width: min(570px, 92vw);
+  margin: 15vh auto auto;
+  border-radius: 14px;
 }
 
 .jump-search {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 10px 14px 10px 18px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--line);
 }
 
-.jump-search input {
-  width: 100%;
+.jump-search input,
+.jump-search input:focus-visible {
+  flex: 1;
+  font-size: 15px;
+  height: 36px;
+  background: transparent;
+  border: 0;
+  outline: none;
 }
 
 .jump-results {
   overflow: auto;
   max-height: min(45vh, 360px);
-  padding: 0 6px 6px;
+  padding: 8px;
+  overscroll-behavior: contain;
 }
 
 .jump-results button {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 8px 12px;
+  min-height: 38px;
+  font-size: 13px;
   background: transparent;
   border-color: transparent;
 }
 
-.jump-results button[aria-selected='true'],
-.jump-results button:hover {
-  background: var(--surface-raised);
+.jump-results button svg {
+  color: var(--text-muted);
+}
+
+.jump-results button[aria-selected='true'] {
+  background: var(--accent-soft);
+}
+
+.jump-search:focus-within > svg,
+.jump-results button[aria-selected='true'] svg {
+  color: var(--accent);
 }
 
 .jump-results span {
+  margin-right: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -274,6 +393,35 @@ onMounted(() => {
 }
 
 .quick-jump p {
-  margin: 8px 14px 14px;
+  margin: 30px 14px 44px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-top: 1px solid var(--line);
+  color: var(--text-muted);
+  padding: 11px 18px;
+  font-size: 11px;
+}
+
+.quick-jump footer span {
+  margin-right: auto;
+}
+
+kbd {
+  color: var(--text);
+  padding: 2px 6px;
+  font: inherit;
+  background: var(--surface-raised);
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+
+kbd:not(kbd + kbd) {
+  margin-left: 8px;
 }
 </style>

@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-PROGRAM_HASH'; base-uri 'none'; form-action 'none'"
+    />
+    <title>分镜参考筛选 · 千代</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --paper: #f7f6f2;
+        --ink: #181816;
+        --sub: #64645c;
+        --line: #d7d6cd;
+        --serif: 'Source Han Serif SC', 'Noto Serif CJK SC', SimSun, serif;
+      }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          15px/1.7 'Microsoft YaHei UI',
+          'PingFang SC',
+          sans-serif;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        appearance: none;
+        cursor: pointer;
+        padding: 0;
+        background: none;
+        border: 0;
+      }
+      button:focus-visible {
+        outline: 2px solid #898267;
+        outline-offset: 3px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      main {
+        max-width: 1520px;
+        margin: auto;
+        padding: 0 clamp(20px, 4.5vw, 76px);
+      }
+      .brand {
+        font-size: 12px;
+        letter-spacing: 3px;
+        padding: 24px 0 12px;
+        border-bottom: 4px solid var(--ink);
+        display: flex;
+        justify-content: space-between;
+      }
+      header {
+        padding: 28px 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        flex-wrap: wrap;
+      }
+      h1 {
+        font: bold clamp(31px, 4vw, 54px)/1.15 var(--serif);
+        letter-spacing: 0.045em;
+      }
+      nav {
+        display: flex;
+        align-items: center;
+        gap: clamp(15px, 3.2vw, 44px);
+      }
+      nav button {
+        padding: 12px 0;
+        font-size: 16px;
+        font-weight: 600;
+        border-bottom: 2px solid transparent;
+        color: var(--sub);
+        white-space: nowrap;
+      }
+      nav button[aria-pressed='true'] {
+        border-color: currentColor;
+        color: var(--ink);
+      }
+      nav span {
+        font:
+          13px ui-monospace,
+          monospace;
+        margin-left: 6px;
+        opacity: 0.7;
+      }
+      .tools {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px 20px;
+        flex-wrap: wrap;
+        border-top: 1px solid var(--line);
+        padding: 15px 0 10px;
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--paper);
+      }
+      #filters,
+      #variants,
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        flex-wrap: wrap;
+      }
+      #filters button,
+      #variants button,
+      .actions button,
+      #all {
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        font-size: 13px;
+        padding: 6px 13px;
+      }
+      #filters button[aria-pressed='true'],
+      #variants button[aria-pressed='true'] {
+        background: var(--ink);
+        color: var(--paper);
+        border-color: var(--ink);
+      }
+      #filters button:hover,
+      .actions button:hover,
+      #variants button:hover {
+        border-color: currentColor;
+      }
+      input {
+        background: #fff;
+        border: 1px solid var(--line);
+        outline: 0;
+        border-radius: 5px;
+        padding: 7px 12px;
+        width: min(100%, 295px);
+        font-size: 14px;
+      }
+      input:focus {
+        border-color: var(--sub);
+      }
+      #intro {
+        margin: 5px 0 22px;
+        display: flex;
+        gap: 16px;
+        justify-content: space-between;
+        align-items: baseline;
+        font-size: 14px;
+        color: var(--sub);
+      }
+      #count {
+        white-space: nowrap;
+        font:
+          12px ui-monospace,
+          monospace;
+      }
+      #cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+        gap: 30px 24px;
+        align-items: stretch;
+      }
+      article {
+        display: flex;
+        flex-direction: column;
+        border-top: 2px solid var(--ink);
+        min-width: 0;
+        scroll-margin-top: 126px;
+      }
+      .image {
+        width: 100%;
+        aspect-ratio: 1.3;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        background: #ebeae4;
+        cursor: zoom-in;
+        overflow: hidden;
+      }
+      .image img {
+        display: block;
+        object-fit: contain;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+      }
+      .image.pair {
+        aspect-ratio: 1.1;
+        flex-direction: column;
+        padding: 6px;
+        background: #e3e2db;
+      }
+      .image.pair img {
+        height: calc(50% - 1px);
+        min-height: 0;
+      }
+      .copy {
+        padding: 13px 2px 0;
+        display: flex;
+        flex-direction: column;
+        align-items: start;
+        flex: 1;
+        gap: 7px;
+      }
+      .copy small {
+        color: var(--sub);
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        font-size: 12px;
+      }
+      .copy small b {
+        color: var(--ink);
+        font:
+          600 14px ui-monospace,
+          Consolas,
+          monospace;
+        letter-spacing: 0.08em;
+      }
+      h2 {
+        font: 700 22px/1.4 var(--serif);
+        margin-bottom: 3px;
+      }
+      .ask {
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .why {
+        color: #55554e;
+        font-size: 14px;
+        line-height: 1.85;
+        margin-bottom: 6px;
+      }
+      .read {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        margin-top: auto;
+        border-bottom: 1px solid var(--line);
+      }
+      .read:hover {
+        border-color: var(--ink);
+      }
+      #empty {
+        text-align: center;
+        padding: 60px 0;
+      }
+      #all {
+        margin-top: 12px;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        margin: 40px 0;
+        padding: 18px 0;
+        color: var(--sub);
+        font-size: 13px;
+      }
+      footer a {
+        color: inherit;
+      }
+      dialog {
+        width: min(1380px, 96vw);
+        max-height: 96dvh;
+        overscroll-behavior: contain;
+        margin: auto;
+        border: 1px solid #aaa99f;
+        border-radius: 8px;
+        background: var(--paper);
+        padding: 18px 22px;
+      }
+      dialog::backdrop {
+        background: #111d;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      h3 {
+        font-size: 17px;
+      }
+      .actions {
+        flex-shrink: 0;
+      }
+      #variants:not(:empty) {
+        margin-top: 10px;
+      }
+      #stage {
+        margin: 14px auto 10px;
+        height: clamp(280px, calc(92dvh - 198px), 1240px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #20201f;
+      }
+      #stage img,
+      #stage svg {
+        object-fit: contain;
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #stage svg {
+        overflow: hidden;
+      }
+      #note {
+        font-size: 14px;
+        line-height: 1.65;
+        max-width: 78em;
+        margin: auto;
+      }
+      #help {
+        font-size: 12px;
+        color: var(--sub);
+        text-align: center;
+        margin-top: 10px;
+      }
+      @media (max-width: 760px) {
+        main {
+          padding: 0 16px;
+        }
+        .brand {
+          font-size: 10px;
+          padding: 16px 0 10px;
+          letter-spacing: 1px;
+        }
+        header {
+          display: block;
+          padding: 20px 0 0;
+        }
+        nav {
+          margin-top: 12px;
+          justify-content: space-between;
+          gap: 4px;
+        }
+        nav button {
+          font-size: 14px;
+        }
+        nav span {
+          font-size: 11px;
+          margin-left: 3px;
+        }
+        input {
+          width: 100%;
+        }
+        #intro {
+          font-size: 13px;
+          gap: 4px;
+          display: block;
+        }
+        #count {
+          display: none;
+        }
+        .tools {
+          gap: 8px;
+          padding: 8px 0;
+          position: static;
+        }
+        #filters {
+          gap: 5px;
+        }
+        #filters button,
+        #variants button,
+        .actions button {
+          font-size: 12px;
+          padding: 6px 9px;
+        }
+        #cards {
+          gap: 24px 12px;
+          grid-template-columns: 1fr;
+        }
+        h2 {
+          font-size: 20px;
+        }
+        dialog {
+          padding: 12px;
+          width: 98vw;
+        }
+        .head {
+          flex-wrap: wrap;
+        }
+        #stage {
+          height: clamp(240px, calc(90dvh - 246px), 760px);
+        }
+        h3 {
+          font-size: 15px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="brand"><b>千代　/　漫画制作笔记</b><span>分镜与连读　·　选图手册</span></div>
+      <header>
+        <h1>分镜参考筛选</h1>
+        <nav aria-label="资料范围">
+          <button
+            type="button"
+            data-section="0"
+          >
+            新增案例<span></span>
+          </button>
+          <button
+            type="button"
+            data-section="1"
+          >
+            项目原库<span></span>
+          </button>
+          <button
+            type="button"
+            data-section="2"
+          >
+            制作指南<span></span>
+          </button>
+        </nav>
+      </header>
+      <div class="tools">
+        <div
+          id="filters"
+          role="group"
+          aria-label="取舍建议"
+        ></div>
+        <input
+          type="search"
+          placeholder="搜索这一类的全部资料"
+          aria-label="搜索分类内全部案例"
+        />
+      </div>
+      <div id="intro">
+        <p></p>
+        <span
+          id="count"
+          role="status"
+        ></span>
+      </div>
+      <div id="cards"><!--cards--></div>
+      <div
+        id="empty"
+        hidden
+      >
+        没有匹配的图例。试试「视线」「道具」或原图册编号。<br /><button
+          type="button"
+          id="all"
+        >
+          清除搜索
+        </button>
+      </div>
+      <footer>
+        <p>
+          原号按《漫画分镜技巧》133
+          例版编排。原图册未填写作者署名。图例经过筛选、转存与重新编排，教学内容沿用
+          <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans"
+            >CC BY-NC-SA 4.0</a
+          >。专项参考仍可按名称在千代里找回。
+        </p>
+        <p>
+          制作指南用 NovelAI V5 原画演示通用场景。练习中取用第 09 例的角色参考及第 116、117、131
+          例的制作用源图。图内默认同排从右到左，实际读序以画格为准。
+        </p>
+      </footer>
+    </main>
+    <dialog aria-labelledby="title">
+      <div class="head">
+        <h3 id="title"></h3>
+        <div class="actions">
+          <button
+            id="prev"
+            type="button"
+          >
+            上一例</button
+          ><button
+            id="next"
+            type="button"
+          >
+            下一例</button
+          ><button
+            id="close"
+            type="button"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+      <div
+        id="variants"
+        role="group"
+        aria-label="对照方式"
+      ></div>
+      <div
+        id="stage"
+        aria-live="polite"
+      >
+        <img alt="" /><svg
+          xmlns="http://www.w3.org/2000/svg"
+          role="img"
+        >
+          <image
+            x="0"
+            y="0"
+          />
+        </svg>
+      </div>
+      <p id="note"></p>
+      <p id="help"></p>
+    </dialog>
+    <script>
+      const one = (q) => document.querySelector(q)
+      const cards = Array.from(document.querySelectorAll('article'))
+      const groups = [
+        ['独立入库', '并入已有', '仅留图册'],
+        ['精选', '按场景查', '专项参考'],
+        ['连读常查', '按情节选', '画面与成稿'],
+      ]
+      const intro = {
+        独立入库: '这八例可以直接起稿。先遮住右半版，带着图下的问题读一遍，再看哪一格改变了答案。',
+        并入已有: '只取新的判断方式或制作用源图。每张图下都写了在千代里去哪里找这个方法。',
+        仅留图册: '这些用法成立，但依赖特定场景或与原库重合。这里保留图例，不再增加起稿条目。',
+        精选: '优先看拍什么、谁在看、动作如何接上。原有 18 例与新增 8 例一起组成项目中的精选技法。',
+        按场景查: '多人、跳时、并行叙事、跨页等问题实际出现时，再选一条来解决。',
+        专项参考: '斜格、特殊气泡和排线等只在需要时查。已有画布中的原始引用继续有效。',
+        连读常查: '合上剧本，先问人物知道什么、往哪里走、手中物件属于谁，再检查对白能不能顺着读。',
+        按情节选: '先决定读者在哪一刻要知道答案。有意延迟揭晓、停顿或误导时，保留适合故事的版本。',
+        画面与成稿: '站位稳定以后再看透视、接地、气泡、字形和裁切。按实际阅读尺寸复核。',
+      }
+      const tabs = Array.from(document.querySelectorAll('nav button'))
+      const search = one('input')
+      const modal = one('dialog')
+      let section = 0,
+        level = '',
+        visible = [],
+        index = 0,
+        variant = -1
+      const bank = cards.map((card) => [
+        card,
+        (card.textContent + ' ' + card.dataset.terms).toLowerCase(),
+      ])
+      function chooseSection(i) {
+        section = i
+        tabs.forEach((t, j) => {
+          t.setAttribute('aria-pressed', String(i === j))
+          t.querySelector('span').textContent = cards.filter((c) => +c.dataset.chapter === j).length
+        })
+        const filters = one('#filters')
+        filters.replaceChildren()
+        for (const tag of groups[section]) {
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.textContent = tag + ' ' + cards.filter((c) => c.dataset.level === tag).length
+          btn.dataset.level = tag
+          btn.onclick = () => {
+            level = tag
+            search.value = ''
+            filter()
+          }
+          filters.append(btn)
+        }
+        search.placeholder = ['搜索全部新增案例', '搜索原编号、场景或技巧', '搜索全部制作指南'][
+          section
+        ]
+        search.value = ''
+        level = groups[section][0]
+        filter()
+      }
+      function filter() {
+        const q = search.value.toLowerCase().trim()
+        const words = q.split(/\s+/u).filter(Boolean)
+        for (const b of one('#filters').children)
+          b.setAttribute('aria-pressed', String(!q && b.dataset.level === level))
+        visible = []
+        for (const [card, text] of bank) {
+          const ok =
+            +card.dataset.chapter === section &&
+            (!q ? card.dataset.level === level : words.every((w) => text.includes(w)))
+          card.hidden = !ok
+          if (ok) visible.push(card)
+        }
+        one('#count').textContent = visible.length + ' 项'
+        one('#empty').hidden = !!visible.length
+        one('#intro p').textContent = q
+          ? '已搜索当前分类中的全部条目，共找到 ' + visible.length + ' 项。'
+          : intro[level]
+        window.scrollTo(0, 0)
+      }
+      tabs.forEach((t) => (t.onclick = () => chooseSection(+t.dataset.section)))
+      search.oninput = filter
+      one('#all').onclick = () => {
+        search.value = ''
+        filter()
+        search.focus()
+      }
+      const stage = one('#stage'),
+        image = one('#stage img'),
+        area = one('#stage svg'),
+        frame = one('#stage image'),
+        opts = one('#variants')
+      function resetView() {
+        if (!modal.open || area.style.display === 'none') return
+        const { width, height } = area.viewBox.baseVal
+        const s = Math.min(stage.clientWidth / width, stage.clientHeight / height)
+        area.style.width = width * s + 'px'
+        area.style.height = height * s + 'px'
+      }
+      function showImage(i) {
+        const card = visible[index],
+          buttons = [...opts.children]
+        variant = i
+        const b = buttons[i]
+        buttons.forEach((btn, k) => btn.setAttribute('aria-pressed', String(i === k)))
+        const origin = card.querySelectorAll('img')[Number(b?.dataset.stage || 0)]
+        const coord = b?.dataset.bounds
+        image.hidden = !!coord
+        area.style.display = coord ? 'block' : 'none'
+        if (coord) {
+          const [x, y, r, d] = coord.split(',').map(Number)
+          frame.setAttribute('href', origin.src)
+          frame.setAttribute('width', origin.getAttribute('width'))
+          frame.setAttribute('height', origin.getAttribute('height'))
+          area.setAttribute('viewBox', [x, y, r - x, d - y].join(' '))
+          area.setAttribute('aria-label', origin.alt + ' ' + b.textContent)
+          resetView()
+        } else {
+          image.src = origin.src
+          image.alt = origin.alt
+        }
+        one('#note').textContent = b?.dataset.note || card.querySelector('.why').textContent
+      }
+      function openAt(n) {
+        index = (n + visible.length) % visible.length
+        const card = visible[index]
+        const prefix = card.querySelector('small b')?.textContent
+        one('#title').textContent =
+          (prefix ? prefix + '　' : '') + card.querySelector('h2').textContent
+        opts.replaceChildren(card.querySelector('template').content.cloneNode(true))
+        const compare = !!opts.querySelector('[data-bounds]')
+        if (compare) {
+          const all = document.createElement('button')
+          all.type = 'button'
+          all.textContent = '全图'
+          opts.prepend(all)
+        }
+        ;[...opts.children].forEach((b, i) => (b.onclick = () => showImage(i)))
+        one('#help').textContent =
+          (opts.childElementCount ? '按 ← → 切换版本，按 ↑ ↓ 换例' : '按 ← → 换例') +
+          '　·　Esc 关闭'
+        if (!modal.open) modal.showModal()
+        showImage(0)
+      }
+      function cycle(step) {
+        const n = opts.childElementCount
+        if (n < 2) {
+          openAt(index + step)
+          return
+        }
+        const start = opts.querySelector('[data-bounds]') ? 1 : 0
+        const length = n - start
+        if (variant < start) {
+          showImage(step > 0 ? start : n - 1)
+          return
+        }
+        showImage(start + ((variant - start + step + length) % length))
+      }
+      one('#cards').onclick = (e) => {
+        if (!e.target.closest('button')) return
+        const card = e.target.closest('article')
+        if (card) openAt(visible.indexOf(card))
+      }
+      one('#prev').onclick = () => openAt(index - 1)
+      one('#next').onclick = () => openAt(index + 1)
+      one('#close').onclick = () => modal.close()
+      stage.onclick = () => cycle(1)
+      modal.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault()
+          cycle(e.key === 'ArrowRight' ? 1 : -1)
+        }
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault()
+          openAt(index + (e.key === 'ArrowDown' ? 1 : -1))
+        }
+      })
+      modal.addEventListener('click', (e) => {
+        if (e.target !== modal) return
+        const box = modal.getBoundingClientRect()
+        if (
+          e.clientX < box.left ||
+          e.clientX > box.right ||
+          e.clientY < box.top ||
+          e.clientY > box.bottom
+        )
+          modal.close()
+      })
+      window.addEventListener('resize', resetView)
+      chooseSection(0)
+    </script>
+  </body>
+</html>

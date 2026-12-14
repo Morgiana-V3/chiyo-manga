@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import type { Matte } from '../../../shared/foreground'
+import { computed, onMounted, ref } from 'vue'
+import { ScanLine, WandSparkles, X } from 'lucide-vue-next'
+import { whitePaperMatte } from '../../../shared/foreground'
 import type { Asset } from '../../../shared/model'
 import { state, notifyUndo, assetUrl } from '../editor'
 import { useAnimatedDialog } from '../backdrop-close'
-import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{
   source: Asset
@@ -12,291 +12,233 @@ const props = defineProps<{
   layerId: string
   pageId: string
   partial: boolean
+  canRepair: boolean
 }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; repair: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const close = useAnimatedDialog(dialog, () => emit('close'))
-const projectId = state.value?.project.id
-const threshold = ref(242)
-const gap = ref(1)
-const radius = ref(0.025)
-type Mark = Matte['marks'][number]
-const mode = ref<Mark['mode']>('protect')
-const marks = ref<Mark[]>([])
-const history = ref<number[]>([])
+const session = state.value?.documentSession
+const recipe = whitePaperMatte(props.source)
 const stale = computed(
-  () => state.value?.project.id !== projectId || state.value?.project.revision !== props.revision,
+  () =>
+    state.value?.documentSession !== session ||
+    state.value?.project.revision !== props.revision ||
+    props.source.id !== recipe.sourceId ||
+    props.source.sha256 !== recipe.sourceHash,
 )
-const recipe = computed<Matte>(() => ({
-  sourceId: props.source.id,
-  sourceHash: props.source.sha256,
-  threshold: threshold.value,
-  gap: gap.value,
-  marks: marks.value.map((mark) => ({ ...mark })),
-}))
 const preview = ref('')
-const pending = ref(true)
+const original = ref(false)
+const pending = ref(false)
 const saving = ref(false)
 const failure = ref('')
-let timer: ReturnType<typeof setTimeout>
-let running = false
-let disposed = false
-let requested = 0
-let painted = 0
-async function render() {
-  if (running || disposed || stale.value) {
-    return
-  }
-  const version = requested
-  running = true
-  try {
-    const result = await window.chiyo.foreground(recipe.value, props.revision, false)
-    if (version === requested && !disposed) {
-      if (!result.url) {
-        throw new Error('未生成预览，请重试')
-      }
-      preview.value = result.url
-      painted = version
-    }
-  } catch (cause) {
-    if (version === requested && !disposed) {
-      failure.value = String(cause)
-    }
-  } finally {
-    running = false
-    if (!disposed && version !== requested) {
-      clearTimeout(timer)
-      timer = setTimeout(render, 60)
-    } else {
-      pending.value = false
-    }
-  }
+const showSource = computed(() => original.value || !preview.value)
+const busy = computed(() => !!state.value?.busy || stale.value || saving.value)
+function message(e: unknown) {
+  return (e instanceof Error ? e.message : '未能提取前景，请重试。').replace(
+    /^Error invoking remote method '[^']+': (Error: )?/,
+    '',
+  )
 }
-function requestPreview() {
-  requested++
+async function render() {
+  if (pending.value || busy.value) return
   pending.value = true
   failure.value = ''
-  clearTimeout(timer)
-  timer = setTimeout(render, 85)
-}
-watch(recipe, requestPreview, { immediate: true, flush: 'sync' })
-let pointer: number | undefined
-function addPoint(event: PointerEvent, first = false) {
-  if (
-    event.pointerId !== pointer ||
-    marks.value.length >= 256 ||
-    (!first && mode.value === 'clearArea')
-  ) {
-    return
+  try {
+    const result = await window.chiyo.foreground(recipe, props.revision, false)
+    if (!result.url) throw new Error('未生成预览，请重试。')
+    preview.value = result.url
+    original.value = false
+  } catch (cause) {
+    failure.value = message(cause)
+  } finally {
+    pending.value = false
   }
-  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const x = (event.clientX - bounds.left) / bounds.width
-  const y = (event.clientY - bounds.top) / bounds.height
-  if (x < 0 || x > 1 || y < 0 || y > 1) {
-    return
-  }
-  const last = marks.value.at(-1)
-  const spacing = radius.value * Math.min(props.source.width, props.source.height)
-  let steps = 1
-  if (!first && last) {
-    const distance = Math.hypot(
-      (x - last.x) * props.source.width,
-      (y - last.y) * props.source.height,
-    )
-    if (distance < spacing / 2) {
-      return
-    }
-    steps = Math.ceil(distance / spacing)
-  }
-  const count = Math.min(steps, 256 - marks.value.length)
-  const points = Array.from({ length: count }, (_, index) => ({
-    x: !first && last ? last.x + (x - last.x) * ((index + 1) / steps) : x,
-    y: !first && last ? last.y + (y - last.y) * ((index + 1) / steps) : y,
-    mode: mode.value,
-    radius: radius.value,
-  }))
-  marks.value.push(...points)
-}
-function startStroke(event: PointerEvent) {
-  if (
-    event.button !== 0 ||
-    pointer !== undefined ||
-    saving.value ||
-    stale.value ||
-    marks.value.length >= 256
-  ) {
-    return
-  }
-  pointer = event.pointerId
-  const image = event.currentTarget as HTMLElement
-  image.setPointerCapture(pointer)
-  history.value.push(marks.value.length)
-  addPoint(event, true)
-}
-function endStroke(event: PointerEvent) {
-  if (event.pointerId === pointer) {
-    pointer = undefined
-  }
-}
-function undoStroke() {
-  const start = history.value.pop()
-  if (start !== undefined) {
-    marks.value.splice(start)
-  }
-}
-function reset() {
-  marks.value = []
-  history.value = []
-  threshold.value = 242
-  gap.value = 1
 }
 async function save() {
-  if (pending.value || saving.value || stale.value || painted !== requested || state.value?.busy) {
-    return
-  }
+  if (busy.value || pending.value || !preview.value) return
   saving.value = true
   try {
     const result = await window.chiyo.extractForeground(
-      recipe.value,
+      recipe,
       props.revision,
       props.pageId,
       props.layerId,
       props.partial,
     )
-    if (!result.assetId) {
-      throw new Error('未能写入透明前景')
-    }
-    notifyUndo('已将透明前景写入图层')
+    if (!result.assetId) throw new Error('未能写入透明前景。')
+    notifyUndo(props.partial ? '已为局部出格应用透明前景' : '已新建透明前景层')
     close()
   } catch (cause) {
-    failure.value = String(cause)
+    failure.value = message(cause)
   } finally {
     saving.value = false
   }
 }
-onMounted(() => dialog.value?.showModal())
-onUnmounted(() => {
-  disposed = true
-  clearTimeout(timer)
+onMounted(() => {
+  dialog.value?.showModal()
+  void render()
 })
 </script>
 <template>
-  <dialog
-    ref="dialog"
-    class="workflow-dialog cutout-dialog"
-    aria-label="前景抠图"
-    @keydown.stop
-    @cancel.prevent="!saving && close()"
-  >
-    <h2>前景抠图</h2>
-    <div class="cutout-stage">
-      <img
-        :src="preview || assetUrl(source.id)"
-        alt="前景抠图预览"
-        draggable="false"
-        @pointerdown.prevent="startStroke"
-        @pointermove="addPoint($event)"
-        @pointerup="endStroke"
-        @lostpointercapture="endStroke"
-      />
-    </div>
-    <fieldset :disabled="saving || stale">
-      <div class="field-grid">
-        <label
-          >阈值 · {{ threshold
-          }}<input
-            v-model.number="threshold"
-            type="range"
-            min="150"
-            max="254"
-        /></label>
-        <label
-          >防漏缺口 · {{ gap }} px<input
-            v-model.number="gap"
-            type="range"
-            min="0"
-            max="3"
-        /></label>
-        <label
-          >修补工具<AppSelect
-            v-model="mode"
-            :options="
-              [
-                { value: 'protect', label: '保留前景' },
-                { value: 'erase', label: '擦除背景' },
-                { value: 'clearArea', label: '点选去底' },
-              ] as const
-            "
-        /></label>
-        <label v-if="mode !== 'clearArea'"
-          >笔刷半径 · {{ Math.round(radius * 1000) / 10 }}%<input
-            v-model.number="radius"
-            type="range"
-            min="0.001"
-            max="0.08"
-            step="0.001"
-        /></label>
-      </div>
-      <div class="button-row">
+  <Teleport to="body">
+    <dialog
+      ref="dialog"
+      class="paper-dialog cutout-dialog"
+      aria-label="自动去白底"
+      tabindex="-1"
+      @keydown.stop
+      @cancel.prevent="!saving && close()"
+    >
+      <header>
+        <ScanLine :size="18" />
+        <h2>自动去白底</h2>
+        <span>{{ source.name }}</span>
         <button
-          :disabled="!history.length"
-          @click="undoStroke"
+          type="button"
+          class="icon-button"
+          aria-label="关闭去白底"
+          :disabled="saving"
+          @click="close()"
         >
-          撤销笔触</button
-        ><button @click="reset">重置</button>
-      </div>
-    </fieldset>
-    <p
-      v-if="stale"
-      role="alert"
-    >
-      工程已变化，请重新打开前景抠图。
-    </p>
-    <p
-      v-else-if="failure"
-      role="alert"
-    >
-      {{ failure }} <button @click="requestPreview">重试预览</button>
-    </p>
-    <p v-else-if="marks.length >= 256">已达修补点上限，可撤销笔触后继续。</p>
-    <footer class="button-row">
-      <span
-        v-if="pending"
-        role="status"
-        >更新预览中…</span
-      ><button
-        :disabled="saving"
-        @click="close()"
-      >
-        取消</button
-      ><button
-        class="primary"
-        :disabled="pending || saving || stale || state?.busy || painted !== requested"
-        @click="save"
-      >
-        {{ saving ? '正在写入…' : '应用到图层' }}
-      </button>
-    </footer>
-  </dialog>
+          <X :size="17" />
+        </button>
+      </header>
+      <section>
+        <div class="cutout-stage">
+          <img
+            :src="showSource ? assetUrl(source.id) : preview"
+            :alt="showSource ? '原稿' : '透明前景预览'"
+            draggable="false"
+          />
+        </div>
+        <div
+          v-if="preview"
+          class="segmented"
+          role="group"
+          aria-label="前景对照"
+        >
+          <button
+            :aria-pressed="showSource"
+            @click="original = true"
+          >
+            原稿
+          </button>
+          <button
+            :aria-pressed="!showSource"
+            @click="original = false"
+          >
+            透明前景
+          </button>
+        </div>
+        <p
+          v-if="stale"
+          role="alert"
+        >
+          工程已变化，请重新打开自动去白底。
+        </p>
+        <p
+          v-else-if="failure"
+          role="alert"
+        >
+          {{ failure }}
+          <button
+            v-if="!preview"
+            :disabled="busy"
+            @click="render"
+          >
+            重试
+          </button>
+        </p>
+        <p
+          v-else-if="pending"
+          role="status"
+        >
+          正在分离白底…
+        </p>
+        <p v-else>
+          只在本机移除与图边相连的白底。{{
+            partial ? '仅用于圈选的出格部分。' : '透明前景将放在新图层，原稿保留。'
+          }}
+        </p>
+      </section>
+      <footer>
+        <button
+          v-if="canRepair"
+          type="button"
+          class="repair"
+          :disabled="busy"
+          title="返回原稿圈选修改范围，不发送图片"
+          @click="close(() => emit('repair'))"
+        >
+          <WandSparkles :size="15" />转到 AI 修稿
+        </button>
+        <button
+          :disabled="saving"
+          @click="close()"
+        >
+          取消
+        </button>
+        <button
+          class="primary"
+          :disabled="pending || busy || !preview"
+          @click="save"
+        >
+          {{ saving ? '正在写入…' : partial ? '用于局部出格' : '新建前景层' }}
+        </button>
+      </footer>
+    </dialog>
+  </Teleport>
 </template>
 <style scoped lang="less">
+@import url('../board/page-layout-dialog.less');
+
 .cutout-dialog {
-  width: min(720px, 92vw);
+  width: min(740px, 94vw);
+  height: min(700px, 90vh);
+}
+
+section {
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  gap: 12px;
 }
 
 .cutout-stage {
+  min-height: 0;
   display: grid;
   place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   background: var(--surface-raised);
-  margin-bottom: 8px;
+  overflow: hidden;
+  border-radius: 6px;
 }
 
 .cutout-stage img {
   display: block;
   max-width: 100%;
-  max-height: 45vh;
-  touch-action: none;
-  cursor: crosshair;
-  background: repeating-conic-gradient(#45464b 0% 25%, #38393d 0% 50%) 0 0 / 16px 16px;
+  max-height: 100%;
+  background: repeating-conic-gradient(#515157 0% 25%, #424249 0% 50%) 0 0 / 18px 18px;
+}
+
+.segmented {
+  justify-self: center;
+}
+
+p {
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+p[role='alert'] {
+  color: var(--danger);
+}
+
+footer {
+  justify-content: flex-end;
+}
+
+.repair {
+  margin-right: auto;
 }
 </style>

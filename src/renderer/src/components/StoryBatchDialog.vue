@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import type { Page } from '../../../shared/model'
+import { ScrollText } from 'lucide-vue-next'
+import {
+  adoptedPages,
+  isBlankPage,
+  maxBookPages,
+  maxPageVersions,
+  type Page,
+} from '../../../shared/model'
 import { parseStory } from '../../../shared/story-layout'
 import { useAnimatedDialog } from '../backdrop-close'
 import { state, error, execute, notifyUndo, linkedScriptPages } from '../editor'
@@ -9,6 +16,8 @@ const props = defineProps<{ paper: Page; direction: 'rtl' | 'ltr' }>()
 const emit = defineEmits<{ close: []; inserted: [id: string] }>()
 const dialog = ref<HTMLDialogElement>()
 const close = useAnimatedDialog(dialog, () => emit('close'))
+const canUseBlank = computed(() => !props.paper.spread && isBlankPage(props.paper))
+const useBlank = ref(canUseBlank.value && state.value?.project.pages.length === 1)
 const source = ref('')
 const perPage = ref(4)
 const breaks = ref<string[]>([])
@@ -29,10 +38,17 @@ const plan = computed(() => {
       pageBreakBefore: breaks.value.includes(shot.id),
     }))
     const pages = linkedScriptPages(sequence, props.paper, perPage.value, props.direction)
-    if (pages.length + (state.value?.project.pages.length ?? 0) > 100) {
+    const reuse = canUseBlank.value && useBlank.value
+    if (reuse && pages.length) {
+      pages[0] = { ...pages[0], id: props.paper.id, name: props.paper.name }
+    }
+    const project = state.value?.project
+    if (project && pages.length + project.pages.length - Number(reuse) > maxPageVersions)
+      return { pages, message: '建页后超过 300 个页面版本，请清理不用的备选' }
+    if (project && pages.length + adoptedPages(project).length - Number(reuse) > maxBookPages) {
       return { pages, message: '建页后超过工程的 100 页上限' }
     }
-    return { pages }
+    return { pages, reuse }
   } catch (cause) {
     return { message: cause instanceof Error ? cause.message : String(cause) }
   }
@@ -43,10 +59,16 @@ async function insert() {
     return
   }
   busy.value = true
-  await execute({ type: 'pages.insert', anchor: { id: props.paper.id, side: 'after' }, pages })
+  const side = plan.value.reuse ? 'use-blank' : 'after'
+  await execute({
+    type: 'pages.insert',
+    anchor: { id: props.paper.id, side },
+    pages,
+    pageBoards: true,
+  })
   failure.value = error.value
   if (!failure.value) {
-    notifyUndo('已从剧本插入 ' + pages.length + ' 页')
+    notifyUndo('已将剧本排成 ' + pages.length + ' 页')
     close(() => {
       emit('inserted', pages[0].id)
       emit('close')
@@ -65,26 +87,40 @@ onMounted(() => dialog.value?.showModal())
     @cancel.prevent="!busy && close()"
     @keydown.stop
   >
-    <h2>从剧本批量建页</h2>
+    <h2><ScrollText :size="18" />剧本分镜</h2>
     <label
       >整话剧本<textarea
         v-model="source"
-        rows="6"
+        rows="8"
         autofocus
-        placeholder="用空行分隔镜头，用引号标记对白"
+        placeholder="用空行分隔镜头，用引号标出对白。&#10;&#10;推开门，排练室里只亮着一盏灯。&#10;&#10;“你怎么还没走？”"
       />
     </label>
-    <label
-      >每页最多格数<input
-        v-model.number="perPage"
-        type="number"
-        min="1"
-        max="6"
-        step="1"
-    /></label>
-    <p>
-      插入「{{ paper.name }}」之后 · {{ direction === 'rtl' ? '从右向左' : '从左向右' }} ·
-      {{ plan.pages?.length ?? 0 }} 页
+    <div class="story-options">
+      <label
+        >每页最多
+        <select v-model.number="perPage">
+          <option
+            v-for="count in 6"
+            :key="count"
+            :value="count"
+          >
+            {{ count }} 格
+          </option>
+        </select>
+      </label>
+      <label v-if="canUseBlank"
+        ><input
+          v-model="useBlank"
+          type="checkbox"
+        />从当前空白页开始</label
+      >
+    </div>
+    <p class="story-summary">
+      <span>{{
+        useBlank && canUseBlank ? '从「' + paper.name + '」开始' : '插在「' + paper.name + '」之后'
+      }}</span>
+      · {{ direction === 'rtl' ? '从右向左' : '从左向右' }} · {{ shots.length }} 格
     </p>
     <div class="story-preview">
       <section
@@ -103,7 +139,7 @@ onMounted(() => dialog.value?.showModal())
               v-model="breaks"
               type="checkbox"
               :value="panel.id"
-            />格前翻页</label
+            />从此格另起一页</label
           >
         </div>
       </section>
@@ -125,19 +161,59 @@ onMounted(() => dialog.value?.showModal())
         :disabled="!plan.pages?.length || !!plan.message || busy || state?.busy"
         @click="insert"
       >
-        插入 {{ plan.pages?.length ?? 0 }} 页
+        {{ busy ? '正在建页…' : '生成 ' + (plan.pages?.length ?? 0) + ' 页' }}
       </button>
     </footer>
   </dialog>
 </template>
 <style scoped lang="less">
+h2,
+.story-options,
+.story-options label,
+.story-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+h2 svg {
+  color: var(--accent);
+}
+
+.story-options {
+  justify-content: space-between;
+}
+
+.story-options label {
+  flex-direction: row;
+  white-space: nowrap;
+  margin-top: 0;
+}
+
+.story-options select {
+  width: 80px;
+}
+
+.story-summary {
+  padding: 12px;
+  background: var(--surface-raised);
+  border-radius: 8px;
+  color: var(--text-muted);
+}
+
+.story-summary span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
 .story-preview {
-  max-height: 32vh;
+  max-height: 25vh;
   overflow: auto;
 }
 
 .story-preview section {
-  padding: 6px 0;
+  padding: 12px 4px;
   border-top: 1px solid var(--line);
 }
 
@@ -155,7 +231,13 @@ onMounted(() => dialog.value?.showModal())
 }
 
 .shot-row label {
+  margin: 7px 0;
   flex-direction: row;
   align-items: center;
+}
+
+footer.button-row button {
+  flex: none;
+  min-width: 82px;
 }
 </style>

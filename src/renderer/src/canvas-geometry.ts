@@ -37,7 +37,7 @@ export function shapeHandles(layer: Layer): ShapeHandle[] {
   if (layer.kind !== 'balloon') return []
   if (!layer.balloonStyle) return shapeHandles(editableBalloon(layer))
   const handles: ShapeHandle[] = []
-  if (['oval', 'organic', 'whisper'].includes(layer.balloonStyle)) {
+  if (layer.balloonInk || ['oval', 'organic', 'whisper'].includes(layer.balloonStyle)) {
     handles.push(
       ...outlineNodes(layer).map((point, index): ShapeHandle => ({
         kind: 'outline',

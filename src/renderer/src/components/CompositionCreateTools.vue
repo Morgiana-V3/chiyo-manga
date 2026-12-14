@@ -2,7 +2,7 @@
 import { presets, createPreset, type Preset, type PresetHit } from '../board/composition-create'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { MessageCircle, AudioLines, Scan } from 'lucide-vue-next'
-import { balloonPreferences, saveBalloonPreferences } from '../../../shared/model'
+import { balloonPreferences, saveBalloonPreferences, type Layer } from '../../../shared/model'
 import { mangaFonts } from '../../../shared/manga-fonts'
 import { state } from '../editor'
 import { composition } from '../board/composition-context'
@@ -10,6 +10,7 @@ import BoardPopover from '../board/BoardPopover.vue'
 import CompositionPresetPreview from './CompositionPresetPreview.vue'
 
 type CreationPreset = Exclude<Preset, { kind: 'template' }>
+const emit = defineEmits<{ lettering: [layer: Layer] }>()
 const props = defineProps<{
   hit: (event: PointerEvent, whole: boolean) => PresetHit | undefined
   clear: () => void
@@ -26,10 +27,13 @@ const families = {
   effect: { label: '效果层', icon: Scan },
 }
 const popup = ref<{ x: number; y: number; kind: CreationPreset['kind'] }>()
+const inkFamily = ref(true)
 const options = computed(() =>
   presets.filter(
     (preset): preset is CreationPreset =>
-      preset.kind !== 'template' && preset.kind === popup.value?.kind,
+      preset.kind !== 'template' &&
+      preset.kind === popup.value?.kind &&
+      (preset.kind !== 'balloon' || preset.id === 'borderless' || !!preset.ink === inkFamily.value),
   ),
 )
 function choose(event: MouseEvent, kind: CreationPreset['kind']) {
@@ -86,7 +90,7 @@ function release(e: PointerEvent) {
 }
 function place(preset: CreationPreset, hit?: PresetHit) {
   popup.value = undefined
-  void createPreset(preset, hit)
+  void createPreset(preset, hit, (layer) => emit('lettering', layer))
 }
 onBeforeUnmount(cancel)
 </script>
@@ -146,17 +150,40 @@ onBeforeUnmount(cancel)
         </select></label
       >
     </div>
+    <div
+      v-if="popup.kind === 'balloon'"
+      class="ink-family"
+      role="group"
+      aria-label="气泡轮廓"
+    >
+      <button
+        type="button"
+        :aria-pressed="inkFamily"
+        @click="inkFamily = true"
+      >
+        V5 原稿
+      </button>
+      <button
+        type="button"
+        :aria-pressed="!inkFamily"
+        @click="inkFamily = false"
+      >
+        基础
+      </button>
+    </div>
     <div class="template-grid">
       <div
         v-for="preset in options"
-        :key="preset.id"
+        :key="preset.kind === 'balloon' ? (preset.ink ?? preset.id) : preset.id"
         class="preset-option"
       >
         <button
           @pointerdown="start($event, preset)"
           @click="place(preset)"
         >
-          <CompositionPresetPreview :preset="preset" /><span>{{ preset.label }}</span>
+          <CompositionPresetPreview :preset="preset" /><span>{{
+            preset.kind === 'balloon' && preset.id === 'borderless' ? '只排字' : preset.label
+          }}</span>
         </button>
       </div>
     </div>
@@ -171,6 +198,28 @@ onBeforeUnmount(cancel)
   ></Teleport>
 </template>
 <style scoped lang="less">
+.ink-family {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  background: var(--surface);
+  padding: 3px;
+  border-radius: 7px;
+}
+
+.ink-family button {
+  border: 0;
+  color: var(--text-muted);
+  background: transparent;
+  font-size: 12px;
+  min-height: 28px;
+}
+
+.ink-family button[aria-pressed='true'] {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
 .preset-option {
   display: grid;
   align-content: start;

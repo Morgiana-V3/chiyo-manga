@@ -28,8 +28,25 @@ export function artworkLayers(layers: Layer[], view: ArtworkView): Layer[] {
   if (view === 'draft')
     return layers.filter((layer) => layer.kind === 'group' || drafts.has(layer.id))
   if (view === 'sample-art')
-    return layers.filter((l) => !drafts.has(l.id) && l.kind !== 'text' && l.kind !== 'balloon')
+    return layers
+      .filter((l) => !drafts.has(l.id) && l.kind !== 'text' && l.kind !== 'balloon')
+      .map((l) => (l.surfaceText ? { ...l, surfaceText: null } : l))
   return drafts.size ? layers.filter((layer) => !drafts.has(layer.id)) : layers
+}
+
+// Canvas hit testing, snapping, reading and preflight must all see the same
+// printable layers, including visibility inherited from nested folders.
+export function visiblePrintLayers(page: Pick<Page, 'layers'>) {
+  const final = artworkLayers(page.layers, 'final')
+  const byId = new Map(final.map((l) => [l.id, l]))
+  return final.filter((l) => {
+    let node: Layer | undefined = l
+    while (node) {
+      if (!node.visible || node.opacity === 0) return false
+      node = node.folderId ? byId.get(node.folderId) : undefined
+    }
+    return true
+  })
 }
 
 export function insertPanelArtwork(layers: Layer[], panel: Layer, image: Layer): void {
@@ -73,6 +90,73 @@ export function subtreeIds(layers: Layer[], id: string): Set<string> {
     }
   }
   return ids
+}
+
+// Both clipping and folders use absolute paper coordinates. Follow both links once,
+// even when the same image is inside a folder and clipped to a panel in that folder.
+export function alignedPatches(layers: Layer[], source: Layer) {
+  if (source.kind !== 'image' || source.imageMask) return []
+  return layers.filter(
+    (layer) =>
+      layer.kind === 'image' &&
+      layer.imageMask &&
+      layer.patchSourceId === source.id &&
+      layer.parentId === source.parentId &&
+      layer.folderId === source.folderId &&
+      (['x', 'y', 'width', 'height', 'rotation'] as const).every(
+        (key) => layer[key] === source[key],
+      ) &&
+      JSON.stringify(layer.sourceCrop) === JSON.stringify(source.sourceCrop),
+  )
+}
+
+export function linkedOriginal(layers: Layer[], patch: Layer) {
+  if (!patch.patchSourceId || !patch.imageMask) return
+  const source = layers.find((l) => l.id === patch.patchSourceId)
+  return source && alignedPatches(layers, source).some((l) => l.id === patch.id)
+    ? source
+    : undefined
+}
+
+export function translationTargets(layers: Layer[], id: string, frameOnly = false) {
+  const root = layers.find((entry) => entry.id === id)
+  if (!root || isLayerLocked(layers, root)) throw new Error('图层不存在或已锁定')
+  const ids = new Set([id])
+  for (const patch of alignedPatches(layers, root)) {
+    if (isLayerLocked(layers, patch)) throw new Error('请先解锁原稿的修稿层')
+    ids.add(patch.id)
+  }
+  if (root.kind === 'group' || (root.kind === 'panel' && !frameOnly)) {
+    for (const parentId of ids) {
+      for (const child of layers) {
+        if (child.folderId !== parentId && child.parentId !== parentId) continue
+        if (isLayerLocked(layers, child)) {
+          throw new Error(
+            root.kind === 'panel'
+              ? '格内有锁定图层。解锁后可以一起移动，按住 Alt 拖动可只移格框'
+              : '文件夹内有锁定图层，请先解锁',
+          )
+        }
+        ids.add(child.id)
+      }
+    }
+  }
+  return ids
+}
+
+export function translateLayers(
+  layers: Layer[],
+  ids: Set<string>,
+  dx: number,
+  dy: number,
+): Layer[] {
+  return layers.map((layer) => {
+    if (!ids.has(layer.id)) return layer
+    const next = { ...layer, x: layer.x + dx, y: layer.y + dy }
+    if (layer.patchSourceId && !ids.has(layer.patchSourceId) && (dx || dy))
+      delete next.patchSourceId
+    return next
+  })
 }
 
 // Storage order is back to front, with each folder immediately before its subtree.

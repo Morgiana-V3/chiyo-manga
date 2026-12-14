@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed } from 'vue'
+import { regionShape } from '../board/art-region'
 import { imageViewport } from '../../../shared/regions'
 import type { Layer } from '../../../shared/model'
 import type { Point } from '../../../shared/panel-geometry'
@@ -11,12 +12,6 @@ const props = defineProps<{
   inverted?: boolean
   zoom: number
 }>()
-const maskId = `region-preview-${useId().replaceAll(':', '')}`
-function polygon(points: Point[]): string {
-  return points
-    .map(([x, y]) => `${x * (asset.value?.width ?? 1)},${y * (asset.value?.height ?? 1)}`)
-    .join(' ')
-}
 const asset = computed(() =>
   state.value?.project.assets.find((entry) => entry.id === props.layer.assetId),
 )
@@ -28,27 +23,15 @@ const scale = computed(() =>
     ? Math.max(props.layer.width / view.value.width, props.layer.height / view.value.height)
     : 1,
 )
-const path = computed(() =>
-  [
-    ...(props.inverted
-      ? [
-          [
-            [0, 0],
-            [1, 0],
-            [1, 1],
-            [0, 1],
-          ],
-        ]
-      : []),
-    props.points,
-    ...(props.holes ?? []),
-  ]
-    .map(
-      (polygon) =>
-        `M ${polygon.map(([x, y]) => `${x * (asset.value?.width ?? 1)},${y * (asset.value?.height ?? 1)}`).join(' L ')} Z`,
+const path = computed(() => {
+  const w = asset.value?.width ?? 1
+  const h = asset.value?.height ?? 1
+  return regionShape(props.points, props.holes, props.inverted)
+    .flatMap((poly) =>
+      poly.map((ring) => 'M' + ring.map(([x, y]) => [x * w, y * h]).join('L') + 'Z'),
     )
-    .join(' '),
-)
+    .join(' ')
+})
 </script>
 <template>
   <g
@@ -64,48 +47,24 @@ const path = computed(() =>
       preserveAspectRatio="xMidYMid slice"
       overflow="hidden"
     >
-      <defs>
-        <mask
-          :id="maskId"
-          maskUnits="userSpaceOnUse"
-          x="0"
-          y="0"
-          :width="asset.width"
-          :height="asset.height"
-          style="mask-type: luminance"
-        >
-          <rect
-            :width="asset.width"
-            :height="asset.height"
-            :fill="inverted ? '#ffffff' : '#000000'"
-          />
-          <polygon
-            :points="polygon(points)"
-            :fill="inverted ? '#000000' : '#ffffff'"
-          />
-          <polygon
-            v-for="(hole, index) in holes ?? []"
-            :key="index"
-            :points="polygon(hole)"
-            :fill="inverted ? '#ffffff' : '#000000'"
-          />
-        </mask>
-      </defs>
-      <rect
-        :width="asset.width"
-        :height="asset.height"
-        fill="#e59db5"
-        fill-opacity="0.25"
-        :mask="`url(#${maskId})`"
-      />
-      <path
-        :d="path"
-        fill="none"
-        fill-rule="evenodd"
-        stroke="#f274a1"
-        :stroke-width="2 / (zoom * scale)"
-        :stroke-dasharray="`${6 / (zoom * scale)} ${4 / (zoom * scale)}`"
-      />
+      <g
+        :stroke-width="1.3 / (zoom * scale)"
+        stroke-linejoin="round"
+      >
+        <path
+          :d="path"
+          stroke="#111114"
+          fill-rule="evenodd"
+          fill="#1d1d20"
+          fill-opacity=".17"
+        />
+        <path
+          :d="path"
+          stroke="#ffffff"
+          fill="none"
+          :stroke-dasharray="`${5 / (zoom * scale)} ${4 / (zoom * scale)}`"
+        />
+      </g>
     </svg>
   </g>
 </template>

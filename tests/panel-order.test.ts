@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { applyAction } from '../src/shared/actions'
+import { createProject, actionSchema, makeLayer, type Layer } from '../src/shared/model'
+import { pageLettering } from '../src/shared/lettering'
+import { panelReadingOrder, readingPanels } from '../src/shared/panel-order'
+import { frameAt, readerCrop, detailCrop } from '../src/renderer/src/reader-frames'
+import { techniquePanels } from '../src/shared/storyboard-application'
+
+function frame(name: string, x: number, y: number, width = 300, height = 300) {
+  return makeLayer('panel', { name, x, y, width, height, strokeWidth: 4 })
+}
+const names = (layers: Layer[]) => layers.map((p) => p.name).join(' ')
+test('横贯的行先读，竖向长格与两侧叠格按书稿方向分列，忽略图层堆放顺序', () => {
+  const panels = [
+    frame('下', 10, 712, 1000),
+    frame('长', 420, 100, 400, 600),
+    frame('上', 10, 0, 1000, 90),
+    frame('左下', 10, 410, 400, 290),
+    frame('左上', 10, 100, 400, 290),
+  ]
+  assert.equal(names(panelReadingOrder(panels, 'rtl')), '上 长 左上 左下 下')
+  assert.equal(names(panelReadingOrder(panels, 'ltr')), '上 左上 左下 长 下')
+  assert.equal(names(panels), '下 长 上 左下 左上')
+  panels[3].readingOrder = 1
+  panels[0].readingOrder = 2
+  assert.equal(names(panelReadingOrder(panels, 'rtl')), '左下 下 上 长 左上')
+  assert.equal(names(panelReadingOrder(panels, 'rtl', true)), '上 长 左上 左下 下')
+})
+test('手绘重叠容差、插格命中和隐藏、草稿、零透明度、纸外过滤', () => {
+  const page = createProject().pages[0]
+  const right = frame('右', 300, 28)
+  const left = frame('左', 12, 24)
+  const inset = frame('插', 240, 156, 120, 120)
+  const group = makeLayer('group', { visible: false })
+  page.layers = [
+    left,
+    right,
+    inset,
+    group,
+    { ...frame('隐', 32, 48), folderId: group.id },
+    { ...frame('草', 120, 90), draft: true },
+    { ...frame('透', 240, 90), opacity: 0 },
+    frame('外', -300, 0),
+  ]
+  const panels = readingPanels(page, 'rtl')
+  assert.equal(names(panels), '右 左 插')
+  assert.equal(frameAt(page, panels, 303, 224)?.id, inset.id)
+  assert.equal(frameAt(page, panels, 570, 96)?.id, right.id)
+  assert.equal(frameAt(page, panels, 750, 96), undefined)
+})
+test('手动排序同时作用于校对、逐格阅读和技法应用，撤回自动排序不改动图层内容', () => {
+  const project = createProject()
+  const page = project.pages[0]
+  const a = frame('左', 0, 20)
+  const b = frame('右', 360, 20)
+  const c = { ...frame('草稿', 640, 20), draft: true, readingOrder: 5 }
+  page.layers = [
+    a,
+    b,
+    c,
+    makeLayer('text', { text: '乙', parentId: b.id }),
+    makeLayer('balloon', { text: '甲', parentId: a.id }),
+  ]
+  const action = { type: 'panel.order', pageId: page.id, ids: [a.id, b.id] } as const
+  const manual = applyAction(project, actionSchema.parse(action))
+  const updated = manual.pages[0]
+  assert.equal(names(readingPanels(updated, 'rtl')), '左 右')
+  assert.equal(names(techniquePanels(updated, 'rtl').filter((p) => !p.draft)), '左 右')
+  assert.deepEqual(
+    pageLettering(updated, 'rtl').map((x) => x.layer.text),
+    ['甲', '乙'],
+  )
+  assert.equal(a.readingOrder, undefined)
+  assert.equal(updated.layers.find((l) => l.id === c.id)?.readingOrder, 5)
+  assert.equal(manual.revision, project.revision + 1)
+  const restored = applyAction(manual, actionSchema.parse({ ...action, automatic: true })).pages[0]
+  assert.equal(names(readingPanels(restored, 'rtl')), '右 左')
+  assert.deepEqual(
+    restored.layers.map((l) => l.id),
+    page.layers.map((l) => l.id),
+  )
+  assert.deepEqual(
+    pageLettering(restored, 'rtl').map((x) => x.layer.text),
+    ['乙', '甲'],
+  )
+})
+test('读序拒绝重复、非画格及锁定画格，不留下部分更改', () => {
+  const project = createProject()
+  const page = project.pages[0]
+  const group = makeLayer('group', { locked: true })
+  const a = frame('A', 12, 0)
+  const b = { ...frame('B', 600, 0), folderId: group.id }
+  page.layers = [a, group, b]
+  const order = (ids: string[]) =>
+    applyAction(project, { type: 'panel.order', pageId: page.id, ids })
+  assert.throws(() => order([a.id, a.id]), /重复/u)
+  assert.throws(() => order([a.id, group.id]), /变化/u)
+  assert.throws(() => order([a.id, b.id]), /解锁/u)
+  assert.equal(a.readingOrder, undefined)
+  b.readingOrder = 2
+  assert.equal(order([a.id, b.id]).pages[0].layers[0].readingOrder, 1)
+})
+test('逐格试读按旋转后的实际格边、破框和页上浮字取景，不超出纸张', () => {
+  const page = createProject().pages[0]
+  const panel = { ...frame('旋转', 200, 200, 400, 200), rotation: 90 }
+  page.layers = [panel]
+  assert.deepEqual(readerCrop(page, panel), { x: 296, y: 96, width: 208, height: 408 })
+  const caption = makeLayer('text', { x: 100, y: 220, width: 500, height: 100 })
+  page.layers.push(caption)
+  assert.deepEqual(readerCrop(page, panel), { x: 96, y: 96, width: 508, height: 408 })
+  assert.deepEqual(detailCrop(page, caption), { x: 100, y: 220, width: 500, height: 100 })
+  caption.parentId = panel.id
+  assert.equal(readerCrop(page, panel).x, 296)
+  caption.breakout = true
+  caption.x = -50
+  assert.equal(readerCrop(page, panel).x, 0)
+  caption.visible = false
+  assert.equal(readerCrop(page, panel).x, 296)
+})

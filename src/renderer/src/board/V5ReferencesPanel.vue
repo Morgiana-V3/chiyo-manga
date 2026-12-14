@@ -10,6 +10,7 @@ import BoardReferenceOptions from './BoardReferenceOptions.vue'
 import ReferenceCropPreview from '../components/ReferenceCropPreview.vue'
 import Img2imgOptions from './Img2imgOptions.vue'
 import AppSelect from '../components/AppSelect.vue'
+const emit = defineEmits<{ positions: [] }>()
 const base = defineModel<NaiV5Recipe['img2img']>('base')
 const references = defineModel<NaiV5Recipe['references']>({ required: true })
 const props = defineProps<{ recipe: NaiV5Recipe }>()
@@ -128,6 +129,15 @@ function toggle(asset: Asset, viewId?: string) {
       从下方设定库选择参考图，或在画布中连接图片。
     </p>
     <div
+      v-if="references.some((r) => r.role === 'character')"
+      class="ref-position"
+    >
+      <span>人物参考影响外观，角色站位引导构图。</span>
+      <button @click="emit('positions')">
+        {{ recipe.subjects.some((s) => s.center) ? '调整站位' : '设置站位' }}
+      </button>
+    </div>
+    <div
       v-for="({ reference, image }, index) in selected"
       :key="reference.assetId + '/' + reference.viewId"
       class="reference-row"
@@ -218,6 +228,15 @@ function toggle(asset: Asset, viewId?: string) {
   object-fit: cover;
   background: #1a1b20;
   border-radius: 6px;
+}
+
+.ref-position {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .reference-body .section-heading {

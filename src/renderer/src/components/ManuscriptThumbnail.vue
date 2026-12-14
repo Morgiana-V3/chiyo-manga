@@ -10,8 +10,11 @@ const props = defineProps<{
   align?: string
   storyboardGuides?: boolean
   eager?: boolean
+  includeDrafts?: boolean
 }>()
-const layers = computed(() => resolvedArtwork(props.page, props.assets, 'final'))
+const layers = computed(() =>
+  resolvedArtwork(props.page, props.assets, props.includeDrafts ? 'visible' : 'final'),
+)
 const thumbnail = ref<SVGSVGElement>()
 const visible = ref(false)
 let observer: IntersectionObserver | undefined

@@ -20,6 +20,20 @@ export const matteSchema = z.object({
 })
 export type Matte = z.infer<typeof matteSchema>
 
+// Preserve old project recipes, including hand-painted masks, when loading an archive.
+// New cutouts use an automatic separation of connected white paper only.
+export function whitePaperMatte(source: {
+  id: string
+  sha256: string
+  width: number
+  height: number
+}): Matte {
+  // Tiny breaks in a drawn contour scale with the resolution of the original.
+  // Bridge roughly 0.2% of its shorter side, bounded to protect fine details.
+  const gap = Math.max(1, Math.min(3, Math.round(Math.min(source.width, source.height) / 450)))
+  return { sourceId: source.id, sourceHash: source.sha256, threshold: 242, gap, marks: [] }
+}
+
 // Work on source pixels, so the saved result is independent of preview scale.
 export function extractForeground(rgba: Uint8Array, width: number, height: number, recipe: Matte) {
   const count = width * height

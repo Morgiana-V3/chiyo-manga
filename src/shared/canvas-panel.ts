@@ -5,7 +5,8 @@ import type { Layer, Page } from './model'
 import { paperPoint } from './tail-anchor'
 import { localPoint, panelVertices, type Point } from './panel-geometry'
 
-// Project the source bounds into the target's local coordinates. The final crop is polygon-clipped.
+// This check reserves a safe insertion slot in the layer stack. An empty
+// stroke layer can receive ink later, so include its entire editable bounds.
 function touchesPanel(layer: Layer, panel: Layer) {
   const pad = layer.kind === 'stroke' ? layer.strokeWidth / 2 : 0
   const right = layer.width + pad
@@ -87,6 +88,7 @@ export function canvasPanelSource(page: Page, panel: Layer) {
     ...l,
     name: undefined,
     editBrief: undefined,
+    panelStatus: undefined,
     referenceIds: undefined,
     prompt: undefined,
     readingOrder: undefined,

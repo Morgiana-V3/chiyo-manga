@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Layer } from '../../../shared/model'
-import { fontFamily, fontWeight } from '../../../shared/manga-fonts'
-import { layoutBalloonText } from '../balloon-text'
+import { fontFamily, fontWeight, letteringHalo } from '../../../shared/manga-fonts'
+import { layoutBalloonText, verticalMark } from '../balloon-text'
 const props = defineProps<{ layer: Layer; width?: number; height?: number; text?: string }>()
 const block = computed(() => layoutBalloonText(props.layer, props.width, props.height, props.text))
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -13,7 +13,7 @@ const columns = computed(() =>
       props.layer.kind === 'balloon'
         ? b.width / 2 + ((b.lines.length - 1) / 2 - i) * b.lineHeight
         : b.width - b.left - b.size / 2 - i * b.lineHeight
-    let y = b.top
+    let y = b.columnTops[i]
     return line.map((unit) => {
       const extent = b.advance * unit.cells
       const center = y + extent / 2
@@ -29,7 +29,17 @@ const columns = computed(() =>
       } else if (unit.kind === 'pair') {
         textLength = extent
       }
-      return { ...unit, x, y: center, textLength, ruby, base }
+      const ink =
+        unit.kind === 'glyph' ? verticalMark(props.layer, unit.text, b.size, extent) : undefined
+      return {
+        ...unit,
+        x: x + (ink?.x ?? 0),
+        y: center + (ink?.y ?? 0),
+        ink,
+        textLength,
+        ruby,
+        base,
+      }
     })
   }),
 )
@@ -41,7 +51,7 @@ const columns = computed(() =>
     :font-weight="fontWeight(layer)"
     :font-size="block.size"
     :fill="layer.stroke"
-    :stroke="layer.balloonStyle === 'borderless' ? 'white' : undefined"
+    :stroke="layer.balloonStyle === 'borderless' ? letteringHalo(layer.stroke) : undefined"
     :stroke-width="layer.balloonStyle === 'borderless' ? Math.max(2, block.size * 0.14) : undefined"
     stroke-linejoin="round"
     paint-order="stroke fill"
@@ -80,11 +90,11 @@ const columns = computed(() =>
             v-else
             :transform="`translate(${u.x} ${u.y})${u.rotate ? ' rotate(90)' : ''}`"
             text-anchor="middle"
-            dominant-baseline="central"
+            :dominant-baseline="u.ink ? 'alphabetic' : 'central'"
             :textLength="u.textLength"
             lengthAdjust="spacingAndGlyphs"
             xml:space="preserve"
-            >{{ u.display }}</text
+            >{{ u.ink ? u.text : u.display }}</text
           >
         </template>
       </g>

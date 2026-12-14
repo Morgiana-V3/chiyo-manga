@@ -1,6 +1,7 @@
 import { z } from 'zod'
+import { agentModelId, effortSchema, chatProfileSchema, profileIdSchema } from './chat-profiles'
 import type { Page } from './model'
-import { orderedLayers, isLayerVisible } from './layers'
+import { orderedLayers, visiblePrintLayers } from './layers'
 import { localPoint, outsidePanel, type Point } from './panel-geometry'
 
 const id = z.string().uuid()
@@ -59,10 +60,15 @@ export const pageAnnotationSchema = z.object({
   updatedAt: z.string(),
 })
 export const aiSettingsSchema = z.object({
-  reasoningEffort: z.enum(['auto', 'none', 'low', 'medium', 'high']).default('auto'),
+  reasoningEffort: effortSchema.default('auto'),
+  agentProfiles: z.array(chatProfileSchema).optional(),
+  agentDefaultId: profileIdSchema.optional(),
+  agentKeys: z.record(z.string().uuid(), z.string().trim()).optional(),
   naiToken: z.string().trim().default(''),
-  agentModel: z.string().trim().min(1).max(150).optional(),
+  agentModel: agentModelId.optional(),
+  agentModels: z.array(agentModelId).optional(),
   gptImageApiKey: z.string().trim().default(''),
+  bananaApiKey: z.string().trim().max(4096).optional(),
   gptImageBaseUrl: z.string().default('https://api.openai.com/v1'),
   gptImageModel: z.string().trim().min(1).max(120).default('image2.6'),
   apiKey: z.string().trim().default(''),
@@ -80,21 +86,31 @@ export type AnnotationReference = z.infer<typeof annotationReferenceSchema>
 export type AnnotationRegion = z.infer<typeof annotationRegionSchema>
 export type PageAnnotation = z.infer<typeof pageAnnotationSchema>
 export type AiSettings = z.infer<typeof aiSettingsSchema>
-export type AiSettingsPublic = Omit<AiSettings, 'apiKey' | 'naiToken' | 'gptImageApiKey'> & {
+export type AiSettingsPublic = Omit<
+  AiSettings,
+  'apiKey' | 'naiToken' | 'gptImageApiKey' | 'agentKeys' | 'bananaApiKey'
+> & {
+  hasBananaApiKey: boolean
   hasGptImageApiKey: boolean
   hasApiKey: boolean
   hasNaiToken: boolean
 }
 
-export function annotationHitPanel(page: Page, pageX: number, pageY: number) {
+export function annotationHitPanel(
+  page: Page,
+  pageX: number,
+  pageY: number,
+  panelId?: string | null,
+) {
+  if (panelId === null) return null
   const point: Point = [pageX, pageY]
-  for (const panel of orderedLayers(page.layers).reverse()) {
-    if (
-      panel.kind !== 'panel' ||
-      !isLayerVisible(page.layers, panel) ||
-      outsidePanel(panel, point, 1e-9)
-    )
-      continue
+  // An explicit target from the inspector uses its own local coordinates,
+  // even when an inset panel covers its centre.
+  const candidates = panelId
+    ? page.layers.filter((layer) => layer.id === panelId)
+    : orderedLayers(visiblePrintLayers(page)).reverse()
+  for (const panel of candidates) {
+    if (panel.kind !== 'panel' || (!panelId && outsidePanel(panel, point, 1e-9))) continue
     const [x, y] = localPoint(panel, point)
     const local: Point = [
       Math.min(1, Math.max(0, x / panel.width)),

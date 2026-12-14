@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ProjectStore } from '../src/main/project-store'
 import { createProject, makeLayer, projectSchema, type Layer } from '../src/shared/model'
-import { layoutText, textUnits } from '../src/shared/text-layout'
+import { layoutText, markOffset, textUnits } from '../src/shared/text-layout'
 import {
   dialogueContour,
   dialoguePath,
@@ -25,6 +25,59 @@ test('竖排替换、旋转和点号挤压保留原文及换行', () => {
   const layer = makeLayer('text', { vertical: true, fontSize: 16, textPadding: 0, text: '甲，。' })
   assert.deepEqual(layoutText(layer).extents, [48])
   assert.deepEqual(layoutText({ ...layer, compactPunctuation: true }).extents, [40])
+})
+
+test('紧排竖排点号按实际墨迹定位，字形原点偏移不穿进上下字格', () => {
+  const layer = makeLayer('balloon', {
+    balloonStyle: 'oval',
+    width: 139,
+    height: 284,
+    fontSize: 39,
+    vertical: true,
+    verticalLanguage: 'zh',
+    balanceDialogue: true,
+    compactPunctuation: true,
+    text: '还没修好。',
+  })
+  const layout = layoutText(layer)
+  assert.equal(layout.size, 35)
+  assert.equal(layout.lines[0].map((u) => u.text).join(''), layer.text)
+  const cell = layout.advance * layout.lines[0].at(-1)!.cells
+  assert.equal(cell, 26.25)
+  for (const [left, right, ascent, descent] of [
+    [14, -5, 5, 4],
+    [-5, 14, 30, -21],
+    [5, 4, 10, 2],
+  ]) {
+    const bounds = {
+      actualBoundingBoxLeft: left,
+      actualBoundingBoxRight: right,
+      actualBoundingBoxAscent: ascent,
+      actualBoundingBoxDescent: descent,
+    }
+    const mark: { x: number; y: number } = markOffset(bounds, layout.size, cell, false)!
+    assert.equal(mark.x + (right - left) / 2, 0)
+    assert.equal(mark.y + (descent - ascent) / 2, 0)
+    for (const { x, y } of [mark, markOffset(bounds, layout.size, cell, true)!]) {
+      assert.ok(y - ascent > -cell / 2 && y + descent < cell / 2)
+      assert.ok(x - left > -layout.size / 2 && x + right < layout.size / 2)
+    }
+  }
+  assert.equal(
+    markOffset(
+      {
+        actualBoundingBoxLeft: 0,
+        actualBoundingBoxRight: 0,
+        actualBoundingBoxAscent: 0,
+        actualBoundingBoxDescent: 0,
+      },
+      35,
+      cell,
+      false,
+    ),
+    undefined,
+  )
+  assert.equal(layoutText({ ...layer, text: '还没修好' }).size, 39)
 })
 
 test('横排软换行遵守避头尾；显式换行与无法容纳的标点组保留', () => {

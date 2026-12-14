@@ -1,19 +1,18 @@
 import { computed, shallowRef, watch } from 'vue'
 import { activePage, type Project } from '../../shared/model'
 import { captureLayer, createPasteAction, type LayerCopy } from '../../shared/layer-copy'
-import { state, selected, execute, run, notice } from './editor'
+import { state, selected, execute, run, notice, documentKey } from './editor'
 
 const clipboard = shallowRef<LayerCopy>()
 export const canPasteLayers = computed(
   () => !!clipboard.value && clipboard.value.projectId === state.value?.project.id,
 )
 watch(
-  () => state.value?.project.id,
-  (id, previous) => {
-    if (previous && id !== previous) {
-      clipboard.value = undefined
-    }
+  documentKey,
+  () => {
+    clipboard.value = undefined
   },
+  { flush: 'sync' },
 )
 
 export function copyLayer(id = selected.value?.id): void {

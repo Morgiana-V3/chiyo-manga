@@ -1,7 +1,17 @@
 import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import { extname } from 'node:path'
-import { adoptedPages } from '../shared/model'
-import { manuscriptExportSettings, pressGeometry } from '../shared/print-edition'
+import { adoptedPages, publicationPages } from '../shared/model'
+import { planSocial, socialPreset } from '../shared/social-edition'
+import { writeSocialBook } from './social-export'
+import html from './offline/reader.html?raw'
+import program from './offline/reader.js?raw'
+import { writeOfflineBook } from './offline/book'
+import {
+  editionExtension,
+  editionFilename,
+  manuscriptExportSettings,
+  pressGeometry,
+} from '../shared/print-edition'
 import { encodeBookPage, exportBook } from './book-export'
 import { differentFromSource } from './published-book'
 import { writePressPdf } from './press-pdf'
@@ -24,14 +34,20 @@ export function registerManuscriptExport(window: () => BrowserWindow, store: Pro
         throw new Error('页范围超出书稿')
       }
       const pages = adopted.slice(settings.first - 1, settings.last)
-      const proofs = pages.map(({ width, height, dpi }) => ({
+      if (settings.format === 'social')
+        planSocial(
+          publicationPages(project).slice(settings.first - 1, settings.last),
+          settings.social ?? socialPreset(),
+        )
+      const proofs = pages.map(({ width, height, dpi, spread }) => ({
         width,
         height,
         dpi,
+        spread,
         ink: null,
         gray: settings.gray,
       }))
-      if (settings.format === 'pdf') {
+      if (editionExtension(settings.format) === 'pdf') {
         for (const proof of proofs) {
           pressGeometry(proof, settings.print)
         }
@@ -39,14 +55,18 @@ export function registerManuscriptExport(window: () => BrowserWindow, store: Pro
       store.busy = true
       store.notify()
       try {
-        const ext = '.' + settings.format
-        const name =
-          (settings.name || project.name).replace(/[<>:"/\\|?*]/g, '_').replace(/[. ]+$/, '') ||
-          '书稿'
+        const type = editionExtension(settings.format)
+        const ext = '.' + type
         const save = await dialog.showSaveDialog(window(), {
-          title: settings.format === 'pdf' ? '保存印刷 PDF' : '保存漫画 CBZ',
-          defaultPath: name.toLowerCase().endsWith(ext) ? name : name + ext,
-          filters: [{ name: settings.format.toUpperCase(), extensions: [settings.format] }],
+          title: {
+            html: '保存离线试读稿',
+            reader: '保存阅读 PDF',
+            pdf: '保存印刷 PDF',
+            cbz: '保存漫画 CBZ',
+            social: '保存社交长图与图集 ZIP',
+          }[settings.format],
+          defaultPath: editionFilename(settings, project.name),
+          filters: [{ name: type.toUpperCase(), extensions: [type] }],
         })
         if (save.canceled || !save.filePath) {
           return null
@@ -60,19 +80,33 @@ export function registerManuscriptExport(window: () => BrowserWindow, store: Pro
         if (store.project.id !== project.id || store.project.revision !== project.revision) {
           throw new Error('书稿已修改，请重新检查')
         }
-        const render = async (pageId: string): Promise<string> => {
+        const render = async (pageId: string, artOnly = !!settings.artOnly): Promise<string> => {
           if (store.project.id !== project.id || store.project.revision !== project.revision) {
             throw new Error('书稿已修改，请重新检查')
           }
           const bytes = await window().webContents.executeJavaScript(
-            'window.chiyoRenderPage(' + JSON.stringify(pageId) + ')',
+            'window.chiyoRenderPage(' +
+              JSON.stringify(pageId) +
+              ',undefined,' +
+              JSON.stringify(artOnly ? 'sample-art' : 'final') +
+              ')',
           )
           if (store.project.revision !== project.revision) {
             throw new Error('书稿已修改，请重新检查')
           }
           return bytes
         }
-        if (settings.format === 'pdf') {
+        if (settings.format === 'social') {
+          await writeSocialBook(
+            save.filePath,
+            publicationPages(project).slice(settings.first - 1, settings.last),
+            settings.social ?? socialPreset(),
+            render,
+            settings.gray,
+          )
+        } else if (settings.format === 'html') {
+          await writeOfflineBook(save.filePath, project, settings, render, { html, program })
+        } else if (settings.format !== 'cbz') {
           await writePressPdf(
             save.filePath,
             project,
@@ -81,6 +115,7 @@ export function registerManuscriptExport(window: () => BrowserWindow, store: Pro
             settings.print,
             async (page, index) =>
               encodeBookPage(await render(page.id), page, index, settings.gray),
+            settings.format === 'reader',
           )
         } else {
           await exportBook(save.filePath, pages, render, settings.gray)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,7 @@ import {
   loadAiSettings,
   publicAiSettings,
   saveAiSettings,
+  chatRuntime,
 } from '../src/main/ai-settings'
 
 async function temporarySettings(t: TestContext) {
@@ -16,6 +18,68 @@ async function temporarySettings(t: TestContext) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('已添加的对话模型去重保存，移除默认模型和清空列表后重新读取一致', async (t) => {
+  const dir = await temporarySettings(t)
+  const previous = saveAiSettings(dir, { agentModel: 'existing' })
+  assert.equal(previous.agentModel, 'existing')
+  assert.equal(previous.agentModels, undefined)
+  saveAiSettings(dir, {
+    agentModels: ['existing', ' second ', 'second'],
+    agentModel: 'second',
+  })
+  const saved = publicAiSettings(loadAiSettings(dir))
+  assert.deepEqual(saved.agentModels, ['existing', 'second'])
+  assert.equal(saved.agentModel, 'second')
+  assert.equal(saveAiSettings(dir, { agentModels: ['existing'] }).agentModel, 'existing')
+  saveAiSettings(dir, { agentModels: [] })
+  const cleared = saveAiSettings(dir, { reasoningEffort: 'low' })
+  assert.deepEqual(cleared.agentModels, [])
+  assert.equal(cleared.agentModel, undefined)
+})
+
+test('同名对话模型按配置隔离密钥和思考强度，换域名或移除配置时清除原密钥', async (t) => {
+  const dir = await temporarySettings(t)
+  const id = randomUUID()
+  const model = 'gpt-6.3-astra'
+  const primary = {
+    id: 'primary',
+    provider: 'openai' as const,
+    name: '主配置',
+    baseUrl: 'https://api.openai.com/v1',
+    models: [model, 'gpt-4.1'],
+    model,
+    efforts: { [model]: 'max' as const, 'gpt-4.1': 'high' as const },
+  }
+  const second = {
+    ...primary,
+    id,
+    provider: 'openai-compatible' as const,
+    baseUrl: 'https://example.com/v1',
+    efforts: { [model]: 'ultra' as const },
+  }
+  saveAiSettings(dir, {
+    apiKey: 'key-A',
+    agentProfiles: [primary, second],
+    agentKeys: { [id]: 'Bearer key-B' },
+    agentDefaultId: id,
+  })
+  const settings = loadAiSettings(dir)
+  assert.equal(chatRuntime(settings, model, 'primary').reasoningEffort, 'max')
+  assert.equal(chatRuntime(settings, 'gpt-4.1', 'primary').reasoningEffort, 'auto')
+  assert.equal(chatRuntime(settings, model, id).reasoningEffort, 'ultra')
+  assert.equal(chatRuntime(settings, model, id).apiKey, 'key-B')
+  assert.equal(chatRuntime(settings, model).baseUrl, second.baseUrl)
+  assert.equal(chatRuntime(settings, model, 'primary').apiKey, 'key-A')
+  assert.doesNotMatch(JSON.stringify(publicAiSettings(settings)), /key-A|key-B|agentKeys/)
+  const changed = saveAiSettings(dir, {
+    agentProfiles: [primary, { ...second, baseUrl: 'https://other.example/v1' }],
+  })
+  assert.equal(chatRuntime(changed, model, id).apiKey, '')
+  const removed = saveAiSettings(dir, { agentProfiles: [primary] })
+  assert.equal(removed.agentDefaultId, 'primary')
+  assert.throws(() => chatRuntime(removed, model, id), /重新选择/)
+})
 
 test('仅回显本地密钥，清空后环境凭据仅用于官方服务', async (t) => {
   const dir = await temporarySettings(t)

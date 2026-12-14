@@ -1,17 +1,21 @@
+import { emptyShotPanels, planPanelShots } from './panel-shots'
 import { selectionLayout, type LayoutAxis, type LayoutMode } from './selection-layout'
 import { toRaw } from 'vue'
+import { defaultBinding } from '../../../shared/book-spreads'
 import { duplicateVariant } from '../../../shared/page-variants'
+import { boardSlot, initialSheet, pageSlot } from '../../../shared/page-workspaces'
 import {
   boardImageFillPatch,
   boardRemovalPlan,
   gptImageRecipeSchema,
   type GptImageCard,
   naiV5RecipeSchema,
+  nextShotRecipe,
   type NaiV5Card,
 } from '../../../shared/board'
 import { nodeSize, defaultReference, outputAsset } from './nai-v5'
-import { makeLayer, type Asset, type Page } from '../../../shared/model'
-import { execute, state, error, run, notice, notifyUndo } from '../editor'
+import { makeLayer, maxPageVersions, type Asset, type Page } from '../../../shared/model'
+import { execute, state, error, run, notice, notifyUndo, duplicatePageVariant } from '../editor'
 import {
   compositionSize,
   constrainMove,
@@ -52,6 +56,15 @@ export function useBoardCommands(
   const { items, board, boardId, project, nextZ, assetById } = model
   const { selectedItems, setSelection } = selection
   const { pan, zoom, visibleSize } = camera
+  function draftTarget(preferred?: string) {
+    const book = project.value
+    if (!book) return 'standalone'
+    return (
+      (preferred && pageSlot(book, preferred)?.id) ||
+      boardSlot(book, board.value)?.id ||
+      'standalone'
+    )
+  }
   let clipboard: ClipboardItem[] = []
   function insertionPoint(): Point {
     const view = visibleSize() ?? { left: 0, width: 400, height: 400 }
@@ -202,7 +215,18 @@ export function useBoardCommands(
     }
   }
 
-  function duplicateItems(entries = selectedItems.value): Promise<void> {
+  async function duplicateItems(entries = selectedItems.value): Promise<void> {
+    const source = entries[0]
+    if (entries.length === 1 && source.kind === 'page') {
+      const id = await duplicatePageVariant(source.pageId, source.id)
+      const card = id && items.value.find((i) => i.kind === 'page' && i.pageId === id)
+      if (card) {
+        setSelection([card.id])
+        camera.focusBox(enclosingBox([displayBounds(source), displayBounds(card)])!, 56, 1.35)
+        notifyUndo('已保留原版，新方案暂不计入书稿')
+      }
+      return
+    }
     return insertCopies(clipboardItems(entries), 28, 28, true)
   }
 
@@ -216,8 +240,8 @@ export function useBoardCommands(
       return
     }
     const pageCount = entries.filter((entry) => entry.kind === 'page').length
-    if ((project.value?.pages.length ?? 0) + pageCount > 100) {
-      notice.value = '工程最多容纳 100 页'
+    if ((project.value?.pages.length ?? 0) + pageCount > maxPageVersions) {
+      notice.value = '工程最多保留 300 个页面版本'
       return
     }
     if ((board.value?.items.length ?? 0) + entries.length > 300) {
@@ -279,6 +303,7 @@ export function useBoardCommands(
       const { id, x, y, width, height, z, title } = item
       await execute({
         type: 'page.add',
+        draftOf: draftTarget(source.id),
         page,
         boardPlacement: { boardId, id, x, y, width, height, z, title },
       })
@@ -323,7 +348,11 @@ export function useBoardCommands(
     })
   }
 
-  async function placeElement(kind: PlacementKind, point: Point, assetId?: string): Promise<void> {
+  async function placeElement(
+    kind: Exclude<PlacementKind, 'group' | 'portal'>,
+    point: Point,
+    assetId?: string,
+  ): Promise<void> {
     if (kind === 'text') {
       await addText(point)
     } else if (kind === 'composition') {
@@ -438,6 +467,80 @@ export function useBoardCommands(
     }
   }
 
+  function pendingPanels(item: CanvasItem) {
+    const current = project.value
+    if (!current || item.kind !== 'page' || item.locked) return []
+    const page = current.pages.find((p) => p.id === item.pageId)
+    return page ? emptyShotPanels(current, page) : []
+  }
+  async function preparePanelShots(item: CanvasItem) {
+    const current = project.value
+    if (!current || state.value?.busy) return
+    const panels = pendingPanels(item)
+    if (!panels.length || exceedsEditLimit(panels.length)) return
+    if (panels.length + items.value.length > 300) {
+      notice.value = '当前画布空间不足，请先清理一些节点'
+      return
+    }
+    const shots = planPanelShots(current, boardId, item.id, panels)
+    if (!shots.length) return
+    await execute(
+      {
+        type: 'board.edit',
+        boardId,
+        actions: shots.map((shot) => ({ type: 'board.item.add', item: shot })),
+      },
+      current.revision,
+    )
+    if (error.value || !items.value.some((i) => i.id === shots[0].id)) return
+    setSelection(shots.map((s) => s.id))
+    const bounds = enclosingBox([displayBounds(item), ...shots])
+    if (bounds) camera.focusBox(bounds, 56, 1)
+    notifyUndo('已为 ' + shots.length + ' 个画格创建 V5 节点，尚未生成图片')
+  }
+
+  async function continueShot(source: NaiV5Card, keepPositions = false) {
+    const row = displayBounds(source)
+    const rtl = (project.value?.binding ?? defaultBinding).direction === 'rtl'
+    const start = {
+      x: limitCoordinate(rtl ? row.x - nodeSize.width - 88 : row.x + row.width + 88),
+      y: row.y,
+      ...nodeSize,
+    }
+    const occupied = [
+      ...items.value.map((item) => displayBounds(item)),
+      ...(board.value?.groups ?? []),
+    ]
+    const { offsetX, offsetY } = pasteOffset([start], occupied, 0, 0)
+    const card: NaiV5Card = {
+      id: crypto.randomUUID(),
+      kind: 'nai-v5',
+      title: '下一格',
+      x: limitCoordinate(start.x + offsetX),
+      y: limitCoordinate(start.y + offsetY),
+      ...nodeSize,
+      z: nextZ(),
+      status: 'idle',
+      runAssetIds: [],
+      recipe: nextShotRecipe(source.recipe, keepPositions),
+    }
+    await execute({ type: 'board.item.add', boardId, item: card })
+    const created = items.value.find((item) => item.id === card.id)
+    if (!created) return
+    setSelection([created.id])
+    const box = camera.projectBounds(created)
+    const view = visibleSize()
+    if (
+      view &&
+      (box.x < view.left ||
+        box.x + box.width > view.left + view.width ||
+        box.y < 0 ||
+        box.y + box.height > view.height)
+    )
+      camera.focusBox(displayBounds(created), 0, Math.max(zoom.value, 0.65))
+    await openItem(created, false)
+  }
+
   async function reorder(front: boolean) {
     const selected = new Set(selectedItems.value.map((item) => item.id))
     const rest = items.value.filter((item) => !selected.has(item.id))
@@ -463,15 +566,25 @@ export function useBoardCommands(
     if (!project.value) {
       return
     }
-    const id = crypto.randomUUID()
-    const width = Math.max(256, Math.min(6000, asset?.width ?? defaultCompositionSize.width))
-    const height = Math.max(256, Math.min(6000, asset?.height ?? defaultCompositionSize.height))
+    const first = !asset && !boardId ? initialSheet(project.value) : undefined
+    const id = first?.id ?? crypto.randomUUID()
+    const width = Math.max(
+      256,
+      Math.min(6000, asset?.width ?? first?.width ?? defaultCompositionSize.width),
+    )
+    const height = Math.max(
+      256,
+      Math.min(6000, asset?.height ?? first?.height ?? defaultCompositionSize.height),
+    )
     const scale = Math.min(width / (asset?.width ?? width), height / (asset?.height ?? height))
     const itemId = crypto.randomUUID()
     const imageWidth = Math.round((asset?.width ?? width) * scale)
     const imageHeight = Math.round((asset?.height ?? height) * scale)
     await execute({
       type: 'page.add',
+      ...(first
+        ? { pageBoards: true, anchor: { side: 'use-blank' as const, id } }
+        : { draftOf: draftTarget() }),
       boardPlacement: {
         id: itemId,
         boardId,
@@ -480,7 +593,7 @@ export function useBoardCommands(
         ...compositionSize(width, height),
         z: nextZ(),
       },
-      page: {
+      page: first ?? {
         id,
         name: asset ? `${asset.name.slice(0, 190)} · 构图` : '未命名构图',
         width,
@@ -638,6 +751,9 @@ export function useBoardCommands(
     fillFromAsset,
     addAsset,
     addV5,
+    pendingPanels,
+    preparePanelShots,
+    continueShot,
     addGpt,
     reorder,
     addComposition,

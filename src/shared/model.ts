@@ -5,6 +5,8 @@ import {
   boardPlacementSchema,
   boardItemSchema,
   boardItemPatchSchema,
+  boardGroupSchema,
+  groupBoundsSchema,
   validateBoard,
 } from './board'
 export * from './board'
@@ -25,8 +27,11 @@ import type { PressBook, PrintSettings } from './print-edition'
 import { continuitySchema } from './continuity'
 import { soundCurveSchema, validSoundText } from './sound-lettering'
 import { screenPhotoSchema } from './screen-photo'
+import { surfaceTextSchema } from './surface-text'
 import { matteSchema, type Matte } from './foreground'
 import { regionSchema, maskSchema, validRegion, validToneArea } from './regions'
+import { inkBalloonIds } from './ink-balloons'
+import { standingFigureSchema, type StandingInk } from './standing-figure'
 import { validPanel } from './panel-geometry'
 
 export const assetKinds = ['character', 'outfit', 'prop', 'scene', 'style', 'artwork'] as const
@@ -88,6 +93,7 @@ export const layerSchema = z.object({
   tail: z.number().min(-200).max(200).default(35),
   shape: z.enum(['rectangle', 'ellipse', 'slant', 'polygon']).default('rectangle'),
   screenPhoto: screenPhotoSchema.nullish(),
+  surfaceText: surfaceTextSchema.nullish(),
   followArtVersion: z.boolean().optional(),
   sceneCamera: z
     .object({
@@ -115,6 +121,7 @@ export const layerSchema = z.object({
       'borderless',
     ])
     .optional(),
+  balloonInk: z.enum(inkBalloonIds).nullable().optional(),
   outline: z.array(point).length(8).optional(),
   tails: z
     .array(
@@ -172,6 +179,10 @@ export const layerSchema = z.object({
       layout: z.boolean().optional(),
       art: z.boolean().optional(),
       lettering: z.boolean().optional(),
+      pending: z
+        .array(z.enum(['layout', 'art', 'lettering']))
+        .max(3)
+        .optional(),
     })
     .optional(),
   fontFamily: z.string().trim().min(1).max(200).optional(),
@@ -182,6 +193,8 @@ export const layerSchema = z.object({
   verticalLanguage: z.enum(['basic', 'zh', 'ja']).optional(),
   verticalRuby: z.boolean().optional(),
   compactPunctuation: z.boolean().optional(),
+  balanceDialogue: z.boolean().optional(),
+  dialogueAlign: z.enum(['top', 'center', 'columns']).optional(),
   angle: z.number().min(-180).max(180).optional(),
   density: z.number().int().min(2).max(240).optional(),
   variance: z.number().min(0).max(1).optional(),
@@ -226,7 +239,9 @@ export const layerSchema = z.object({
     .refine(([left, top, right, bottom]) => left < right && top < bottom)
     .optional(),
   imageMask: maskSchema.optional(),
+  patchSourceId: identifier.optional(),
   sample: sampleSchema.optional(),
+  standing: standingFigureSchema.nullish(),
   inkDensity: z.number().min(0).max(1).optional(),
   grayscale: z.boolean().optional(),
   inkBlackPoint: z.number().int().min(0).max(220).optional(),
@@ -244,6 +259,7 @@ export const layerSchema = z.object({
     .array(z.tuple([z.number(), z.number()]))
     .max(5000)
     .default([]),
+  inkPressure: z.array(z.number().min(0).max(1)).min(1).max(5000).nullish(),
   speaker: z.string().max(100).optional(),
   speakerDesignId: identifier.nullish(),
   readingOrder: z.number().int().min(1).max(500).nullable().optional(),
@@ -352,13 +368,26 @@ export type StoryAnchor = z.infer<typeof anchorSchema>
 const storyLinkSchema = z.object({
   id: z.string().uuid(),
   anchor: anchorSchema,
+  scriptSpeaker: z.string().max(100).optional(),
   targetId: z.string().uuid(),
   mode: z.enum(['literal', 'adapt', 'visual']),
   snapshot: z.string().max(250000),
   note: z.string().max(500),
 })
 export type StoryLink = z.infer<typeof storyLinkSchema>
+const scriptCorrection = z.discriminatedUnion('mode', [
+  z.object({
+    id: identifier,
+    mode: z.enum(['literal', 'adapt']),
+    from: z.number().int().min(0).max(10000),
+  }),
+  z.object({ id: identifier, mode: z.literal('unlink') }),
+])
+export type ScriptCorrection = z.infer<typeof scriptCorrection>
 const pageFields = z.object({
+  chapter: z
+    .union([z.literal('cover'), z.object({ title: z.string().trim().min(1).max(60) })])
+    .nullish(),
   spread: z.boolean().optional(),
   variantGroupId: identifier.optional(),
   adopted: z.boolean().optional(),
@@ -529,16 +558,18 @@ export const projectFontSchema = z
   })
   .refine((f) => f.path === `fonts/${f.id}.${f.format}`, '字体归档路径无效')
 export type ProjectFont = z.infer<typeof projectFontSchema>
+export const maxPageVersions = 300
+export const maxBookPages = 100
 export const projectSchema = z.object({
   board: boardSchema.optional(),
-  boards: z.array(namedBoardSchema).max(99).optional(),
+  boards: z.array(namedBoardSchema).max(199).optional(),
   schema: z.literal(1),
   id: identifier,
   name: z.string().min(1).max(200),
   revision: z.number().int().nonnegative(),
   activePageId: identifier,
   selectedId: identifier.nullable(),
-  pages: z.array(pageSchema).min(1).max(100),
+  pages: z.array(pageSchema).min(1).max(maxPageVersions),
   binding: z.union([bindingSchema, legacyBindingSchema]).optional(),
   fonts: z.array(projectFontSchema).max(64).optional(),
   assets: z.array(assetSchema).max(1000),
@@ -561,6 +592,7 @@ function patchObject<T extends z.ZodRawShape>(shape: T) {
   )
 }
 const pageAnchor = z.object({ id: identifier, side: z.enum(['before', 'after']) })
+const insertAnchor = pageAnchor.extend({ side: z.enum(['before', 'after', 'use-blank']) })
 const letteringFields = z.object({
   parts: z.array(boundedText).min(1).max(4),
   speaker: z.string().max(100),
@@ -574,6 +606,28 @@ const letteringEdit = z.object({
   before: letteringFields,
   after: letteringFields,
 })
+const scriptEdit = z.object({
+  type: z.literal('story.edit'),
+  pageId: identifier,
+  name: z.string().max(200),
+  before: boundedText,
+  after: boundedText,
+})
+export type ScriptEdit = z.infer<typeof scriptEdit>
+// The local recovery copy may contain a temporarily invalid reading number.
+// The command schema still checks it before applying any edit.
+export const textDraftSchema = z.object({
+  projectId: identifier,
+  scripts: z.array(scriptEdit).max(100),
+  lettering: z
+    .array(
+      letteringEdit.extend({
+        after: letteringFields.extend({ order: z.number().nullable() }),
+      }),
+    )
+    .max(50000),
+})
+export type TextDrafts = z.infer<typeof textDraftSchema>
 const storyLinkSet = z.object({
   type: z.literal('story.link.set'),
   pageId: identifier,
@@ -598,6 +652,17 @@ const boardItemActions = [
   }),
 ] as const
 const compositionLayerActions = [
+  z.object({
+    type: z.literal('panel.split'),
+    pageId: identifier.optional(),
+    id: identifier,
+    newPanelId: identifier,
+    from: z.tuple([z.number().min(-20000).max(20000), z.number().min(-20000).max(20000)]),
+    to: z.tuple([z.number().min(-20000).max(20000), z.number().min(-20000).max(20000)]),
+    gap: z.number().min(0).max(100),
+    childIds: z.record(identifier, identifier),
+    keepLettering: z.boolean().optional(),
+  }),
   z.object({
     type: z.literal('panel.apply-template'),
     pageId: identifier,
@@ -630,6 +695,17 @@ const compositionLayerActions = [
   z.object({ type: z.literal('layer.remove'), pageId: identifier.optional(), id: identifier }),
 ] as const
 export const actionSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('board.group'),
+    boardId: identifier.optional(),
+    edit: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('create'), group: boardGroupSchema }),
+      z.object({ kind: z.literal('remove'), id: identifier }),
+      z.object({ kind: z.literal('rename'), id: identifier, title: boardNameSchema }),
+      z.object({ kind: z.literal('resize'), id: identifier, bounds: groupBoundsSchema }),
+      z.object({ kind: z.literal('move'), id: identifier, dx: z.number(), dy: z.number() }),
+    ]),
+  }),
   z.object({ type: z.literal('dialogue.sync-speaker-style'), pageId: identifier, id: identifier }),
   z.object({
     type: z.literal('board.place-spread'),
@@ -638,6 +714,10 @@ export const actionSchema = z.discriminatedUnion('type', [
     newItemIds: z.tuple([identifier, identifier]),
   }),
   z.object({ type: z.literal('board.remove'), boardId: identifier }),
+  z.object({
+    type: z.literal('board.organize-pages'),
+    pageIds: z.array(identifier).min(1).max(maxBookPages).optional(),
+  }),
   z.object({ type: z.literal('board.add'), id: identifier, name: boardNameSchema }),
   z.object({
     type: z.literal('board.rename'),
@@ -668,6 +748,20 @@ export const actionSchema = z.discriminatedUnion('type', [
     viewId: identifier.optional(),
     targetId: identifier.nullable(),
     placement: z.enum(['above', 'below', 'inside']),
+  }),
+  z.object({
+    type: z.literal('panel.order'),
+    pageId: identifier,
+    ids: z.array(identifier).min(1).max(500),
+    automatic: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal('layer.translate'),
+    pageId: identifier,
+    id: identifier,
+    dx: z.number().finite(),
+    dy: z.number().finite(),
+    frameOnly: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('layer.transform'),
@@ -751,16 +845,6 @@ export const actionSchema = z.discriminatedUnion('type', [
     assetId: identifier,
   }),
   z.object({
-    type: z.literal('panel.split'),
-    pageId: identifier.optional(),
-    id: identifier,
-    newPanelId: identifier,
-    from: z.tuple([z.number().min(-20000).max(20000), z.number().min(-20000).max(20000)]),
-    to: z.tuple([z.number().min(-20000).max(20000), z.number().min(-20000).max(20000)]),
-    gap: z.number().min(0).max(100),
-    childIds: z.record(identifier, identifier),
-  }),
-  z.object({
     type: z.literal('panel.adjust-gutter'),
     pageId: identifier,
     before: identifier,
@@ -794,7 +878,9 @@ export const actionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('page.add'),
     page: pageSchema,
-    anchor: pageAnchor.optional(),
+    pageBoards: z.boolean().optional(),
+    draftOf: z.union([identifier, z.literal('standalone')]).optional(),
+    anchor: insertAnchor.optional(),
     boardPlacement: boardPlacementSchema.optional(),
     activate: z.boolean().optional(),
   }),
@@ -802,17 +888,21 @@ export const actionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('page.duplicate-variant'),
     sourcePageId: identifier,
+    sourceItemId: identifier.optional(),
+    place: z.boolean().optional(),
     newPageId: identifier,
     name: pageSchema.shape.name.optional(),
   }),
   z.object({ type: z.literal('page.adopt-variant'), pageId: identifier }),
+  z.object({ type: z.literal('page.assign'), pageId: identifier, slotId: identifier }),
   z.object({ type: z.literal('page.remove'), pageId: identifier }),
   z.object({ type: z.literal('page.withdraw'), pageId: identifier }),
   z.object({ type: z.literal('page.remove-variant'), pageId: identifier }),
   z.object({
     type: z.literal('pages.insert'),
+    pageBoards: z.boolean().optional(),
     pages: z.array(pageSchema).min(1).max(100),
-    anchor: pageAnchor.extend({ side: z.enum(['before', 'after', 'use-blank']) }),
+    anchor: insertAnchor,
   }),
   z.object({ type: z.literal('page.select'), id: identifier, layerId: identifier.optional() }),
   z.object({
@@ -845,6 +935,11 @@ export const actionSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('draft.adopt'), pageId: identifier.optional(), assetId: identifier }),
   storyLinkSet,
+  z.object({
+    type: z.literal('story.reconcile'),
+    pageId: identifier,
+    edits: z.array(scriptCorrection).min(1).max(2000),
+  }),
   z.object({ type: z.literal('story.link.remove'), pageId: identifier, id: identifier }),
   z.object({ type: z.literal('proof.set'), pageId: identifier, proof: proofSchema }),
   z.object({ type: z.literal('proof.remove'), pageId: identifier, id: identifier }),
@@ -867,13 +962,24 @@ export const actionSchema = z.discriminatedUnion('type', [
   letteringEdit,
   z.object({
     type: z.literal('lettering.batch'),
-    edits: z.array(letteringEdit).min(1).max(50000),
+    edits: z
+      .array(z.discriminatedUnion('type', [letteringEdit, scriptEdit]))
+      .min(1)
+      .max(50100),
   }),
   z.object({
     type: z.literal('story.place'),
     pageId: identifier,
     layer: layerSchema,
     link: storyLinkSchema,
+  }),
+  z.object({
+    type: z.literal('story.place-batch'),
+    pageId: identifier,
+    entries: z
+      .array(z.object({ layer: layerSchema, link: storyLinkSchema }))
+      .min(1)
+      .max(500),
   }),
   z.object({ type: z.literal('project.binding'), binding: bindingSchema }),
   z.object({ type: z.literal('project.rename'), name: z.string().min(1).max(200) }),
@@ -899,6 +1005,8 @@ export const actionSchema = z.discriminatedUnion('type', [
 ])
 export type Action = z.infer<typeof actionSchema>
 export interface AiConnectionInput {
+  profileId?: string
+  provider?: import('./chat-profiles').AiProvider
   service: 'nai' | 'openai' | 'gpt-image'
   naiToken?: string
   apiKey?: string
@@ -931,6 +1039,7 @@ export interface Proposal {
   status: 'pending' | 'adopted' | 'rejected'
 }
 export interface HostState {
+  documentSession?: number
   updatedBalloons?: number
   project: Project
   activities: Activity[]
@@ -944,6 +1053,7 @@ export interface HostState {
   runtime: { root: string; dataDirectory: string; mode: string; mcpConfig: string }
 }
 export interface CommandRequest {
+  documentSession: number
   action: Action
   expectedRevision: number
   operationId: string
@@ -963,6 +1073,9 @@ export interface ChiyoApi {
   previewPsd(): Promise<PsdPreview | null>
   importPsd(ticket: string, mode: 'layers' | 'merged'): Promise<HostState>
   boardRunGptImage(cardId: string): Promise<HostState>
+  repairPreview(request: import('./ink-repair').InkRepair): Promise<string>
+  repairApply(jobId: string): Promise<HostState>
+  repairCancel(jobId: string): Promise<void>
   boardCancelGptImage(cardId?: string): Promise<HostState>
   boardRunNaiV5(cardId: string): Promise<HostState>
   boardCancelNaiV5(cardId?: string): Promise<HostState>
@@ -977,13 +1090,16 @@ export interface ChiyoApi {
   ): Promise<HostState>
   importBoardFiles(files: File[], x: number, y: number, boardId?: string): Promise<HostState>
   pruneUnusedAssets(): Promise<{ removed: number; state: HostState }>
-  aiSettingsSecrets(): Promise<Pick<AiSettings, 'naiToken' | 'apiKey' | 'gptImageApiKey'>>
+  aiSettingsSecrets(): Promise<
+    Pick<AiSettings, 'naiToken' | 'apiKey' | 'gptImageApiKey' | 'agentKeys'>
+  >
   aiSettingsModels(input: AiConnectionInput): Promise<AiConnectionResult>
   aiSettingsTest(input: AiConnectionInput): Promise<AiConnectionResult>
   aiSettingsGet(): Promise<AiSettingsPublic>
   aiSettingsSave(patch: Partial<AiSettings>): Promise<AiSettingsPublic>
   workspaceAgentSend(
     request: import('./workspace-agent').WorkspaceAgentRequest,
+    onReply?: import('./workspace-agent').WorkspaceReplyListener,
   ): Promise<import('./workspace-agent').WorkspaceAgentReply>
   workspaceAgentCancel(id: string): Promise<void>
   workspaceSkillsList(): Promise<import('./workspace-skills').WorkspaceSkill[]>
@@ -1003,9 +1119,14 @@ export interface ChiyoApi {
   annotationImportResult(pageId: string, annotationId: string): Promise<HostState>
   exportPanelPng(dataUrl: string, defaultName?: string): Promise<string | null>
   setEditing(editing: boolean): void
-  state(): Promise<HostState>
+  setDraftsPending(projectId: string, session: number, count: number): void
+  cacheDrafts(session: number, drafts: TextDrafts): Promise<void>
+  state(): Promise<HostState & { recoveredDrafts?: TextDrafts }>
   execute(request: CommandRequest): Promise<HostState>
-  file(command: 'new' | 'open' | 'save' | 'saveAs'): Promise<HostState>
+  file(
+    command: 'new' | 'open' | 'save' | 'saveAs',
+  ): Promise<HostState & { documentChanged?: boolean }>
+  measureFigure(assetId: string): Promise<StandingInk>
   extractForeground(
     recipe: Matte,
     revision: number,
@@ -1146,6 +1267,7 @@ export function validateProject(project: Project): void {
   validateBoard(project)
   activePage(project)
   if (!adoptedPages(project).length) throw new Error('工程至少需要一个正式采用页')
+  if (adoptedPages(project).length > maxBookPages) throw new Error('工程最多容纳 100 张正式页')
   const groups = new Map<string, number>()
   for (const page of project.pages) {
     if (page.variantGroupId)
@@ -1232,6 +1354,11 @@ export function validateProject(project: Project): void {
       throw new Error('安全边距必须小于页面短边的一半')
     }
     for (const layer of page.layers) {
+      if (
+        layer.inkPressure &&
+        (layer.kind !== 'stroke' || layer.inkPressure.length !== layer.points.length)
+      )
+        throw new Error('画笔压感需要逐点对应同一条笔画')
       for (const tail of layer.tails ?? [])
         if (tail.anchor) {
           const anchor = tail.anchor

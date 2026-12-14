@@ -1,11 +1,18 @@
 import { h, render, ref, toRaw, onMounted, watch, inject, type InjectionKey, type Ref } from 'vue'
-import { Image, Frame, Type, X, Sparkles } from 'lucide-vue-next'
-import type {
-  WorkspaceAgentSegment,
-  WorkspaceAgentReference,
-} from '../../../shared/workspace-agent'
+import {
+  Image,
+  Frame,
+  Type,
+  X,
+  Sparkles,
+  WandSparkles,
+  LibraryBig,
+  SquareArrowOutUpRight,
+} from 'lucide-vue-next'
+import type { WorkspaceAgentSegment, WorkspaceAgentChip } from '../../../shared/workspace-agent'
 export const boardPromptQuote: InjectionKey<Ref<string>> = Symbol('boardPromptQuote')
 export const elementKinds = {
+  portal: SquareArrowOutUpRight,
   image: Image,
   page: Frame,
   text: Type,
@@ -13,11 +20,16 @@ export const elementKinds = {
   'gpt-image': Sparkles,
 }
 export const elementLabels = {
+  portal: '联动',
   image: '图片',
   page: '构图',
   text: '文字',
   'nai-v5': 'V5 生图',
   'gpt-image': 'GPT 生图',
+}
+export function chipIcon(chip: WorkspaceAgentChip) {
+  if (chip.type === 'ref') return elementKinds[chip.kind]
+  return chip.type === 'skill' ? WandSparkles : LibraryBig
 }
 export const caretMarker = '\u200b'
 export function useComposerField(
@@ -29,34 +41,36 @@ export function useComposerField(
   let bookmark: Range | undefined
 
   let emittedDraft: WorkspaceAgentSegment[] | undefined
-  const chipReferences = new WeakMap<Node, WorkspaceAgentReference>()
-  function makeChip(item: WorkspaceAgentReference): HTMLElement {
+  const chipReferences = new WeakMap<Node, WorkspaceAgentChip>()
+  function makeChip(item: WorkspaceAgentChip): HTMLElement {
     const chip = document.createElement('span')
     chip.className = 'agent-inline-chip'
+    chip.dataset.kind = item.type
     chip.title = item.name
     chip.contentEditable = 'false'
     chipReferences.set(chip, item)
-    if (item.thumbnailUrl) {
-      const thumbnail = document.createElement('img')
-      thumbnail.src = item.thumbnailUrl
-      thumbnail.alt = ''
-      thumbnail.draggable = false
-      chip.append(thumbnail)
-    } else {
-      const icon = document.createElement('span')
-      render(h(elementKinds[item.kind], { size: 13, 'aria-hidden': true }), icon)
-      chip.append(icon)
-    }
-    const name = document.createElement('span')
-    name.className = 'agent-inline-name'
-    name.textContent = item.name
     const remove = document.createElement('button')
     remove.type = 'button'
     remove.className = 'agent-inline-remove'
-    remove.tabIndex = -1
-    remove.setAttribute('aria-label', '移除引用 ' + item.name)
-    render(h(X, { size: 11, 'aria-hidden': true }), remove)
-    chip.append(name, remove)
+    remove.setAttribute(
+      'aria-label',
+      (item.type === 'skill' ? '移除技能 ' : '移除引用 ') + item.name,
+    )
+    const icon =
+      item.type === 'ref' && item.thumbnailUrl
+        ? h('img', { src: item.thumbnailUrl, alt: '', draggable: false })
+        : h(chipIcon(item), { size: 14, 'aria-hidden': true })
+    render(
+      h('span', { class: 'agent-inline-symbol' }, [
+        icon,
+        h(X, { size: 14, class: 'agent-inline-x', 'aria-hidden': true }),
+      ]),
+      remove,
+    )
+    const name = document.createElement('span')
+    name.className = 'agent-inline-name'
+    name.textContent = item.name
+    chip.append(remove, name)
     return chip
   }
 
@@ -106,9 +120,10 @@ export function useComposerField(
     if (!field) {
       return
     }
+    emittedDraft = undefined
     field.replaceChildren()
     for (const segment of getDraft()) {
-      if (segment.type === 'ref') {
+      if (segment.type !== 'text') {
         field.append(makeChip(segment), document.createTextNode(caretMarker))
       } else {
         field.append(document.createTextNode(segment.text))
@@ -196,6 +211,16 @@ export function useComposerField(
     focus(range)
   }
 
+  function removeSelectedChip(type: 'skill' | 'technique', id: string) {
+    const chip = Array.from(editor.value?.querySelectorAll('.agent-inline-chip') ?? []).find(
+      (node) => {
+        const item = chipReferences.get(node)
+        return item?.type === type && item.id === id
+      },
+    )
+    if (chip) removeChip(chip)
+  }
+
   function deletePreviousChip(): boolean {
     const range = currentRange()
     if (!range?.collapsed) {
@@ -248,5 +273,6 @@ export function useComposerField(
     rememberSelection,
     removeChip,
     deletePreviousChip,
+    removeSelectedChip,
   }
 }

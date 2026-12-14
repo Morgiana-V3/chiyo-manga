@@ -7,6 +7,16 @@ import { imagePoint, type Region } from '../src/shared/regions'
 import { renderRegionMask } from '../src/main/region-mask'
 import { designCutout } from '../src/shared/design-cutout'
 import { assetUsages } from '../src/shared/asset-usage'
+import { layerPaperPoint, type Point } from '../src/shared/panel-geometry'
+import {
+  addLassoSample,
+  canDrawRegion,
+  drawRegion,
+  rectangle,
+  regionBoundary,
+  regionShape,
+  simplifyContour,
+} from '../src/renderer/src/board/art-region'
 
 function setup() {
   const project = createProject()
@@ -268,4 +278,94 @@ test('实际 PNG 蒙版像素验证：白色选区、黑色挖空及反选', asy
     assert.equal(info.width, 200)
     assert.equal(info.height, 100)
   }
+})
+
+test('原稿圈选跟随旋转与取景，框选跨过格间留白时只取本格内的画面', () => {
+  const { project, asset, layer } = setup()
+  const page = project.pages[0]
+  Object.assign(layer, { x: 50, y: 50, rotation: 28, sourceCrop: [0.1, 0.2, 0.6, 0.8] })
+  const box = rectangle([10, 20], [80, 90]).map((p) => layerPaperPoint(layer, p))
+  const r = drawRegion(layer, asset, regionBoundary(page, layer), box, 0.35)
+  assert.equal(r.points.length, 4)
+  for (const p of box) {
+    const [u, v] = imagePoint(layer, asset, p)
+    assert.ok(r.points.some(([x, y]) => Math.hypot(u - x, v - y) < 1e-7))
+  }
+  layer.rotation = 0
+  delete layer.sourceCrop
+  const panel = makeLayer('panel', { x: 100, y: 50, width: 100, height: 100 })
+  const group = makeLayer('group', { parentId: panel.id })
+  layer.folderId = group.id
+  page.layers.unshift(panel, group)
+  const boundary = regionBoundary(page, layer)
+  const clipped = drawRegion(layer, asset, boundary, rectangle([20, 20], [260, 260]), 0.5)
+  assert.deepEqual(clipped.points, rectangle([0.5, 0], [0.75, 1]))
+  assert.throws(
+    () => drawRegion(layer, asset, boundary, rectangle([20, 20], [40, 40]), 1),
+    /当前画稿/u,
+  )
+  assert.ok(canDrawRegion(page, layer))
+  for (const key of ['draft', 'locked'] as const) {
+    group[key] = true
+    assert.equal(canDrawRegion(page, layer), false)
+    group[key] = false
+  }
+  group.visible = false
+  assert.equal(canDrawRegion(page, layer), false)
+})
+
+test('重叠挖空只扣除一次，保护无交集、挖空全部以及反选的源区域', () => {
+  const { project, asset, layer } = setup()
+  const boundary = regionBoundary(project.pages[0], layer)
+  const edit = (box: Point[], r?: Region) => drawRegion(layer, asset, boundary, box, 1, r)
+  const start = edit(rectangle([10, 10], [90, 90]))
+  const one = edit(rectangle([30, 30], [60, 60]), start)
+  const both = edit(rectangle([40, 40], [70, 70]), one)
+  assert.equal(both.id, start.id)
+  assert.equal(start.holes, undefined)
+  assert.equal(both.holes?.length, 2)
+  assert.equal(regionShape(both.points, both.holes)[0].length, 2)
+  assert.equal(regionShape(both.points, both.holes, true).length, 2)
+  assert.throws(() => edit(rectangle([43, 43], [55, 55]), both), /当前选区/u)
+  assert.throws(() => edit(rectangle([1, 1], [99, 99]), one), /移除整个选区/u)
+  assert.throws(() => edit(rectangle([15, 15], [22, 22]), { ...one, inverted: true }), /恢复正选/u)
+  assert.throws(
+    () =>
+      edit([
+        [5, 6],
+        [5, 7],
+      ]),
+    /圈出/u,
+  )
+})
+
+test('长笔迹保留末段与拐角，选区名称修改不重排列表，过期底稿不能提取', () => {
+  const points: Point[] = []
+  for (let i = 0; i <= 4800; i++) addLassoSample(points, [i, Math.sin(i / 80) * 15], 1)
+  const smooth = simplifyContour(points, 0.5)
+  assert.ok(smooth.length <= 512 && smooth.length > 12)
+  assert.equal(smooth[0][0], 0)
+  assert.equal(smooth.at(-1)![0], 4800)
+  const { project, layer, region } = setup()
+  layer.regions = [region, { ...region, id: crypto.randomUUID(), name: '选区 2' }]
+  const updated = applyAction(project, {
+    type: 'region.set',
+    id: layer.id,
+    region: { ...region, name: '重命名' },
+  })
+  assert.deepEqual(
+    updated.pages[0].layers[0].regions?.map((r) => r.name),
+    ['重命名', '选区 2'],
+  )
+  assert.throws(
+    () =>
+      applyAction(updated, {
+        type: 'layer.extract',
+        id: layer.id,
+        regionId: region.id,
+        newLayerId: crypto.randomUUID(),
+        sourceAssetId: crypto.randomUUID(),
+      }),
+    /底稿已变化/u,
+  )
 })

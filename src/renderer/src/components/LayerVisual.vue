@@ -7,6 +7,9 @@ import {
   toneGradient,
 } from '../../../shared/motion-lines'
 import { computed, useId } from 'vue'
+import { pressurePath } from '../../../shared/ink-path'
+import { standingShadow } from '../../../shared/standing-figure'
+import { state } from '../editor'
 import type { Layer } from '../../../shared/model'
 import { panelPoints } from '../../../shared/panel-geometry'
 import TextBlock from './TextBlock.vue'
@@ -15,6 +18,14 @@ import SceneBackdrop from './SceneBackdrop.vue'
 import BalloonVisual from './BalloonVisual.vue'
 import ImageArtwork from './ImageArtwork.vue'
 const props = defineProps<{ layer: Layer; pass?: import('../../../shared/layers').ArtworkPass }>()
+const shadow = computed(() =>
+  props.layer.standing?.shadow
+    ? standingShadow(
+        props.layer,
+        state.value?.project.assets.find((a) => a.id === props.layer.assetId),
+      )
+    : undefined,
+)
 const toneId = 'tone-' + useId()
 const toneMaskId = toneId + '-mask'
 const tone = computed(() => toneTile(props.layer))
@@ -31,6 +42,10 @@ const toneMaskPath = computed(() => {
   )
 })
 const strokePoints = computed(() => props.layer.points.map((point) => point.join(',')).join(' '))
+const inkPath = computed(() => {
+  const { points, strokeWidth, inkPressure } = props.layer
+  return inkPressure ? pressurePath(points, strokeWidth, inkPressure) : undefined
+})
 </script>
 
 <template>
@@ -49,14 +64,32 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
       :stroke="pass === 'base' ? 'none' : layer.stroke"
       :stroke-width="layer.strokeWidth"
     />
-    <ImageArtwork
-      v-else-if="layer.kind === 'image' && layer.assetId"
-      :layer="
-        pass === 'foreground' && layer.breakoutMask?.matteAssetId
-          ? { ...layer, assetId: layer.breakoutMask.matteAssetId, screenPhoto: null }
-          : layer
-      "
-    />
+    <template v-else-if="layer.kind === 'image' && layer.assetId">
+      <g
+        v-if="shadow"
+        fill="#111"
+        pointer-events="none"
+      >
+        <ellipse
+          v-bind="shadow"
+          opacity="0.24"
+        />
+        <ellipse
+          :cx="shadow.cx"
+          :cy="shadow.cy"
+          :rx="shadow.rx * 0.81"
+          :ry="shadow.ry * 0.55"
+          opacity="0.31"
+        />
+      </g>
+      <ImageArtwork
+        :layer="
+          pass === 'foreground' && layer.breakoutMask?.matteAssetId
+            ? { ...layer, assetId: layer.breakoutMask.matteAssetId, screenPhoto: null }
+            : layer
+        "
+      />
+    </template>
     <BalloonVisual
       v-else-if="layer.kind === 'balloon' && layer.balloonStyle"
       :layer="layer"
@@ -78,6 +111,19 @@ const strokePoints = computed(() => props.layer.points.map((point) => point.join
         :stroke-width="layer.strokeWidth"
       />
     </template>
+    <path
+      v-else-if="layer.kind === 'stroke' && layer.inkPressure"
+      :d="inkPath"
+      :fill="layer.stroke"
+      fill-rule="nonzero"
+    />
+    <circle
+      v-else-if="layer.kind === 'stroke' && layer.points.length === 1"
+      :cx="layer.points[0][0]"
+      :cy="layer.points[0][1]"
+      :r="layer.strokeWidth / 2"
+      :fill="layer.stroke"
+    />
     <polyline
       v-else-if="layer.kind === 'stroke'"
       :points="strokePoints"

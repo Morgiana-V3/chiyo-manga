@@ -1,20 +1,32 @@
 <script setup lang="ts">
 import { useAnimatedDialog } from '../backdrop-close'
-import { onMounted, reactive, ref } from 'vue'
-import { Trash2, X, LocateFixed } from 'lucide-vue-next'
-import { naiV5RecipeSchema, type NaiV5Card, type NaiV5Recipe } from '../../../shared/board'
-import V5PositionEditor from '../board/V5PositionEditor.vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { X } from 'lucide-vue-next'
 import {
-  subjectColor,
-  subjectPosition,
-  outputAsset,
-  configTabs,
-  type V5ConfigTab,
-} from '../board/nai-v5'
+  allBoardItems,
+  findCanvasBoard,
+  findTargetPanel,
+  naiV5RecipeSchema,
+  needsPanelDescription,
+  type NaiV5Card,
+  type NaiV5Recipe,
+} from '../../../shared/board'
+import { emptyBalloonTypes, type EmptyBalloon } from '../../../shared/empty-balloon'
+import AppSelect from './AppSelect.vue'
+import ShotCameraPanel from '../board/ShotCameraPanel.vue'
+import V5PositionEditor from '../board/V5PositionEditor.vue'
+import { outputAsset, configTabs, type V5ConfigTab } from '../board/nai-v5'
 import V5ReferencesPanel from '../board/V5ReferencesPanel.vue'
-import { aiSettingsOpen, aiSettingsTab, error, execute, run, state } from '../editor'
+import { linkedPanelShot, panelPositionGuide } from '../board/panel-shots'
+import { isLayerLocked } from '../../../shared/layers'
+import { aiSettingsOpen, aiSettingsTab, error, execute, notifyUndo, run, state } from '../editor'
 
-const props = defineProps<{ card: NaiV5Card; boardId?: string; initialTab?: V5ConfigTab }>()
+const props = defineProps<{
+  card: NaiV5Card
+  boardId?: string
+  initialTab?: V5ConfigTab
+  creating?: boolean
+}>()
 const emit = defineEmits<{ close: [] }>()
 
 const dialog = ref<HTMLDialogElement>()
@@ -23,6 +35,29 @@ const saving = ref(false)
 const validationError = ref('')
 const titleDraft = ref(props.card.title ?? 'NovelAI V5 生图')
 const form = reactive<NaiV5Recipe>(JSON.parse(JSON.stringify(props.card.recipe)))
+const bubbleOptions = [
+  { value: '', label: '不指定' },
+  ...Object.entries(emptyBalloonTypes).map(([value, [label]]) => ({ value, label })),
+]
+function bubbleKind(value: string) {
+  if (!value) {
+    delete form.emptyBalloon
+    return
+  }
+  if (Object.hasOwn(emptyBalloonTypes, value))
+    form.emptyBalloon = {
+      kind: value as EmptyBalloon['kind'],
+      side: form.emptyBalloon?.side ?? 'right',
+    }
+}
+const target = computed(
+  () => state.value && findTargetPanel(state.value.project, props.card.targetPanel),
+)
+const guide = computed(
+  () =>
+    target.value &&
+    panelPositionGuide(target.value.page, target.value.panel, form.width, form.height),
+)
 const seedText = ref(form.seed !== undefined ? String(form.seed) : '')
 const tab = ref<V5ConfigTab>(props.initialTab ?? 'prompt')
 const modelNames = {
@@ -44,22 +79,14 @@ function applySize(preset: (typeof sizePresets)[number]) {
 function randomSeed() {
   seedText.value = String(crypto.getRandomValues(new Uint32Array(1))[0])
 }
-const positionIndex = ref<number>()
-function setCenter(index: number, center?: [number, number]) {
-  form.subjects[index].center = center
-}
-function addSubject(): void {
-  if (form.subjects.length >= 22) {
-    return
-  }
-  form.subjects.push({
-    prompt: '',
-    negative: '',
-  })
-}
-
-function removeSubject(index: number): void {
-  form.subjects.splice(index, 1)
+const positionIndex = ref(0)
+const placed = computed(() => form.subjects.filter((role) => role.center).length)
+const characterRefs = computed(
+  () => form.references.filter((ref) => ref.role === 'character').length,
+)
+function showPosition(index = 0) {
+  positionIndex.value = index
+  tab.value = 'positions'
 }
 
 function buildRecipe(): NaiV5Recipe {
@@ -87,11 +114,11 @@ function buildRecipe(): NaiV5Recipe {
   }
   for (const [index, subject] of form.subjects.entries()) {
     if (!subject.prompt.trim()) {
-      tab.value = 'prompt'
+      showPosition(index)
       throw new Error('请填写角色 ' + (index + 1) + ' 的描述，或移除该角色')
     }
     if (subject.center?.some((value) => !Number.isFinite(value) || value < 0 || value > 1)) {
-      tab.value = 'prompt'
+      showPosition(index)
       throw new Error('角色 ' + (index + 1) + ' 的坐标须介于 0 和 1 之间')
     }
   }
@@ -110,15 +137,36 @@ async function persistRecipe(): Promise<boolean> {
     validationError.value = caught instanceof Error ? caught.message : '配置参数无效'
     return false
   }
-  await execute({
-    type: 'board.item.update',
-    boardId: props.boardId,
-    id: props.card.id,
-    patch: {
-      title: titleDraft.value.trim() || 'NovelAI V5 生图',
-      recipe,
-    },
-  })
+  const title = titleDraft.value.trim() || 'NovelAI V5 生图'
+  const project = state.value?.project
+  const board = project && findCanvasBoard(project, props.boardId)
+  if (props.creating) {
+    if (
+      !target.value ||
+      !board ||
+      isLayerLocked(target.value.page.layers, target.value.panel) ||
+      !board.items.some(
+        (i) => i.kind === 'page' && i.pageId === target.value?.page.id && !i.locked,
+      ) ||
+      !project ||
+      linkedPanelShot(allBoardItems(project), target.value.page.id, target.value.panel.id)
+    ) {
+      validationError.value = '目标画格已变更，请关闭后重新打开配方'
+      return false
+    }
+    await execute(
+      { type: 'board.item.add', boardId: props.boardId, item: { ...props.card, title, recipe } },
+      project?.revision,
+    )
+    if (!error.value) notifyUndo('已在画布创建本格的 V5 节点')
+  } else {
+    await execute({
+      type: 'board.item.update',
+      boardId: props.boardId,
+      id: props.card.id,
+      patch: { title, recipe },
+    })
+  }
   validationError.value = error.value
   return !validationError.value
 }
@@ -149,6 +197,11 @@ async function saveAndGenerate(): Promise<void> {
   }
   saving.value = true
   try {
+    if (needsPanelDescription(form)) {
+      tab.value = 'prompt'
+      validationError.value = '请先写下本格画面，也可以仅保存配方'
+      return
+    }
     if (!(await persistRecipe())) {
       return
     }
@@ -177,6 +230,7 @@ onMounted(() => dialog.value?.showModal())
     class="vfive-dialog"
     aria-label="V5 生图配置"
     spellcheck="false"
+    @input="validationError = ''"
     @cancel.prevent="tryClose"
     @keydown.stop
   >
@@ -204,10 +258,16 @@ onMounted(() => dialog.value?.showModal())
       <button
         v-for="(label, key) in configTabs"
         :key="key"
+        :aria-label="label"
         :aria-current="tab === key ? 'page' : undefined"
         @click="tab = key"
       >
         {{ label }}
+        <small
+          v-if="key === 'positions'"
+          :class="{ placed: !!placed }"
+          >{{ placed ? placed + ' 人' : '自动' }}</small
+        >
       </button>
     </nav>
     <div
@@ -217,14 +277,87 @@ onMounted(() => dialog.value?.showModal())
       <template v-if="tab === 'prompt'">
         <section class="recipe-group">
           <label
-            >正面提示词<textarea
+            >{{ form.seriesPrompt?.trim() ? '本格画面' : '正面提示词'
+            }}<textarea
               v-model="form.prompt"
               rows="4"
               spellcheck="false"
               maxlength="10000"
-              placeholder="描述画面构图、镜头与风格…"
+              :placeholder="
+                form.seriesPrompt?.trim()
+                  ? '只写这一格的动作、表情和景别…'
+                  : '描述画面构图、镜头与风格…'
+              "
             />
           </label>
+          <details class="shot-description">
+            <summary>
+              固定描述
+              <span>{{ form.seriesPrompt?.trim() ? '已启用 · 下一格可沿用' : '人物与画风' }}</span>
+            </summary>
+            <textarea
+              v-model="form.seriesPrompt"
+              aria-label="固定描述"
+              rows="4"
+              spellcheck="false"
+              maxlength="10000"
+              placeholder="写下希望保持一致的发型、衣着和笔触。"
+            />
+            <small class="shot-hint"
+              >生成时放在本格描述前。右键节点选「沿用设定画下一格」可保留这段文字、参考图和角色，重写动作与机位。</small
+            >
+          </details>
+          <details
+            class="shot-description"
+            :open="!!form.emptyBalloon"
+          >
+            <summary>
+              留白气泡<span>{{
+                form.emptyBalloon
+                  ? emptyBalloonTypes[form.emptyBalloon.kind][0] +
+                    ' · ' +
+                    (form.emptyBalloon.side === 'right' ? '右侧' : '左侧')
+                  : '只用于本格'
+              }}</span>
+            </summary>
+            <div class="bubble-direction">
+              <AppSelect
+                aria-label="留白气泡类型"
+                :options="bubbleOptions"
+                :model-value="form.emptyBalloon?.kind ?? ''"
+                @update:model-value="bubbleKind"
+              />
+              <template v-if="form.emptyBalloon">
+                <button
+                  type="button"
+                  :aria-pressed="form.emptyBalloon.side === 'left'"
+                  @click="form.emptyBalloon.side = 'left'"
+                >
+                  左侧
+                </button>
+                <button
+                  type="button"
+                  :aria-pressed="form.emptyBalloon.side === 'right'"
+                  @click="form.emptyBalloon.side = 'right'"
+                >
+                  右侧
+                </button>
+              </template>
+            </div>
+            <small class="shot-hint"
+              >让 V5 在原稿中留出气泡。入格后选「只排字」填入对白，先检查气泡有没有挡脸。</small
+            >
+            <small
+              v-if="
+                form.emptyBalloon &&
+                /no (?:speech|bubble|balloon)|without (?:speech|balloon)|(?:不要|禁止|无)气泡/i.test(
+                  [form.seriesPrompt, form.prompt].join(' '),
+                )
+              "
+              class="shot-hint"
+              >画面描述里可能还有禁止气泡的要求，请核对上方文字。</small
+            >
+          </details>
           <label
             >负面提示词<textarea
               v-model="form.negative"
@@ -235,68 +368,39 @@ onMounted(() => dialog.value?.showModal())
             />
           </label>
         </section>
-        <section class="recipe-group">
-          <div class="section-heading">
-            <h3>
-              角色提示词 <small>({{ form.subjects.length }} / 22)</small>
-            </h3>
-            <button
-              class="position-edit"
-              :disabled="!form.subjects.length"
-              @click="positionIndex = 0"
-            >
-              编辑位置
-            </button>
-            <button
-              :disabled="form.subjects.length >= 22"
-              @click="addSubject"
-            >
-              添加角色
-            </button>
-          </div>
-          <div
-            v-for="(subject, index) in form.subjects"
-            :key="index"
-            class="subject-card"
-          >
-            <div class="section-heading">
-              <strong
-                class="subject-badge"
-                :style="{ color: subjectColor(index) }"
-                >角色 {{ index + 1 }}</strong
-              ><small>{{ subjectPosition(subject.center) }}</small
-              ><button
-                class="icon-button"
-                :aria-label="'定位角色 ' + (index + 1)"
-                @click="positionIndex = index"
-              >
-                <LocateFixed :size="14" /></button
-              ><button
-                class="icon-button"
-                :aria-label="'删除角色 ' + (index + 1)"
-                @click="removeSubject(index)"
-              >
-                <Trash2 :size="14" />
-              </button>
-            </div>
-            <label
-              >角色描述<textarea
-                v-model="subject.prompt"
-                rows="2"
-                maxlength="3000"
-                spellcheck="false"
-                placeholder="动作、表情与朝向…"
-              />
-            </label>
-            <label
-              >负向描述<input
-                v-model="subject.negative"
-                maxlength="2000"
-                spellcheck="false"
-                placeholder="可选"
-            /></label>
-          </div></section
-      ></template>
+        <button
+          v-if="characterRefs || form.subjects.length"
+          class="position-link"
+          @click="showPosition()"
+        >
+          <span>{{
+            characterRefs ? '人物参考 × ' + characterRefs : form.subjects.length + ' 个角色'
+          }}</span>
+          <span>{{ placed ? placed + ' 个角色已指定站位' : '自动构图' }} · 调整站位 ›</span>
+        </button>
+      </template>
+      <ShotCameraPanel
+        v-else-if="tab === 'camera'"
+        v-model="form.camera"
+        :recipe="form"
+        :target="target"
+        :board-id="boardId"
+        :image-id="outputAsset(card)"
+        @positions="showPosition()"
+        @size="Object.assign(form, $event)"
+      />
+      <V5PositionEditor
+        v-else-if="tab === 'positions'"
+        v-model="form.subjects"
+        v-model:index="positionIndex"
+        v-model:plane="form.plane"
+        :width="form.width"
+        :height="form.height"
+        :image-id="form.img2img?.assetId ?? outputAsset(card)"
+        :view-id="form.img2img?.viewId"
+        :reference-count="characterRefs"
+        :guide="guide"
+      />
       <template v-else-if="tab === 'params'"
         ><section class="recipe-group">
           <div class="model-row">
@@ -380,20 +484,16 @@ onMounted(() => dialog.value?.showModal())
         v-model="form.references"
         v-model:base="form.img2img"
         :recipe="form"
+        @positions="showPosition()"
       />
     </div>
-    <V5PositionEditor
-      v-if="positionIndex !== undefined"
-      :width="form.width"
-      :height="form.height"
-      :start="positionIndex"
-      :subjects="form.subjects"
-      :image-id="form.img2img?.assetId ?? outputAsset(card)"
-      :view-id="form.img2img?.viewId"
-      @position="setCenter"
-      @close="positionIndex = undefined"
-    />
     <footer class="recipe-footer">
+      <span
+        v-if="target && !validationError && !error"
+        class="target-label"
+      >
+        {{ target.page.name }} · {{ target.panel.name }}{{ creating ? ' · 保存时创建节点' : '' }}
+      </span>
       <span
         v-if="validationError || error"
         role="alert"
@@ -488,6 +588,55 @@ onMounted(() => dialog.value?.showModal())
   overscroll-behavior: contain;
 }
 
+.bubble-direction {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 8px 0;
+}
+
+.bubble-direction > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.bubble-direction > button {
+  flex-shrink: 0;
+  padding: 6px 10px;
+}
+
+.bubble-direction > [aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--surface-inset);
+}
+
+.shot-description {
+  font-size: 12px;
+}
+
+.shot-description summary {
+  cursor: pointer;
+  color: #dad9df;
+}
+
+.shot-description span {
+  margin-left: 6px;
+  color: #aaaab6;
+  font-size: 11px;
+}
+
+.shot-description textarea {
+  width: 100%;
+  margin: 9px 0 5px;
+}
+
+.shot-hint {
+  display: block;
+  font-size: 11px;
+  color: #adacb8;
+  line-height: 1.6;
+}
+
 .recipe-group label {
   margin: 0;
 }
@@ -498,28 +647,28 @@ strong {
   font-weight: 600;
 }
 
-h3 small {
-  margin-left: 6px;
-  font-weight: 400;
+.recipe-tabs small {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #ffffff0d;
+  color: var(--text-muted);
+  font-size: 10px;
 }
 
-.position-edit,
-.subject-card small {
-  margin-left: auto;
+.recipe-tabs small.placed {
+  color: var(--accent);
 }
 
-.subject-badge {
-  padding: 3px 7px;
-  border-radius: 5px;
-  background: #ffffff09;
+.position-link {
+  width: 100%;
+  justify-content: space-between;
+  padding: 10px 14px;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
-.subject-card {
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 8px;
-  background: #202126;
+.position-link span:last-child {
+  color: var(--text);
 }
 
 .model-row,
@@ -578,12 +727,21 @@ h3 small {
   background: #24252b;
 }
 
-.recipe-footer span {
+.recipe-footer [role='alert'],
+.recipe-footer .target-label {
   margin-right: auto;
   max-height: 55px;
   overflow: auto;
   color: #eab3bf;
   font-size: 11px;
+}
+
+.recipe-footer .target-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 12px;
 }
 
 .recipe-footer button {

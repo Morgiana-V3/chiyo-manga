@@ -1,3 +1,5 @@
+import { draggedPortalTarget, portalDragType } from './portal-options'
+import { portalFrame, type PortalTarget } from '../../../shared/board-portals'
 import { exceedsEditLimit } from './use-board-commands'
 import { computed, onMounted, onBeforeUnmount, ref, type Ref } from 'vue'
 import { techniqueImageDragType } from '../../../shared/technique-reference'
@@ -5,6 +7,10 @@ import { outputAsset } from '../../../shared/board'
 import type { useCardTreeDrop } from './card-tree-drop'
 import { state } from '../editor'
 import { contextMenu } from '../context-menu'
+import { useViewToggle } from './use-view-toggle'
+import { useBoardGroups } from './use-board-groups'
+import { defaultGroupSize } from './board-items'
+import type { BoardGroup } from '../../../shared/board'
 import type { BoardLayout } from './use-board-layout'
 import type { BoardCamera } from './use-board-camera'
 import type { BoardSelection } from './use-board-selection'
@@ -13,6 +19,7 @@ import {
   constrainMove,
   snapMove,
   snapResize,
+  edgePanSeconds,
   edgePanVelocity,
   intersects,
   marqueeBounds,
@@ -56,7 +63,12 @@ export function useBoardGestures(
   selection: BoardSelection,
   placement: Ref<Placement | undefined>,
   actions: {
-    placeElement: (kind: PlacementKind, point: Point, assetId?: string) => Promise<void>
+    placePortal: (point: Point, initial: PortalTarget) => void
+    placeElement: (
+      kind: Exclude<PlacementKind, 'group'>,
+      point: Point,
+      assetId?: string,
+    ) => Promise<void>
     openItem: (item: CanvasItem, focus: boolean) => Promise<void>
     exportArea: (bounds: Bounds) => Promise<void>
     tree: ReturnType<typeof useCardTreeDrop>
@@ -73,12 +85,15 @@ export function useBoardGestures(
   const { selectedIds, selectedSet, setSelection, selectElement } = selection
   const { placeElement, openItem, exportArea, importImages } = actions
   const panReady = ref(false)
+  const grouping = useBoardGroups(stage, model, layout, selection, camera)
+  const selectMode = useViewToggle('selectMode', false)
   const dropDepth = ref(0)
   const dropTargetId = ref<string>()
   const areaMode = ref(false)
   let dragFrame = 0
   let dragPointer: PointerPosition | undefined
   let edgePanned = false
+  let lastEdgeTime: number | undefined
   type PanGesture = { kind: 'pan'; pointerId: number; screen: Point; pan: Point }
   type AreaGesture = {
     kind: 'area'
@@ -87,8 +102,18 @@ export function useBoardGestures(
     start: Point
     end: Point
     extend?: string[]
+    createGroup: boolean
   }
-  const active = ref<PanGesture | AreaGesture | (DragGesture & { kind: 'item' })>()
+  type GroupGesture = {
+    kind: 'group'
+    pointerId: number
+    screen: Point
+    origin: Point
+    group: BoardGroup
+    corner?: string
+  }
+  const active = ref<PanGesture | AreaGesture | GroupGesture | (DragGesture & { kind: 'item' })>()
+  const groupDrag = computed(() => (active.value?.kind === 'group' ? active.value : undefined))
   const panning = computed(() => (active.value?.kind === 'pan' ? active.value : undefined))
   const drag = computed(() => (active.value?.kind === 'item' ? active.value : undefined))
   const area = computed(() => (active.value?.kind === 'area' ? active.value : undefined))
@@ -102,12 +127,13 @@ export function useBoardGestures(
     }
     if (
       target.closest(
-        '.board-element-tools, .board-view-bar, .board-text-editor, .board-title-input, .composition-controls',
+        '.board-element-tools, [data-canvas-control], .canvas-start, .board-text-editor, .board-title-input, .composition-controls, .group-title-input',
       )
     ) {
       return
     }
-    const blank = event.target === stage.value
+    const groupElement = target.closest<HTMLElement>('[data-board-group]')
+    const blank = event.target === stage.value || !!groupElement
     if (event.button === 1 || (event.button === 0 && panReady.value)) {
       beginPan(event)
       return
@@ -115,7 +141,7 @@ export function useBoardGestures(
     if (event.button !== 0) {
       return
     }
-    if (placement.value && !state.value?.busy) {
+    if (placement.value && placement.value.kind !== 'group' && !state.value?.busy) {
       event.preventDefault()
       event.stopPropagation()
       stopCameraMotion()
@@ -128,20 +154,48 @@ export function useBoardGestures(
     if (target.closest('.board-composition-editor')) {
       return
     }
-    if ((areaMode.value && !target.closest('button, input')) || (blank && event.shiftKey)) {
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey
+    const drawGroup = placement.value?.kind === 'group'
+    const createGroup =
+      (drawGroup || (blank && event.altKey)) && !areaMode.value && !state.value?.busy
+    if (groupElement && !areaMode.value && !createGroup && !additive && !state.value?.busy) {
+      const group = grouping.groups.value.find((g) => g.id === groupElement.dataset.boardGroup)
+      if (!group) return
+      event.preventDefault()
+      event.stopPropagation()
+      stopCameraMotion()
+      grouping.select(group.id)
+      active.value = {
+        kind: 'group',
+        group,
+        pointerId: event.pointerId,
+        screen: [event.clientX, event.clientY],
+        origin: screenPoint(event.clientX, event.clientY),
+        corner: target.closest<HTMLElement>('[data-corner]')?.dataset.corner,
+      }
+      target.setPointerCapture(event.pointerId)
+      return
+    }
+    grouping.selectedId.value = undefined
+    if (
+      (areaMode.value && !target.closest('button, input')) ||
+      createGroup ||
+      (blank && (selectMode.value || additive))
+    ) {
       event.preventDefault()
       event.stopPropagation()
       stopCameraMotion()
       stage.value?.focus({ preventScroll: true })
       const point = screenPoint(event.clientX, event.clientY)
-      const extend = areaMode.value ? undefined : [...selectedIds.value]
+      const initialSelection = additive ? [...selectedIds.value] : []
       active.value = {
         kind: 'area',
         pointerId: event.pointerId,
         screen: [event.clientX, event.clientY],
         start: point,
         end: point,
-        extend,
+        createGroup,
+        extend: areaMode.value ? undefined : initialSelection,
       }
       stage.value?.setPointerCapture(event.pointerId)
       return
@@ -246,8 +300,9 @@ export function useBoardGestures(
       }
       return
     }
-    if (area.value?.pointerId === event.pointerId) {
-      const [x, y] = area.value.screen
+    const box = area.value ?? groupDrag.value
+    if (box?.pointerId === event.pointerId) {
+      const [x, y] = box.screen
       if (!dragPointer && Math.hypot(event.clientX - x, event.clientY - y) < 3) {
         return
       }
@@ -282,13 +337,14 @@ export function useBoardGestures(
     }
   }
 
-  function updateDragFrame(): void {
+  function updateDragFrame(timestamp: number): void {
     dragFrame = 0
     const pointer = dragPointer
-    if (!pointer) {
+    const previous = lastEdgeTime
+    lastEdgeTime = undefined
+    if (!pointer || overTree(pointer)) {
       return
     }
-    if (overTree(pointer)) return
     const rect = stage.value?.getBoundingClientRect()
     const view = visibleSize()
     if (rect && view) {
@@ -297,8 +353,15 @@ export function useBoardGestures(
         view,
       )
       if (velocity.x || velocity.y) {
-        edgePanned = true
-        pan.value = { x: pan.value.x + velocity.x, y: pan.value.y + velocity.y }
+        const seconds = edgePanSeconds(timestamp, previous)
+        lastEdgeTime = timestamp
+        if (seconds) {
+          edgePanned = true
+          pan.value = {
+            x: pan.value.x + velocity.x * seconds,
+            y: pan.value.y + velocity.y * seconds,
+          }
+        }
         scheduleDragFrame()
       }
     }
@@ -316,6 +379,11 @@ export function useBoardGestures(
 
   function updatePointerBounds(pointer: PointerPosition): void {
     const point = screenPoint(pointer.clientX, pointer.clientY)
+    if (groupDrag.value) {
+      const { group, origin, corner } = groupDrag.value
+      grouping.move(group, origin, point, corner)
+      return
+    }
     if (area.value) {
       area.value.end = point
       return
@@ -342,6 +410,7 @@ export function useBoardGestures(
         start.height + dy,
         zoom.value,
         mediaRatio(gesture.item),
+        gesture.item.kind === 'portal' ? portalFrame : undefined,
       )
       preview.set(gesture.item.id, { x: start.x, y: start.y, width, height })
       guides.value = aligned
@@ -361,6 +430,7 @@ export function useBoardGestures(
     cancelAnimationFrame(dragFrame)
     dragFrame = 0
     dragPointer = undefined
+    lastEdgeTime = undefined
     guides.value = []
     actions.hoverImage()
     actions.tree.clear()
@@ -371,20 +441,35 @@ export function useBoardGestures(
   }
 
   async function onStageUp(event: PointerEvent): Promise<void> {
+    if (groupDrag.value?.pointerId === event.pointerId) {
+      const { group, corner } = groupDrag.value
+      if (dragPointer) updatePointerBounds(event)
+      active.value = undefined
+      finishEdgePan()
+      await grouping.commit(group, corner)
+      return
+    }
     if (area.value?.pointerId === event.pointerId) {
       updatePointerBounds(event)
-      const { extend } = area.value
+      const { extend, createGroup } = area.value
       const bounds = areaBounds.value
       active.value = undefined
       areaMode.value = false
       finishEdgePan()
-      if (bounds && bounds.width >= 2 && bounds.height >= 2) {
+      if (createGroup && bounds) {
+        const armed = placement.value?.kind === 'group'
+        placement.value = undefined
+        if (bounds.width >= 2 && bounds.height >= 2) await grouping.create(bounds)
+        else if (armed) await grouping.create({ ...bounds, ...defaultGroupSize })
+      } else if (bounds && bounds.width >= 2 && bounds.height >= 2) {
         if (extend) {
           const overlaps = items.value.filter((item) => intersects(bounds, displayBounds(item)))
           setSelection([...new Set([...extend, ...overlaps.map((item) => item.id)])])
         } else {
           await exportArea(bounds)
         }
+      } else if (extend) {
+        setSelection(extend)
       }
       return
     }
@@ -440,10 +525,7 @@ export function useBoardGestures(
           : [...selectedIds.value, id],
       )
     } else if (gesture.mode === 'move') {
-      if (
-        gesture.item.kind === 'page' ||
-        (gesture.activate && gesture.item.kind === 'text' && selectedIds.value.length < 2)
-      ) {
+      if (gesture.activate && gesture.item.kind === 'text' && selectedIds.value.length < 2) {
         await openItem(gesture.item, false)
       } else {
         selectElement(gesture.item.id)
@@ -469,6 +551,7 @@ export function useBoardGestures(
       return
     }
     active.value = undefined
+    if (current.kind === 'group') grouping.cancel()
     if (stage.value?.hasPointerCapture(current.pointerId)) {
       stage.value.releasePointerCapture(current.pointerId)
     }
@@ -491,12 +574,21 @@ export function useBoardGestures(
     return event.dataTransfer?.types.includes('Files') ?? false
   }
 
+  function canDropBoard(event: DragEvent) {
+    return (
+      event.dataTransfer?.types.includes(portalDragType) &&
+      event.target instanceof Element &&
+      !event.target.closest(
+        '[data-canvas-control], .board-element-tools, .board-composition-editor, .composition-controls',
+      )
+    )
+  }
   function canPlaceExample(event: DragEvent) {
     return (
       event.dataTransfer?.types.includes(techniqueImageDragType) &&
       event.target instanceof Element &&
       !event.target.closest(
-        '.board-card, .board-element-tools, .board-view-bar, .board-composition-toolbar, .wire-label',
+        '.board-card, .board-element-tools, [data-canvas-control], .board-composition-toolbar, .wire-label',
       )
     )
   }
@@ -515,9 +607,11 @@ export function useBoardGestures(
 
   function onDragOver(event: DragEvent): void {
     if (event.dataTransfer) {
-      const canDrop = (isFileDrag(event) || canPlaceExample(event)) && !state.value?.busy
+      const fromBoard = canDropBoard(event)
+      const canDrop =
+        (isFileDrag(event) || canPlaceExample(event) || fromBoard) && !state.value?.busy
       event.dataTransfer.dropEffect = canDrop ? 'copy' : 'none'
-      dropTargetId.value = canDrop ? emptyImageTarget(event.target) : undefined
+      dropTargetId.value = canDrop && !fromBoard ? emptyImageTarget(event.target) : undefined
     }
   }
 
@@ -525,6 +619,20 @@ export function useBoardGestures(
     dropDepth.value = 0
     dropTargetId.value = undefined
     if (!event.dataTransfer || state.value?.busy) return
+    if (event.dataTransfer.types.includes(portalDragType)) {
+      if (!canDropBoard(event) || !model.project.value) return
+      const source = draggedPortalTarget(
+        event.dataTransfer.getData(portalDragType),
+        model.project.value,
+        model.boardId,
+      )
+      if (source) {
+        stopCameraMotion()
+        placement.value = undefined
+        actions.placePortal(screenPoint(event.clientX, event.clientY), source)
+      }
+      return
+    }
     if (canPlaceExample(event)) {
       stopCameraMotion()
       placement.value = undefined
@@ -554,18 +662,34 @@ export function useBoardGestures(
       scheduleDragFrame()
     }
     if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      inputTarget(event.target) ||
+      contextMenu.value ||
+      document.querySelector('dialog[open]')
+    )
+      return
+    if (
+      event.key.toLowerCase() === 'v' &&
+      !event.shiftKey &&
+      !event.repeat &&
+      !active.value &&
+      !placement.value &&
+      !areaMode.value
+    ) {
+      event.preventDefault()
+      selectMode.value = !selectMode.value
+    }
+    if (
       event.code === 'Space' &&
-      !event.defaultPrevented &&
-      !event.isComposing &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !event.metaKey &&
-      !inputTarget(event.target) &&
       !(
         event.target instanceof Element &&
         event.target.closest('button, [role="button"], .board-view-bar')
-      ) &&
-      !contextMenu.value
+      )
     ) {
       event.preventDefault()
       panReady.value = true
@@ -583,6 +707,7 @@ export function useBoardGestures(
   }
 
   function cancelArea() {
+    if (placement.value?.kind === 'group') placement.value = undefined
     if (area.value) {
       cancelStageInteraction(area.value.pointerId)
     }
@@ -607,6 +732,9 @@ export function useBoardGestures(
     finishEdgePan()
   })
   return {
+    grouping,
+    groupDrag,
+    selectMode,
     areaMode,
     area,
     areaBounds,

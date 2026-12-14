@@ -6,6 +6,9 @@ import { assetUrl, state } from '../editor'
 import { isGenerating, outputAsset, statusLabel } from './nai-v5'
 const props = defineProps<{ card: GenerationCard }>()
 const result = computed(() => outputAsset(props.card))
+const placed = computed(
+  () => props.card.kind === 'nai-v5' && props.card.recipe.subjects.some((s) => s.center),
+)
 const base = computed(() => (props.card.kind === 'nai-v5' ? props.card.recipe.img2img : undefined))
 const asset = computed(() =>
   state.value?.project.assets.find((entry) => entry.id === base.value?.assetId),
@@ -79,14 +82,20 @@ const status = computed(() => {
       <span
         v-if="card.kind === 'nai-v5' && card.recipe.subjects.length"
         class="info-pill"
-        >{{ card.recipe.subjects.length }} 个角色</span
+        >{{ card.recipe.subjects.length }} 个角色 · {{ placed ? '已设站位' : '自动站位' }}</span
       >
     </div>
     <p
       v-else-if="!result && !base"
       class="vfive-empty"
     >
-      双击编辑提示词<br />点击左侧箭头选择参考图
+      <template v-if="card.kind === 'nai-v5' && card.targetPanel"
+        >{{ card.recipe.width }} × {{ card.recipe.height }}<br />双击描述这一格</template
+      >
+      <template v-else-if="card.kind === 'nai-v5' && card.recipe.seriesPrompt?.trim()"
+        >已保留人物与画风<br />双击描述这一格</template
+      >
+      <template v-else>双击编辑提示词<br />点击左侧箭头选择参考图</template>
     </p>
     <span
       v-if="status"

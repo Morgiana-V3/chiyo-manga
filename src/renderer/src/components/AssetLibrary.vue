@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, ref, shallowRef, watch } from 'vue'
+import AssetQuickPreview from './AssetQuickPreview.vue'
 import {
   Plus,
   Search,
@@ -10,7 +11,6 @@ import {
   Pin,
   Maximize2,
   LayoutDashboard,
-  ChevronDown,
 } from 'lucide-vue-next'
 import { composition } from '../board/composition-context'
 import { isLayerLocked } from '../../../shared/layers'
@@ -42,6 +42,7 @@ import { openMenu, type MenuItem } from '../context-menu'
 const props = defineProps<{
   boardId?: string
   workspace?: boolean
+  open?: boolean
   editingPageId?: string
   placementSelection?: boolean
 }>()
@@ -56,7 +57,7 @@ const scope = ref<'reference' | 'work'>(props.workspace ? 'work' : 'reference')
 const filter = ref<Asset['kind'] | 'all'>('all')
 const query = ref('')
 const inspectedId = ref<string>()
-const detailsOpen = ref(false)
+const peekAnchor = shallowRef<HTMLElement>()
 const viewId = ref('')
 const grayscale = ref(true)
 watch(scope, () => {
@@ -67,7 +68,6 @@ watch(scope, () => {
 })
 
 watch(inspectedId, () => {
-  detailsOpen.value = false
   viewId.value = ''
 })
 
@@ -87,15 +87,29 @@ const assets = computed(
           asset.originBoardId === (props.boardId ?? 'default') ||
           localIds.value?.has(asset.id)) &&
         (filter.value === 'all' || asset.kind === filter.value) &&
-        `${asset.name} ${asset.notes}`.toLowerCase().includes(query.value.toLowerCase()),
+        `${asset.name} ${asset.notes}`.toLowerCase().includes(query.value.trim().toLowerCase()),
     ) ?? [],
 )
 
+function closePreview() {
+  peekAnchor.value = undefined
+  inspectedId.value = undefined
+}
+watch(
+  [() => props.boardId, () => props.open, scope, filter, query, () => props.placementSelection],
+  () => {
+    if (props.workspace) closePreview()
+  },
+)
+watch(assets, (list) => {
+  if (props.workspace && peekAnchor.value && !list.some((a) => a.id === inspectedId.value))
+    closePreview()
+})
 const emptyLabel = computed(() => {
-  if (query.value) {
+  if (query.value.trim() || filter.value !== 'all') {
     return '没有匹配的素材'
   }
-  return scope.value === 'reference' ? '暂无设定图' : '暂无工作图'
+  return scope.value === 'reference' ? '还没有全局素材' : '这张画布还没有工作图'
 })
 
 async function sendToBoard(asset: Asset): Promise<void> {
@@ -150,6 +164,8 @@ function reviewAsset(asset: Asset) {
   }
 }
 function menu(event: MouseEvent, asset: Asset): void {
+  const tile = event.currentTarget as HTMLElement
+  peekAnchor.value = undefined
   inspectedId.value = asset.id
   const items: MenuItem[] = [
     {
@@ -168,7 +184,13 @@ function menu(event: MouseEvent, asset: Asset): void {
     },
   ]
   if (props.workspace) {
-    items.splice(1, 0, {
+    items.unshift({
+      label: '预览素材',
+      run: () => {
+        if (tile.isConnected && props.open) peekAnchor.value = tile
+      },
+    })
+    items.splice(2, 0, {
       label: '用此图生图',
       disabled: state.value?.busy,
       children: [
@@ -290,14 +312,33 @@ function beginAssetDrag(event: PointerEvent, asset: Asset): void {
   }
 }
 
-function inspectAsset(asset: Asset): void {
+function inspectAsset(asset: Asset, event: MouseEvent): void {
   if (props.placementSelection) {
     emit('insert', asset.id)
-  } else {
-    inspectedId.value = props.workspace && inspectedId.value === asset.id ? undefined : asset.id
+    return
   }
+  if (props.workspace) {
+    if (inspectedId.value === asset.id && peekAnchor.value) {
+      closePreview()
+      return
+    }
+    peekAnchor.value = event.currentTarget as HTMLElement
+  }
+  inspectedId.value = asset.id
 }
 
+function browseAsset(event: KeyboardEvent, asset: Asset, delta: number) {
+  if (!props.workspace || props.placementSelection) return
+  const grid = (event.currentTarget as HTMLElement).closest('.asset-grid')
+  const index = assets.value.indexOf(asset) + delta
+  const next = assets.value[index]
+  const target = grid?.querySelectorAll<HTMLButtonElement>('.asset-tile')[index]
+  if (!target || !next) return
+  target.focus({ preventScroll: true })
+  target.scrollIntoView({ block: 'nearest' })
+  inspectedId.value = next.id
+  peekAnchor.value = target
+}
 function activateAsset(asset: Asset): void {
   if (props.workspace) {
     emit('insert', asset.id)
@@ -339,7 +380,13 @@ async function moveAsset(): Promise<void> {
   }
 }
 
+function clearFilters() {
+  filter.value = 'all'
+  query.value = ''
+}
+
 function importSelected(): void {
+  query.value = ''
   if (scope.value === 'work') {
     filter.value = 'artwork'
     const origin = props.workspace ? (props.boardId ?? 'default') : undefined
@@ -377,6 +424,7 @@ function importSelected(): void {
       <div class="scope-switch">
         <button
           type="button"
+          :aria-pressed="scope === 'work'"
           :class="{ active: scope === 'work' }"
           @click="scope = 'work'"
         >
@@ -384,6 +432,7 @@ function importSelected(): void {
         </button>
         <button
           type="button"
+          :aria-pressed="scope === 'reference'"
           :class="{ active: scope === 'reference' }"
           @click="scope = 'reference'"
         >
@@ -395,7 +444,8 @@ function importSelected(): void {
         <Search :size="14" />
         <input
           v-model="query"
-          placeholder="搜索素材名称或设定"
+          type="search"
+          :placeholder="workspace ? '搜索素材' : '搜索素材名称或设定'"
           aria-label="搜索素材"
         />
       </div>
@@ -428,7 +478,14 @@ function importSelected(): void {
         <ImagePlus :size="26" />
         <p>{{ emptyLabel }}</p>
         <button
-          v-if="!query"
+          v-if="query.trim() || filter !== 'all'"
+          @click="clearFilters"
+        >
+          清除筛选
+        </button>
+        <button
+          v-else
+          :disabled="state?.busy"
           @click="importSelected"
         >
           导入图片
@@ -447,11 +504,18 @@ function importSelected(): void {
           <button
             type="button"
             class="asset-tile"
-            :class="{ active: inspectedId === asset.id, 'asset-drag-source': workspace }"
+            :class="{
+              active: inspectedId === asset.id && (!workspace || !!peekAnchor),
+              'asset-drag-source': workspace,
+            }"
             :title="asset.name"
             :aria-label="asset.name"
-            :aria-pressed="inspectedId === asset.id"
-            @click="inspectAsset(asset)"
+            :aria-pressed="inspectedId === asset.id && (!workspace || !!peekAnchor)"
+            :aria-haspopup="workspace && !placementSelection ? 'dialog' : undefined"
+            @click="inspectAsset(asset, $event)"
+            @keydown.left.prevent.stop="browseAsset($event, asset, -1)"
+            @keydown.right.prevent.stop="browseAsset($event, asset, 1)"
+            @gotpointercapture="closePreview"
             @dblclick="activateAsset(asset)"
             @pointerdown="beginAssetDrag($event, asset)"
             @contextmenu.stop="menu($event, asset)"
@@ -493,98 +557,64 @@ function importSelected(): void {
       </div>
     </div>
 
-    <footer
-      v-if="workspace && inspected"
-      :key="inspected.id"
-      class="workspace-asset-details"
-    >
-      <div class="workspace-asset-name">
-        <img
-          :src="assetUrl(inspected.id)"
-          alt=""
-        />
-        <strong :title="inspected.name">{{ inspected.name }}</strong>
-        <button
-          type="button"
-          :disabled="state?.busy"
-          @click="sendToBoard(inspected)"
+    <Teleport to="body">
+      <Transition name="asset-preview">
+        <AssetQuickPreview
+          v-if="workspace && open && inspected && peekAnchor"
+          :asset="inspected"
+          :global="scope === 'reference'"
+          :view-id="viewId"
+          :anchor="peekAnchor"
+          @insert="sendToBoard(inspected)"
+          @close="closePreview"
         >
-          放入画布
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          title="大图查看"
-          aria-label="大图查看"
-          @click="openAssetTab(inspected.id)"
-        >
-          <Maximize2 :size="14" />
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          title="钉住对照"
-          aria-label="钉住对照"
-          @click="pinReference(inspected.id, viewId || undefined)"
-        >
-          <Pin :size="14" />
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          aria-label="素材详情"
-          title="素材详情"
-          :aria-expanded="detailsOpen"
-          @click="detailsOpen = !detailsOpen"
-        >
-          <ChevronDown :size="14" />
-        </button>
-      </div>
-      <div
-        v-if="detailsOpen"
-        class="asset-edit-fields"
-      >
-        <label
-          >名称<input
-            :value="inspected.name"
-            maxlength="200"
-            @change="updateAsset('name', $event)"
-        /></label>
-        <label
-          >分类
-          <AppSelect
-            aria-label="素材类别"
-            :model-value="inspected.kind"
-            :options="categories"
-            @update:model-value="
-              execute({ type: 'asset.update', id: inspected.id, patch: { kind: $event } })
-            "
-          />
-        </label>
-        <label
-          >辨识特征<textarea
-            :value="inspected.notes"
-            rows="2"
-            @change="updateAsset('notes', $event)"
-          />
-        </label>
-        <details>
-          <summary>局部特写视图</summary>
-          <ReferenceViewPicker
-            v-model="viewId"
-            :asset="inspected"
-            label="设定图"
-          />
-        </details>
-        <button
-          type="button"
-          :disabled="state?.busy"
-          @click="moveAsset"
-        >
-          {{ scope === 'work' ? '加入全局素材' : '移至本画布' }}
-        </button>
-      </div>
-    </footer>
+          <div
+            :key="inspected.id"
+            class="asset-edit-fields"
+          >
+            <label
+              >名称<input
+                :value="inspected.name"
+                maxlength="200"
+                @change="updateAsset('name', $event)"
+            /></label>
+            <label
+              >分类
+              <AppSelect
+                aria-label="素材类别"
+                :model-value="inspected.kind"
+                :options="categories"
+                @update:model-value="
+                  execute({ type: 'asset.update', id: inspected.id, patch: { kind: $event } })
+                "
+              />
+            </label>
+            <label
+              >辨识特征<textarea
+                :value="inspected.notes"
+                rows="2"
+                @change="updateAsset('notes', $event)"
+              />
+            </label>
+            <details>
+              <summary>局部特写视图</summary>
+              <ReferenceViewPicker
+                v-model="viewId"
+                :asset="inspected"
+                label="设定图"
+              />
+            </details>
+            <button
+              type="button"
+              :disabled="state?.busy"
+              @click="moveAsset"
+            >
+              {{ scope === 'work' ? '加入全局素材' : '移至本画布' }}
+            </button>
+          </div>
+        </AssetQuickPreview>
+      </Transition>
+    </Teleport>
 
     <div
       v-if="!workspace && inspected"
@@ -739,43 +769,31 @@ function importSelected(): void {
   padding: 0;
 }
 
-.workspace-asset-details {
-  max-height: 42%;
-  padding: 7px 9px;
-  overflow: auto;
+.asset-preview-enter-active,
+.asset-preview-leave-active {
+  transition:
+    opacity 120ms,
+    transform 120ms;
+}
+
+.asset-preview-enter-from,
+.asset-preview-leave-to {
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .asset-preview-enter-active,
+  .asset-preview-leave-active {
+    transition: none;
+  }
+}
+
+.asset-edit-fields {
   border-top: 1px solid var(--line);
-}
-
-.workspace-asset-name {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.workspace-asset-name img {
-  width: 25px;
-  height: 25px;
-  object-fit: cover;
-  border-radius: 4px;
-}
-
-.workspace-asset-name strong {
+  margin-top: 4px;
   min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-
-.workspace-asset-name button {
-  min-height: 25px;
-  padding: 2px 4px;
-  white-space: nowrap;
-}
-
-.workspace-asset-name .icon-button {
-  width: 24px;
 }
 
 .asset-edit-fields label {
@@ -793,8 +811,8 @@ function importSelected(): void {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 5px;
-  padding: 8px 9px 0;
+  gap: 8px;
+  padding: 10px 12px 0;
 }
 
 .is-workspace .scope-switch {
@@ -820,7 +838,7 @@ function importSelected(): void {
 
 .is-workspace .asset-category {
   grid-area: 2 / 2;
-  width: 96px;
+  width: 88px;
   min-width: 0;
   padding: 0;
   background: transparent;
@@ -833,9 +851,10 @@ function importSelected(): void {
 
 .is-workspace .search-field {
   grid-area: 2 / 1;
+  min-width: 0;
   margin: 0;
-  background: var(--surface-raised);
-  border: 0;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
   border-radius: 6px;
 }
 
@@ -853,7 +872,7 @@ function importSelected(): void {
 }
 
 .is-workspace .asset-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
   gap: 6px;
   margin: 0;
 }
@@ -869,6 +888,7 @@ function importSelected(): void {
 }
 
 .is-workspace .asset-tile {
+  width: 100%;
   gap: 3px;
   padding: 1px;
   background: transparent;

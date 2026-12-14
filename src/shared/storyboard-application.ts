@@ -1,10 +1,10 @@
 import { isLayerLocked, isLayerVisible } from './layers'
 import { makeLayer, type Action, type Layer, type Page } from './model'
 import type { Point } from './panel-geometry'
+import { panelReadingOrder, type Direction } from './panel-order'
 import type { StoryboardTechnique, TechniqueLayout } from './storyboard-techniques'
 
 type Beat = StoryboardTechnique['beats'][number]
-type Direction = 'ltr' | 'rtl'
 type BoardEdit = Extract<Action, { type: 'board.edit' }>
 interface Slot {
   left: number
@@ -58,6 +58,24 @@ function diagonal(count: number): Slot[] {
 }
 
 function layoutSlots(layout: TechniqueLayout, count: number): Slot[] {
+  if (layout === 'split-top' || layout === 'split-middle') {
+    if (count !== 4) throw new Error('三排四格版式需要四个画格')
+    const split = layout === 'split-top' ? 0 : 1
+    return [0, 1, 2].flatMap((index) => row(index === split ? 2 : 1, index / 3, (index + 1) / 3))
+  }
+  if (layout === 'wide-first' || layout === 'wide-middle' || layout === 'wide-last') {
+    if (count !== 5) throw new Error('三排宽格版式需要五个画格')
+    const emphasis = { 'wide-first': 0, 'wide-middle': 1, 'wide-last': 2 }[layout]
+    const rows: Slot[] = []
+    let y = 0
+    for (let i = 0; i < 3; i++) {
+      const wide = i === emphasis
+      const end = i === 2 ? 1 : y + (wide ? 0.4 : 0.3)
+      rows.push(...row(wide ? 1 : 2, y, end))
+      y = end
+    }
+    return rows
+  }
   if (layout === 'overlap') {
     if (count !== 2) {
       throw new Error('格框叠置需要前后两个画格')
@@ -191,7 +209,9 @@ export function buildTechniqueLayers(
       readingOrder: i + 1,
       name: shots[i].title,
       prompt: shots[i].direction,
-      storyboardTechniques: [{ id: technique.id, step: i + 1, title: shots[i].title }],
+      storyboardTechniques: [
+        { id: technique.id, step: technique.sourceSteps?.[i] ?? i + 1, title: shots[i].title },
+      ],
     })
   })
 }
@@ -202,28 +222,13 @@ export function canCreateTechniquePanels(page: Page): boolean {
 
 export function techniquePanels(page: Page, direction: Direction): Layer[] {
   const byId = new Map(page.layers.map((layer) => [layer.id, layer]))
-  const panels = page.layers
-    .filter((layer) => {
-      if (layer.kind !== 'panel' || !isLayerVisible(page.layers, layer)) return false
-      for (let node: Layer | undefined = layer; node; node = byId.get(node.folderId ?? ''))
-        if (node.opacity === 0) return false
-      return true
-    })
-    .sort((a, b) => a.y - b.y)
-  // Small differences between hand-positioned top edges should not reverse a row.
-  // Keep each tier's top fixed so a sequence of overlapping panels cannot chain tiers.
-  const tiers: Layer[][] = []
-  for (const panel of panels) {
-    const tier = tiers.at(-1)
-    const first = tier?.[0]
-    if (tier && first && panel.y - first.y < Math.min(first.height, panel.height) * 0.2)
-      tier.push(panel)
-    else tiers.push([panel])
-  }
-  const ordered = tiers.flatMap((tier) =>
-    tier.sort((a, b) => (direction === 'rtl' ? b.x - a.x : a.x - b.x)),
-  )
-  return ordered.sort((a, b) => (a.readingOrder ?? 501) - (b.readingOrder ?? 501))
+  const panels = page.layers.filter((layer) => {
+    if (layer.kind !== 'panel' || !isLayerVisible(page.layers, layer)) return false
+    for (let node: Layer | undefined = layer; node; node = byId.get(node.folderId ?? ''))
+      if (node.opacity === 0) return false
+    return true
+  })
+  return panelReadingOrder(panels, direction)
 }
 
 function appendDirection(panel: Layer, beat: Beat): string {
@@ -271,7 +276,11 @@ export function planTechniqueEdits(
       const techniques = (panel.storyboardTechniques ?? []).filter(
         (item) => item.id !== technique.id,
       )
-      const entry = { id: technique.id, step: step ?? i + 1, title: shots[i].title }
+      const entry = {
+        id: technique.id,
+        step: technique.sourceSteps?.[(step ?? i + 1) - 1] ?? step ?? i + 1,
+        title: shots[i].title,
+      }
       techniques.push(entry)
       return {
         type: 'layer.update',

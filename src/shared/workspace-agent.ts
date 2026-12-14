@@ -1,9 +1,11 @@
 import { z } from 'zod'
+import { profileIdSchema } from './chat-profiles'
 import { libraryReferenceName, techniqueReferenceLimit } from './technique-reference'
 import { workspaceAgentSkillSchema } from './workspace-skills'
 
 export const workspaceAgentRequest = z.strictObject({
   requestId: z.string().uuid(),
+  profileId: profileIdSchema.optional(),
   projectId: z.string().uuid(),
   revision: z.number().int().nonnegative(),
   boardId: z.string().uuid().optional(),
@@ -28,15 +30,21 @@ export const workspaceAgentRequest = z.strictObject({
 })
 
 export type WorkspaceAgentRequest = z.infer<typeof workspaceAgentRequest>
+// null discards a provisional reply when the agent requests another inspection.
+export type WorkspaceReplyListener = (delta: string | null) => void
 export type WorkspaceAgentMessage = WorkspaceAgentRequest['messages'][number]
 export type WorkspaceAgentReference = {
   type: 'ref'
   id: string
   name: string
-  kind: 'image' | 'page' | 'text' | 'nai-v5' | 'gpt-image'
+  kind: 'image' | 'page' | 'text' | 'nai-v5' | 'gpt-image' | 'portal'
   thumbnailUrl?: string
 }
-export type WorkspaceAgentSegment = { type: 'text'; text: string } | WorkspaceAgentReference
+export type WorkspaceAgentChip =
+  | WorkspaceAgentReference
+  | { type: 'skill'; id: string; name: string }
+  | { type: 'technique'; id: string; name: string }
+export type WorkspaceAgentSegment = { type: 'text'; text: string } | WorkspaceAgentChip
 export interface WorkspaceAgentReply {
   text: string
   applied: number

@@ -3,6 +3,9 @@ import type { ChiyoApi, HostState } from '../shared/model'
 
 const api: ChiyoApi = {
   boardRunGptImage: (id) => ipcRenderer.invoke('board:run-gpt-image', id),
+  repairPreview: (request) => ipcRenderer.invoke('ink:repair-preview', request),
+  repairApply: (id) => ipcRenderer.invoke('ink:repair-apply', id),
+  repairCancel: (id) => ipcRenderer.invoke('ink:repair-cancel', id),
   boardCancelGptImage: (id) => ipcRenderer.invoke('board:cancel-gpt-image', id),
   boardRunNaiV5: (id) => ipcRenderer.invoke('board:run-nai-v5', id),
   boardCancelNaiV5: (id) => ipcRenderer.invoke('board:cancel-nai-v5', id),
@@ -25,7 +28,17 @@ const api: ChiyoApi = {
   aiSettingsTest: (input) => ipcRenderer.invoke('ai-settings:test', input),
   aiSettingsGet: () => ipcRenderer.invoke('ai-settings:get'),
   aiSettingsSave: (patch) => ipcRenderer.invoke('ai-settings:save', patch),
-  workspaceAgentSend: (request) => ipcRenderer.invoke('workspace-agent:send', request),
+  async workspaceAgentSend(request, onReply) {
+    const receive = (_event: Electron.IpcRendererEvent, id: string, delta: string | null) => {
+      if (id === request.requestId) onReply?.(delta)
+    }
+    ipcRenderer.on('workspace-agent:reply', receive)
+    try {
+      return await ipcRenderer.invoke('workspace-agent:send', request)
+    } finally {
+      ipcRenderer.removeListener('workspace-agent:reply', receive)
+    }
+  },
   workspaceAgentCancel: (id) => ipcRenderer.invoke('workspace-agent:cancel', id),
   workspaceSkillsList: () => ipcRenderer.invoke('workspace-skills:list'),
   workspaceSkillsSave: (input) => ipcRenderer.invoke('workspace-skills:save', input),
@@ -42,9 +55,12 @@ const api: ChiyoApi = {
   exportPanelPng: (dataUrl, defaultName) =>
     ipcRenderer.invoke('panel:export-png', dataUrl, defaultName),
   setEditing: (editing) => ipcRenderer.send('editing:set', editing),
+  setDraftsPending: (id, session, count) => ipcRenderer.send('drafts:pending', id, session, count),
+  cacheDrafts: (session, drafts) => ipcRenderer.invoke('drafts:cache', session, drafts),
   state: () => ipcRenderer.invoke('state:get'),
   execute: (request) => ipcRenderer.invoke('action:execute', request),
   file: (command) => ipcRenderer.invoke('project:file', command),
+  measureFigure: (assetId) => ipcRenderer.invoke('assets:measure-figure', assetId),
   extractForeground: (recipe, revision, pageId, layerId, partial) =>
     ipcRenderer.invoke('assets:foreground', recipe, revision, true, { pageId, layerId, partial }),
   foreground: (recipe, revision, save) =>

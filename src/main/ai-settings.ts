@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { aiSettingsSchema, type AiSettings, type AiSettingsPublic } from '../shared/annotations'
+import { reasoningLevels, type AiProvider } from '../shared/chat-profiles'
 
 export function parseBaseUrl(raw: string): URL {
   let parsed: URL
@@ -40,8 +41,9 @@ export function cleanCredential(value: string) {
 }
 
 export function localAiSecrets(dir: string) {
-  const { apiKey, naiToken, gptImageApiKey } = stored(dir)
+  const { apiKey, naiToken, gptImageApiKey, agentKeys } = stored(dir)
   return {
+    ...(agentKeys && { agentKeys }),
     gptImageApiKey: cleanCredential(gptImageApiKey),
     apiKey: cleanCredential(apiKey),
     naiToken: cleanCredential(naiToken),
@@ -59,9 +61,53 @@ export function loadAiSettings(dir: string): AiSettings {
 export function saveAiSettings(dir: string, patch: Partial<AiSettings>) {
   const prev = stored(dir)
   const merged = aiSettingsSchema.parse({ ...prev, ...patch })
+  if (merged.agentProfiles) {
+    const profiles = merged.agentProfiles
+    if (
+      profiles[0]?.id !== 'primary' ||
+      new Set(profiles.map((p) => p.id)).size !== profiles.length
+    )
+      throw new Error('对话配置编号无效')
+    const keys: Record<string, string> = {}
+    for (const p of profiles) {
+      const origin = parseBaseUrl(p.baseUrl).origin
+      p.models = [...new Set(p.models)]
+      if (!p.model || !p.models.includes(p.model)) p.model = p.models[0]
+      p.efforts = Object.fromEntries(
+        Object.entries(p.efforts).filter(
+          ([id, effort]) =>
+            p.models.includes(id) && reasoningLevels(p.provider, id).includes(effort),
+        ),
+      )
+      if (p.id === 'primary') continue
+      const previous = prev.agentProfiles?.find((entry) => entry.id === p.id)
+      const key = cleanCredential(merged.agentKeys?.[p.id] ?? '')
+      if (
+        previous &&
+        parseBaseUrl(previous.baseUrl).origin !== origin &&
+        key === prev.agentKeys?.[p.id]
+      )
+        continue
+      if (key) keys[p.id] = key
+    }
+    merged.agentKeys = keys
+    const primary = profiles[0]
+    merged.baseUrl = primary.baseUrl
+    merged.agentModels = primary.models
+    merged.agentModel = primary.model
+    if (!profiles.some((p) => p.id === merged.agentDefaultId && p.model))
+      merged.agentDefaultId = profiles.find((p) => p.model)?.id
+  }
+  if (merged.agentModels !== undefined) {
+    merged.agentModels = [...new Set(merged.agentModels)]
+    if (!merged.agentModel || !merged.agentModels.includes(merged.agentModel)) {
+      merged.agentModel = merged.agentModels[0]
+    }
+  }
   merged.apiKey = cleanCredential(merged.apiKey)
   merged.naiToken = cleanCredential(merged.naiToken)
   merged.gptImageApiKey = cleanCredential(merged.gptImageApiKey)
+  if (merged.bananaApiKey !== undefined) merged.bananaApiKey = cleanCredential(merged.bananaApiKey)
   if (
     parseBaseUrl(merged.gptImageBaseUrl).origin !== parseBaseUrl(prev.gptImageBaseUrl).origin &&
     merged.gptImageApiKey === cleanCredential(prev.gptImageApiKey)
@@ -91,12 +137,34 @@ export function saveAiSettings(dir: string, patch: Partial<AiSettings>) {
 }
 
 export function publicAiSettings(settings: AiSettings): AiSettingsPublic {
-  const { apiKey, naiToken, gptImageApiKey, ...publicSettings } = settings
+  const { apiKey, naiToken, gptImageApiKey, bananaApiKey, ...publicSettings } = settings
+  delete publicSettings.agentKeys
   const hasEnvKey = isOfficialOpenAI(settings.baseUrl) && !!process.env.OPENAI_API_KEY?.trim()
   return {
     ...publicSettings,
     hasGptImageApiKey: !!gptImageApiKey,
+    hasBananaApiKey: !!bananaApiKey,
     hasApiKey: !!(apiKey || hasEnvKey),
     hasNaiToken: !!naiToken,
+  }
+}
+
+export type ChatRuntime = AiSettings & { provider?: AiProvider }
+export function chatRuntime(settings: AiSettings, model: string, profileId?: string): ChatRuntime {
+  if (!settings.agentProfiles?.length && (!profileId || profileId === 'primary')) return settings
+  const profile = settings.agentProfiles?.find(
+    (p) => p.id === (profileId ?? settings.agentDefaultId ?? 'primary'),
+  )
+  if (!profile || !profile.models.includes(model)) throw new Error('对话模型已移除，请重新选择')
+  const apiKey = profile.id === 'primary' ? settings.apiKey : settings.agentKeys?.[profile.id]
+  const effort = profile.efforts[model]
+  return {
+    ...settings,
+    baseUrl: profile.baseUrl,
+    provider: profile.provider,
+    apiKey:
+      apiKey || (isOfficialOpenAI(profile.baseUrl) ? process.env.OPENAI_API_KEY?.trim() : '') || '',
+    reasoningEffort:
+      effort && reasoningLevels(profile.provider, model).includes(effort) ? effort : 'auto',
   }
 }

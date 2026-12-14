@@ -2,8 +2,11 @@ import { z } from 'zod'
 import type { AiConnectionResult } from '../shared/model'
 import { cleanCredential, loadAiSettings, localAiSecrets, parseBaseUrl } from './ai-settings'
 import { mainFetch } from './http'
+import { providerSchema, profileIdSchema } from '../shared/chat-profiles'
 
 const inputSchema = z.object({
+  provider: providerSchema.optional(),
+  profileId: profileIdSchema.optional(),
   service: z.enum(['nai', 'openai', 'gpt-image']),
   naiToken: z.string().optional(),
   apiKey: z.string().optional(),
@@ -72,13 +75,18 @@ export async function testAiConnection(
   if (!nai) {
     try {
       const image = draft.service === 'gpt-image'
-      const savedUrl = image ? settings.gptImageBaseUrl : settings.baseUrl
-      const savedKey = image ? settings.gptImageApiKey : settings.apiKey
+      const extra =
+        !image && draft.profileId && draft.profileId !== 'primary' ? draft.profileId : undefined
+      const profile = settings.agentProfiles?.find((p) => p.id === extra)
+      const savedUrl = image ? settings.gptImageBaseUrl : (profile?.baseUrl ?? settings.baseUrl)
+      const chatKey = extra ? (settings.agentKeys?.[extra] ?? '') : settings.apiKey
+      const savedKey = image ? settings.gptImageApiKey : chatKey
       const base = parseBaseUrl((draft.baseUrl ?? savedUrl).trim())
       const sameOrigin = base.origin === new URL(savedUrl).origin
       key = cleanCredential(draft.apiKey ?? (sameOrigin ? savedKey : ''))
       const local = localAiSecrets(dir)
-      if (!sameOrigin && key === (image ? local.gptImageApiKey : local.apiKey)) {
+      const previousKey = extra ? local.agentKeys?.[extra] : local.apiKey
+      if (!sameOrigin && key === (image ? local.gptImageApiKey : previousKey)) {
         key = ''
       }
       if (!image && !key && base.origin === 'https://api.openai.com') {
@@ -96,7 +104,10 @@ export async function testAiConnection(
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
-      headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
+      headers:
+        draft.service === 'openai' && draft.provider === 'anthropic'
+          ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
+          : { Authorization: 'Bearer ' + key, Accept: 'application/json' },
       redirect: 'error',
       signal,
     })

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch, useId } from 'vue'
+import type { SurfaceText } from '../../../shared/surface-text'
 import type { ScreenPhoto } from '../../../shared/screen-photo'
 import { screenRaster } from '../screen-print'
-const props = defineProps<{ spec: ScreenPhoto; width: number; height: number }>()
+const props = defineProps<{ spec: ScreenPhoto | SurfaceText; width: number; height: number }>()
+const occlusion = computed(() => ('occlusion' in props.spec ? props.spec.occlusion : undefined))
 const maskId = 'screen-occlusion-' + useId().replaceAll(':', '')
 const key = computed(() =>
   JSON.stringify([props.width, props.height, { ...props.spec, occlusion: undefined }]),
@@ -31,8 +33,11 @@ watch(
 )
 </script>
 <template>
-  <g :mask="spec.occlusion ? `url(#${maskId})` : undefined">
-    <defs v-if="spec.occlusion"
+  <g
+    :data-lettering="'kind' in spec ? 'surface' : undefined"
+    :mask="occlusion ? `url(#${maskId})` : undefined"
+  >
+    <defs v-if="occlusion"
       ><mask
         :id="maskId"
         maskUnits="userSpaceOnUse"
@@ -44,7 +49,7 @@ watch(
           :width="width"
           :height="height"
           fill="white" /><polygon
-          :points="spec.occlusion.map(([x, y]) => [x * width, y * height].join(',')).join(' ')"
+          :points="occlusion.map(([x, y]) => [x * width, y * height].join(',')).join(' ')"
           fill="black" /></mask
     ></defs>
     <image

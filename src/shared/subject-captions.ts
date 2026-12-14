@@ -1,13 +1,26 @@
 import type { GenerationSubject } from './model'
 
+// The V5 coordinate switch applies to the whole shot. Once any actor is placed,
+// every other actor also needs a center, even if the user left them on Auto.
+export function subjectCenter(
+  subject: Pick<GenerationSubject, 'center' | 'position'>,
+  index: number,
+  count: number,
+): [number, number] {
+  if (subject.center) return subject.center
+  if (subject.position) {
+    const [column, row] = subject.position
+    return [(column * 2 - 1) / 10, (row * 2 - 1) / 10]
+  }
+  const col = Math.min(4, Math.floor(((index + 0.5) * 5) / Math.max(count, 1)))
+  return [(col * 2 + 1) / 10, 0.5]
+}
+
 export function subjectCaptions(subjects: GenerationSubject[] = []) {
   const useCoords = subjects.some((subject) => !!subject.position || !!subject.center)
   const centers = subjects.map((subject, index) => {
-    if (subject.center) return { x: subject.center[0], y: subject.center[1] }
-    const pos = subject.position
-    if (pos) return { x: (pos[0] * 2 - 1) / 10, y: (pos[1] * 2 - 1) / 10 }
-    const col = Math.min(4, Math.floor(((index + 0.5) * 5) / subjects.length))
-    return { x: (col * 2 + 1) / 10, y: 0.5 }
+    const [x, y] = subjectCenter(subject, index, subjects.length)
+    return { x, y }
   })
   function positive(subject: GenerationSubject) {
     const action = subject.action?.trim()

@@ -1,0 +1,920 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta
+      name="color-scheme"
+      content="dark"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-PROGRAM_HASH'; base-uri 'none'; object-src 'none'"
+    />
+    <title>漫画试读</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        background: #131313;
+        color: #f7f7f6;
+        font:
+          14px/1.5 'Microsoft YaHei UI',
+          'PingFang SC',
+          sans-serif;
+      }
+      body {
+        margin: 0;
+        height: 100vh;
+        height: 100dvh;
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        user-select: none;
+        overflow: hidden;
+      }
+      button {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        color: #b4b4b4;
+        background: none;
+        font: inherit;
+        border: 0;
+        padding: 0 12px;
+        cursor: pointer;
+        border-radius: 6px;
+        height: 34px;
+        white-space: nowrap;
+        -webkit-tap-highlight-color: transparent;
+      }
+      button:hover,
+      button[aria-pressed='true'] {
+        background: #303030;
+        color: #fff;
+      }
+      button:focus-visible {
+        outline: 1px solid #bbb;
+        outline-offset: 2px;
+      }
+      button:disabled {
+        opacity: 0.2;
+        cursor: default;
+      }
+      svg {
+        width: 17px;
+        height: 17px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+        flex-shrink: 0;
+      }
+      header,
+      footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+        padding-inline: clamp(18px, 3vw, 50px);
+        overflow: hidden;
+      }
+      header {
+        height: 64px;
+        border-bottom: 1px solid #282828;
+      }
+      #home {
+        padding-left: 0;
+        font:
+          700 20px 'Songti SC',
+          'SimSun',
+          serif;
+        letter-spacing: 2px;
+        color: #f7f7f6;
+      }
+      #home:hover {
+        background: none;
+      }
+      #home svg {
+        width: 26px;
+        height: 26px;
+        stroke-width: 1.4;
+        margin-right: 3px;
+      }
+      nav {
+        display: flex;
+        align-self: stretch;
+        align-items: stretch;
+        gap: clamp(16px, 2.6vw, 50px);
+      }
+      nav button {
+        padding: 0 1px;
+        height: auto;
+        border-radius: 0;
+        border-bottom: 2px solid transparent;
+        margin-top: 2px;
+        color: #999;
+        letter-spacing: 0.08em;
+      }
+      nav button span {
+        font:
+          11px Georgia,
+          serif;
+        color: #737373;
+      }
+      nav button:hover {
+        background: none;
+      }
+      nav button[aria-current='page'] {
+        color: #fff;
+        border-color: #e4e4e4;
+      }
+      nav button[aria-current='page'] span {
+        color: #ccc;
+      }
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 13px;
+      }
+      .controls button:last-child {
+        width: 34px;
+        padding: 0;
+        margin-left: 5px;
+      }
+      main {
+        min-height: 0;
+        display: flex;
+        justify-content: center;
+        align-items: stretch;
+        padding: clamp(10px, 2vh, 22px) min(7vw, 95px) 0;
+        position: relative;
+        gap: clamp(28px, 4vw, 65px);
+      }
+      #paper {
+        outline: none;
+        flex: 1;
+        min-width: 0;
+        min-height: 0;
+        display: grid;
+        place-items: center;
+        position: relative;
+        touch-action: pan-y pinch-zoom;
+      }
+      #paper canvas {
+        position: absolute;
+        display: block;
+        max-width: 100%;
+        max-height: 100%;
+        background: white;
+        box-shadow: 0 6px 18px #0008;
+        touch-action: pan-y pinch-zoom;
+      }
+      [data-frames='true'] #paper {
+        max-width: 1100px;
+      }
+      .edge {
+        position: absolute;
+        top: 50%;
+        height: clamp(44px, 6vw, 66px);
+        width: clamp(40px, 4.5vw, 62px);
+        transform: translateY(-50%);
+        padding: 0;
+        color: #838383;
+        background: none;
+      }
+      .edge:disabled:hover {
+        background: none;
+      }
+      .edge svg {
+        width: 26px;
+        height: 26px;
+        stroke-width: 1.25;
+      }
+      #ahead {
+        left: 1.5vw;
+      }
+      #back {
+        right: 1.5vw;
+      }
+      aside {
+        width: clamp(206px, 18vw, 285px);
+        align-self: center;
+        max-height: 100%;
+        overflow-y: auto;
+        scrollbar-width: thin;
+        border-left: 1px solid #333;
+        padding: 0 0 0 25px;
+      }
+      aside[hidden] {
+        display: none;
+      }
+      aside small {
+        font:
+          12px/2 Georgia,
+          serif;
+        letter-spacing: 0.16em;
+        color: #979797;
+      }
+      aside h2 {
+        font:
+          600 23px/1.4 'Songti SC',
+          'SimSun',
+          serif;
+        letter-spacing: 1px;
+        margin: 7px 0 13px;
+      }
+      aside p {
+        font-size: 14px;
+        line-height: 1.95;
+        color: #ddd;
+        margin: 0 0 10px;
+        user-select: text;
+      }
+      #tags {
+        font-size: 12px;
+        line-height: 1.8;
+        color: #919191;
+      }
+      #mini {
+        display: block;
+        margin-top: 26px;
+        max-height: 34vh;
+        max-width: 100%;
+        cursor: crosshair;
+        background: #fff;
+      }
+      footer {
+        height: 64px;
+        font-size: 13px;
+        color: #999;
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+      output {
+        color: #e3e3e3;
+        font-size: 13px;
+        min-width: 116px;
+        font-variant-numeric: tabular-nums;
+      }
+      #where span {
+        color: #888;
+        margin-left: 5px;
+      }
+      #jump {
+        flex-direction: row-reverse;
+        max-width: 860px;
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        height: 30px;
+      }
+      #jump button {
+        height: 28px;
+        min-width: 0;
+        padding: 0;
+        background: transparent;
+        flex: 1;
+        display: flex;
+        align-items: center;
+      }
+      #jump button:before {
+        content: '';
+        width: 100%;
+        height: 3px;
+        border-radius: 1px;
+        background: #3b3b3b;
+        transition: background-color 0.15s;
+      }
+      #jump button:hover:before {
+        background: #999;
+      }
+      #jump button.past:before {
+        background: #737373;
+      }
+      #jump button[aria-current='page']:before {
+        background: #f8f8f8;
+        height: 5px;
+      }
+      #jump button.first {
+        margin-right: 7px;
+      }
+      #hint {
+        min-width: 116px;
+        text-align: right;
+        white-space: nowrap;
+        color: #9e9e9e;
+      }
+      #hint b {
+        font-size: 17px;
+        font-weight: 400;
+        margin-right: 4px;
+      }
+      #err {
+        color: #fff;
+        position: absolute;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+      header,
+      footer,
+      main,
+      #jump,
+      #strip,
+      #paper {
+        min-width: 0;
+      }
+      #home {
+        min-width: 0;
+      }
+      #home strong {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 32vw;
+        font-weight: inherit;
+      }
+      #chapters {
+        min-width: 0;
+        color: #ddd;
+        background: #202020;
+        border: 1px solid #343434;
+        font: inherit;
+        font-size: 13px;
+        border-radius: 6px;
+        height: 31px;
+        padding: 0 7px;
+      }
+      #seek {
+        display: none;
+        min-width: 0;
+        flex: 1;
+        accent-color: #eee;
+        direction: rtl;
+        cursor: pointer;
+        height: 32px;
+      }
+      #err {
+        max-width: 80%;
+        padding: 14px 18px;
+        background: #262626;
+      }
+      #strip {
+        flex: 1;
+        display: flex;
+        align-items: stretch;
+        justify-content: center;
+        min-height: 0;
+      }
+      #strip.paired {
+        display: grid;
+        align-items: stretch;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.42fr) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+        gap: clamp(8px, 1vw, 24px);
+      }
+      .beside {
+        padding: 0;
+        min-height: 0;
+        direction: ltr;
+        min-width: 0;
+        height: 100%;
+        position: relative;
+        display: grid;
+        place-items: center;
+        align-content: center;
+        gap: 10px;
+        white-space: normal;
+        font-size: 12px;
+        line-height: 1.6;
+        letter-spacing: 0.02em;
+      }
+      .beside:hover {
+        background: none;
+      }
+      .beside canvas {
+        max-height: min(62vh, 100%);
+        max-width: 100%;
+        background: white;
+        box-shadow: 0 6px 18px #0005;
+        transition: opacity 0.15s;
+        opacity: 0.91;
+        object-fit: contain;
+      }
+      .beside:hover canvas {
+        opacity: 1;
+      }
+      .beside span {
+        position: static;
+        bottom: 2%;
+        text-align: center;
+        background: #131313;
+        padding: 2px 8px;
+        border-radius: 5px;
+      }
+      .beside:disabled span {
+        top: 48%;
+        bottom: auto;
+      }
+      #paper canvas {
+        image-rendering: auto;
+      }
+      #strip.paired #paper canvas {
+        cursor: zoom-in;
+      }
+      .readerTools {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 4px;
+      }
+      .readerTools button {
+        font-size: 12px;
+        padding: 0 10px;
+        height: 30px;
+        border: 1px solid #3a3a3a;
+      }
+      aside small {
+        letter-spacing: 0.08em;
+      }
+      aside h2,
+      aside p,
+      #tags {
+        overflow-wrap: anywhere;
+      }
+      #jump button {
+        border: 0;
+        min-height: 28px;
+      }
+      #jump button:before {
+        min-width: 0;
+      }
+      #jump {
+        gap: 3px;
+      }
+      body[data-flow='ltr'] #jump {
+        flex-direction: row;
+      }
+      body[data-flow='ltr'] #jump button.first {
+        margin-left: 7px;
+        margin-right: 0;
+      }
+      body[data-flow='ltr'] #seek {
+        direction: ltr;
+      }
+      body[data-flow='ltr'] #ahead {
+        right: 1.5vw;
+        left: auto;
+        transform: translateY(-50%) scaleX(-1);
+      }
+      body[data-flow='ltr'] #back {
+        left: 1.5vw;
+        right: auto;
+        transform: translateY(-50%) scaleX(-1);
+      }
+      @media (max-width: 1260px) {
+        header {
+          height: 58px;
+          gap: 18px;
+        }
+        nav {
+          gap: 19px;
+        }
+        nav button span {
+          display: none;
+        }
+        #home {
+          font-size: 18px;
+        }
+        #home svg {
+          display: none;
+        }
+        .controls button {
+          padding: 0 8px;
+        }
+        footer {
+          height: 54px;
+        }
+        main {
+          padding-inline: 6vw;
+        }
+        .edge {
+          width: 34px;
+        }
+        aside {
+          padding-left: 15px;
+        }
+      }
+      @media (min-width: 761px) and (max-width: 1030px) {
+        header {
+          gap: 10px;
+        }
+        nav {
+          gap: 10px;
+        }
+        nav button {
+          font-size: 12px;
+          letter-spacing: 0;
+        }
+        #home {
+          font-size: 17px;
+          letter-spacing: 1px;
+        }
+        .controls button {
+          padding-inline: 6px;
+        }
+        .controls button:not(#full) svg {
+          display: none;
+        }
+      }
+      @media (max-width: 860px) {
+        #home {
+          font-size: 16px;
+          letter-spacing: 0;
+        }
+        nav button {
+          font-size: 12px;
+          letter-spacing: 0;
+          gap: 5px;
+        }
+        #hint {
+          min-width: 0;
+        }
+        #jump button.first {
+          margin-right: 2px;
+        }
+      }
+      @media (max-width: 760px) {
+        header {
+          height: auto;
+          padding: 6px 12px 0;
+          flex-wrap: wrap;
+          gap: 0;
+        }
+        #home {
+          font-size: 18px;
+        }
+        nav {
+          order: 3;
+          width: 100%;
+          justify-content: space-between;
+          gap: 7px;
+          height: 36px;
+        }
+        nav button {
+          font-size: 13px;
+        }
+        #chapters {
+          order: 3;
+          width: 100%;
+          margin: 4px 0;
+        }
+        main {
+          padding: 8px 5px 0;
+          gap: 8px;
+          flex-direction: column;
+        }
+        .edge {
+          display: none;
+        }
+        footer {
+          font-size: 12px;
+          padding-inline: 12px;
+          gap: 12px;
+        }
+        output {
+          min-width: 66px;
+          font-size: 12px;
+          white-space: nowrap;
+        }
+        #hint {
+          min-width: auto;
+          font-size: 12px;
+        }
+        #hint b {
+          font-size: 14px;
+        }
+        aside {
+          border-left: none;
+          width: 100%;
+          max-height: 28dvh;
+          padding: 8px 12px;
+          border-top: 1px solid #333;
+        }
+        aside h2 {
+          font-size: 18px;
+          margin: 0 0 4px;
+        }
+        aside p {
+          font-size: 13px;
+          line-height: 1.65;
+          margin-bottom: 5px;
+        }
+        #mini {
+          display: none;
+        }
+        #tags {
+          font-size: 11px;
+        }
+        #strip {
+          width: 100%;
+          align-self: center;
+        }
+        #jump {
+          display: none;
+        }
+        #seek {
+          display: block;
+        }
+        #strip.paired {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          grid-template-rows: minmax(0, 2.6fr) minmax(0, 1fr);
+        }
+        #strip.paired #paper {
+          grid-area: 1/1/2/-1;
+        }
+        .beside {
+          grid-row: 2;
+          display: flex;
+          justify-content: center;
+          min-height: 0;
+          overflow: hidden;
+        }
+        .beside canvas {
+          max-width: 98%;
+          height: 100%;
+          background: transparent;
+          box-shadow: none;
+          max-height: 100%;
+        }
+        .beside span {
+          position: absolute;
+          bottom: 0;
+          font-size: 11px;
+          background: #151515cf;
+          color: white;
+        }
+      }
+      @media (max-width: 540px) {
+        .controls button {
+          gap: 4px;
+          font-size: 12px;
+          padding: 0 6px;
+        }
+        .controls {
+          gap: 2px;
+        }
+        header {
+          padding-inline: 10px;
+        }
+        nav {
+          gap: 5px;
+        }
+        #home {
+          font-size: 17px;
+          letter-spacing: 0;
+          padding-right: 0;
+        }
+        #home svg {
+          display: none;
+        }
+      }
+      @media (max-width: 452px) {
+        .controls button:not(#full) svg {
+          display: none;
+        }
+        .controls button {
+          padding-inline: 7px;
+        }
+        nav button {
+          font-size: 12px;
+          letter-spacing: 0;
+        }
+      }
+      @media (max-width: 365px) {
+        .controls button:last-child {
+          width: 25px;
+          margin: 0;
+        }
+        .controls button {
+          padding-inline: 5px;
+        }
+        #home {
+          font-size: 15px;
+        }
+        nav {
+          gap: 3px;
+        }
+        nav button {
+          font-size: 11px;
+        }
+        #hint {
+          font-size: 0;
+        }
+        #hint b {
+          font-size: 16px;
+        }
+      }
+      @media (max-height: 540px) and (min-width: 600px) {
+        header {
+          height: 40px;
+          padding-block: 2px;
+          flex-wrap: nowrap;
+        }
+        nav,
+        #chapters {
+          display: none;
+        }
+        footer {
+          height: 37px;
+        }
+        main {
+          padding-top: 6px;
+          flex-direction: row;
+          gap: 18px;
+        }
+        aside {
+          align-self: center;
+          max-height: 100%;
+          width: 220px;
+          border-top: none;
+        }
+        #mini {
+          display: none;
+        }
+        #strip {
+          height: 100%;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <button
+        id="home"
+        title="返回封面（Home）"
+      >
+        <svg viewBox="0 0 24 24"><path d="m2 13 20-9-7 16-4-6-6-1m6 1L22 4M9 14l-1 5 4-3" /></svg
+        ><strong></strong>
+      </button>
+      <nav aria-label="章节目录"></nav>
+      <select
+        id="chapters"
+        aria-label="选择章节"
+        hidden
+      ></select>
+      <div class="controls">
+        <button
+          id="spreads"
+          title="切换单页与双页（D）"
+          aria-pressed="false"
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M12 6v15M2 4q6-1 10 2 4-3 10-2v14q-6-1-10 2-4-3-10-2z" /></svg
+          >双页
+        </button>
+        <button
+          id="panels"
+          title="逐格阅读分镜说明（G）"
+          aria-pressed="false"
+        >
+          <svg viewBox="0 0 24 24">
+            <rect
+              x="3"
+              y="3"
+              width="18"
+              height="18"
+              rx="1"
+            />
+            <path d="M3 10h18M14 10v11" /></svg
+          >逐格
+        </button>
+        <button
+          id="bare"
+          title="隐藏对白和拟声字（T）"
+          aria-pressed="false"
+        >
+          <svg viewBox="0 0 24 24"><path d="M9 4h10q2 0 2 2v10M17 19H9l-6 3V7M2 2l20 20" /></svg
+          >无字
+        </button>
+        <button
+          id="full"
+          aria-label="全屏"
+          title="全屏（F）"
+          aria-pressed="false"
+        >
+          <svg viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" /></svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <button
+        class="edge"
+        id="ahead"
+        aria-label="向前阅读"
+        title="下一页（←）"
+      >
+        <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" /></svg>
+      </button>
+      <section id="strip">
+        <button
+          class="beside"
+          id="previous"
+          type="button"
+          hidden
+        >
+          <canvas></canvas><span></span>
+        </button>
+        <div
+          id="paper"
+          tabindex="-1"
+        >
+          <canvas
+            width="1200"
+            height="1800"
+            aria-label="漫画页"
+          ></canvas>
+          <div
+            id="err"
+            role="alert"
+            hidden
+          ></div>
+        </div>
+        <button
+          class="beside"
+          id="following"
+          type="button"
+          hidden
+        >
+          <canvas></canvas><span></span>
+        </button>
+      </section>
+      <aside hidden>
+        <div class="readerTools">
+          <small id="pos"></small
+          ><button
+            id="compare"
+            title="前后格对照（C）"
+            aria-keyshortcuts="C"
+            aria-pressed="false"
+          >
+            前后格
+          </button>
+        </div>
+        <h2></h2>
+        <p id="notes"></p>
+        <div id="tags"></div>
+        <canvas
+          id="mini"
+          aria-label="点击缩略图切换画格"
+          width="360"
+          height="540"
+        ></canvas>
+      </aside>
+      <button
+        class="edge"
+        id="back"
+        aria-label="返回前一页"
+        title="上一页（→）"
+      >
+        <svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></svg>
+      </button>
+    </main>
+    <footer>
+      <output
+        id="where"
+        aria-live="polite"
+      ></output>
+      <div
+        id="jump"
+        aria-label="选择页码"
+      ></div>
+      <input
+        type="range"
+        id="seek"
+        min="1"
+        max="1"
+        value="1"
+        aria-label="阅读进度"
+      />
+      <div id="hint"><b>←</b>向左翻页</div>
+    </footer>
+
+    <!-- chiyo-edition -->
+  </body>
+</html>

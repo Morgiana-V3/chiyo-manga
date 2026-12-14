@@ -1,4 +1,5 @@
-import { ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
+import { drawStarters, drawStrip, type Starter, type Frame } from './starter-art'
 import type { WorkspaceAgentMessage, WorkspaceAgentSegment } from '../../../shared/workspace-agent'
 
 export type ChatLine = WorkspaceAgentMessage & {
@@ -6,37 +7,61 @@ export type ChatLine = WorkspaceAgentMessage & {
   focusId?: string
   segments?: WorkspaceAgentSegment[]
   skills?: string[]
+  skillIds?: string[]
+  interrupted?: '已停止' | '回复中断'
 }
 export type Conversation = {
   id: string
+  starters: Starter[]
   lines: ChatLine[]
   draft: WorkspaceAgentSegment[]
-  techniqueIds: string[]
-  skillIds: string[]
+  modelChoice?: string
   error: string
   follow: boolean
   scrollTop: number
 }
 
-export function createConversation(): Conversation {
+function createConversation(exclude: Frame[]): Conversation {
   return {
     id: crypto.randomUUID(),
+    starters: drawStarters(exclude),
     lines: [],
     draft: [],
-    techniqueIds: [],
-    skillIds: [],
     error: '',
     follow: true,
     scrollTop: 0,
   }
 }
 
+let lastStrip: Frame[] = []
 function newBoardChat() {
-  const first = createConversation()
+  const strip = shallowRef(drawStrip(lastStrip))
+  lastStrip = strip.value
+  const first = createConversation(strip.value)
+  const conversations = ref<Conversation[]>([first])
+  const activeId = ref(first.id)
+  const conversation = computed(() =>
+    conversations.value.find((entry) => entry.id === activeId.value)!,
+  )
+  function visibleFrames() {
+    return [...strip.value, ...conversation.value.starters]
+  }
   return {
-    conversations: ref<Conversation[]>([first]),
-    activeId: ref(first.id),
-    readOnly: ref(false),
+    conversations,
+    activeId,
+    conversation,
+    strip,
+    newThread: () => createConversation(visibleFrames()),
+    shuffleStarters() {
+      conversation.value.starters = drawStarters(visibleFrames())
+    },
+    shuffleStrip() {
+      const used = conversations.value
+        .filter((thread) => !thread.lines.length)
+        .flatMap((thread) => thread.starters)
+      strip.value = drawStrip(visibleFrames(), used)
+      lastStrip = strip.value
+    },
   }
 }
 

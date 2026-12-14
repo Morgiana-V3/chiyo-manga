@@ -1,6 +1,10 @@
 import {
   AtSign,
+  Group,
+  Ungroup,
   LockKeyhole,
+  SquareArrowOutUpRight,
+  Check,
   UnlockKeyhole,
   ClipboardPaste,
   Copy,
@@ -23,13 +27,15 @@ import GptBlossom from './GptBlossom.vue'
 import NovelAiQuill from './NovelAiQuill.vue'
 import { annotatingCardId } from '../editor'
 import { makeAdoptAction } from '../../../shared/result-adoption'
+import { resolvePortal } from '../../../shared/board-portals'
 import { cardImageId, findTargetPanel } from '../../../shared/board'
 import { isGenerating, outputAsset } from './nai-v5'
-import { pinReference } from '../session'
+import { boardVersionCommand, pinReference } from '../session'
 import { openMenu, type MenuItem } from '../context-menu'
 import { execute, state } from '../editor'
-import type { BoardItems, CanvasItem, Point } from './board-items'
+import { defaultGroupSize, type BoardItems, type CanvasItem, type Point } from './board-items'
 import type { BoardSelection } from './use-board-selection'
+import type { useBoardGroups } from './use-board-groups'
 import type { BoardCamera } from './use-board-camera'
 import type { useBoardCommands } from './use-board-commands'
 export function useBoardMenus(
@@ -38,7 +44,11 @@ export function useBoardMenus(
   camera: BoardCamera,
   commands: ReturnType<typeof useBoardCommands>,
   actions: {
+    grouping: ReturnType<typeof useBoardGroups>
     addSpread: (point: Point) => Promise<void>
+    portal: (point?: Point, item?: CanvasItem) => void
+    chooseVersion: (item: CanvasItem) => Promise<void>
+    reusePortal: (item: CanvasItem) => void
     generate: (item: CanvasItem) => Promise<void>
     extract: (item: CanvasItem) => unknown
     prepareMenu: () => void
@@ -103,6 +113,18 @@ export function useBoardMenus(
         ],
       },
       {
+        label: '联动画布或节点…',
+        icon: SquareArrowOutUpRight,
+        disabled: disabled || !state.value?.project.boards?.length,
+        run: () => actions.portal(point),
+      },
+      {
+        label: '新建空分组',
+        icon: Group,
+        disabled,
+        run: () => actions.grouping.create({ x: point[0], y: point[1], ...defaultGroupSize }, true),
+      },
+      {
         label: '导入图片',
         icon: ImageIcon,
         children: [
@@ -149,6 +171,22 @@ export function useBoardMenus(
     const disabled = state.value?.busy
     const multi = selectedIds.value.length > 1
     const entries: MenuItem[] = []
+    if (multi)
+      entries.push({
+        label: '创建分组',
+        icon: Group,
+        shortcut: 'Ctrl+G',
+        disabled,
+        run: () => actions.grouping.create(),
+      })
+    if (actions.grouping.current.value)
+      entries.push({
+        label: '取消编组（保留内容）',
+        icon: Ungroup,
+        shortcut: 'Ctrl+Shift+G',
+        disabled,
+        run: () => actions.grouping.remove(),
+      })
     if (multi) {
       for (const locked of [true, false]) {
         entries.push({
@@ -189,6 +227,26 @@ export function useBoardMenus(
             run: () => openItem(item, false),
           },
         )
+        if (
+          item.kind === 'nai-v5' &&
+          (item.recipe.seriesPrompt?.trim() ||
+            item.recipe.references.length ||
+            item.recipe.subjects.length)
+        )
+          entries.push({
+            label: '沿用设定画下一格',
+            icon: PanelsTopLeft,
+            disabled: disabled || items.value.length >= 300,
+            run: () => commands.continueShot(item),
+          })
+        if (item.kind === 'nai-v5' && item.recipe.subjects.some((role) => role.center)) {
+          entries.push({
+            label: '保留站位画下一格',
+            icon: PanelsTopLeft,
+            disabled: disabled || items.value.length >= 300,
+            run: () => commands.continueShot(item, true),
+          })
+        }
         const project = model.project.value
         const target = project && findTargetPanel(project, item.targetPanel)
         if (target && project)
@@ -240,14 +298,59 @@ export function useBoardMenus(
               ],
             },
           )
+        } else if (item.kind === 'portal') {
+          entries.push(
+            {
+              label: '前往源画布',
+              icon: SquareArrowOutUpRight,
+              disabled,
+              run: () => openItem(item, true),
+            },
+            {
+              label: '更换联动目标…',
+              disabled: disabled || item.locked,
+              run: () => actions.portal(undefined, item),
+            },
+          )
+          if (
+            item.target.itemId &&
+            model.project.value &&
+            resolvePortal(model.project.value, item.target)?.asset
+          )
+            entries.push({
+              label: '引用当前素材',
+              disabled,
+              icon: ImageIcon,
+              run: () => actions.reusePortal(item),
+            })
         } else {
           const label = item.kind === 'text' ? '编辑文字' : '编辑构图'
           entries.push({
             label: editing ? '退出编辑' : label,
             icon: editing ? X : Pencil,
             disabled,
-            run: () => (editing ? stopComposition() : openItem(item, false)),
+            run: () => (editing ? stopComposition() : openItem(item, item.kind === 'page')),
           })
+          if (item.kind === 'page') {
+            const choice = boardVersionCommand(item.pageId, model.boardId)
+            if (choice)
+              entries.unshift({
+                label: choice.label,
+                icon: Check,
+                disabled,
+                run: () => actions.chooseVersion(item),
+              })
+          }
+          if (item.kind === 'page' && !editing) {
+            const count = commands.pendingPanels(item).length
+            if (count)
+              entries.push({
+                label: '为空画格建 V5 节点（' + count + '）',
+                icon: NovelAiQuill,
+                disabled,
+                run: () => commands.preparePanelShots(item),
+              })
+          }
         }
       }
     }
@@ -268,7 +371,7 @@ export function useBoardMenus(
       })
     }
     entries.push({
-      label: '创建副本',
+      label: !multi && item.kind === 'page' ? '复制为备选' : '创建副本',
       icon: Copy,
       shortcut: 'Ctrl+D',
       disabled,

@@ -183,6 +183,7 @@ test('PSD 保留图层栈、分组、位移、显隐和透明度，归档后可�
     const original = store.project.activePageId
     store.importLayeredPage(page, images, 'page.psd')
     assert.equal(store.project.pages.length, 1)
+    assert.equal(store.project.board?.homePageId, original)
     assert.equal(store.project.activePageId, original)
     const layers = store.project.pages[0].layers
     assert.deepEqual(

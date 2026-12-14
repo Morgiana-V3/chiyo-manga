@@ -1,9 +1,10 @@
-import { computed, onMounted, onBeforeUnmount, ref, type Ref } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, type Ref } from 'vue'
 import { getViewport, saveViewport } from '../session'
+import { documentKey } from '../editor'
 import {
   railSafeLeft,
   gridStyleForViewport,
-  enclosingBox,
+  fitBoardViewport,
   type BoardBox as Bounds,
 } from './geometry'
 import type { Point } from './board-items'
@@ -13,14 +14,15 @@ export function useBoardCamera(
   boardId: string | undefined,
   getBoxes: () => Bounds[],
   rightInset = () => 0,
+  pixelScale = () => 1,
 ) {
   let stageObserver: ResizeObserver | undefined
   const stageSize = ref({ width: 0, height: 0 })
   const zoom = ref(0.85)
   const pan = ref({ x: 90, y: 78 })
   let cameraFrame = 0
-  let cameraOffsetX = 0
   const viewportKey = `board:${boardId ?? 'default'}`
+  const session = documentKey.value
   function screenPoint(clientX: number, clientY: number): Point {
     const rect = stage.value?.getBoundingClientRect()
     return [
@@ -29,12 +31,12 @@ export function useBoardCamera(
     ]
   }
 
-  // Persist a screen-space origin so returning to a board with a different dock width
-  // restores the artwork to the same screen position.
+  // Store the origin relative to the stage so the canvas moves with the left dock.
   function persistCamera(): void {
+    if (session !== documentKey.value) return
     saveViewport(viewportKey, {
       zoom: zoom.value,
-      offsetX: pan.value.x + (stage.value?.getBoundingClientRect().left ?? 0),
+      offsetX: pan.value.x,
       offsetY: pan.value.y,
     })
   }
@@ -53,7 +55,6 @@ export function useBoardCamera(
     onFinish?: () => void,
   ): void {
     stopCameraMotion()
-    cameraOffsetX = 0
     if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       zoom.value = nextZoom
       pan.value = nextPan
@@ -69,7 +70,7 @@ export function useBoardCamera(
       const progress = 1 - (1 - timeRatio) ** 3
       zoom.value = previousZoom + (nextZoom - previousZoom) * progress
       pan.value = {
-        x: previousPan.x + (nextPan.x - previousPan.x) * progress + cameraOffsetX,
+        x: previousPan.x + (nextPan.x - previousPan.x) * progress,
         y: previousPan.y + (nextPan.y - previousPan.y) * progress,
       }
       if (timeRatio < 1) {
@@ -84,8 +85,8 @@ export function useBoardCamera(
   }
 
   function visibleSize() {
-    const width = Math.max(0, (stage.value?.clientWidth ?? 0) - rightInset())
-    const height = stage.value?.clientHeight ?? 0
+    const width = Math.max(0, stageSize.value.width - rightInset())
+    const height = stageSize.value.height
     if (!width || !height) {
       return undefined
     }
@@ -93,15 +94,34 @@ export function useBoardCamera(
     return { left, width: width - left, height }
   }
 
-  function shiftViewport(deltaX: number) {
-    pan.value = { ...pan.value, x: pan.value.x + deltaX }
-    if (cameraFrame) {
-      cameraOffsetX += deltaX
+  const viewport = computed(() => {
+    const view = visibleSize()
+    if (!view || !view.width) return
+    return {
+      x: (view.left - pan.value.x) / zoom.value,
+      y: -pan.value.y / zoom.value,
+      width: view.width / zoom.value,
+      height: view.height / zoom.value,
     }
+  })
+
+  function centerOn(point: { x: number; y: number }) {
+    const view = visibleSize()
+    if (!view) return
+    applyCamera(
+      zoom.value,
+      {
+        x: view.left + view.width / 2 - point.x * zoom.value,
+        y: view.height / 2 - point.y * zoom.value,
+      },
+      false,
+    )
   }
 
   function setZoom(value: number, point?: Point, animate = false): void {
-    const next = Math.max(0.1, Math.min(4, value))
+    const ratioToPage = pixelScale()
+    const minimum = ratioToPage === 1 ? 0.1 : 0.05
+    const next = Math.max(minimum, Math.min(4, value * ratioToPage)) / ratioToPage
     const rect = stage.value?.getBoundingClientRect()
     const view = visibleSize()
     let nextPan = pan.value
@@ -114,23 +134,25 @@ export function useBoardCamera(
     applyCamera(next, nextPan, animate)
   }
 
+  function controlBounds() {
+    const element = stage.value
+    if (!element) return []
+    const rect = element.getBoundingClientRect()
+    return Array.from(element.querySelectorAll(':scope > [data-canvas-control]'), (control) => {
+      const box = control.getBoundingClientRect()
+      return { right: box.right - rect.left, top: box.top - rect.top }
+    })
+  }
+
   function fit(animate = true): void {
     const view = visibleSize()
-    const bounds = enclosingBox(getBoxes())
-    if (!view || !bounds) {
+    if (!view) return
+    const fitted = fitBoardViewport(getBoxes(), view, controlBounds())
+    if (!fitted) {
       applyCamera(0.85, { x: 90, y: 78 }, animate)
       return
     }
-    const { x: left, y: top, width, height } = bounds
-    const scale = Math.max(0.1, Math.min(1, (view.width - 64) / width, (view.height - 70) / height))
-    applyCamera(
-      scale,
-      {
-        x: view.left + (view.width - width * scale) / 2 - left * scale,
-        y: (view.height - height * scale) / 2 - top * scale,
-      },
-      animate,
-    )
+    applyCamera(fitted.zoom, fitted.pan, animate)
   }
 
   function focusBox(
@@ -198,12 +220,12 @@ export function useBoardCamera(
     const saved = getViewport(viewportKey)
     if (saved) {
       zoom.value = saved.zoom
-      pan.value = {
-        x: saved.offsetX - (element?.getBoundingClientRect().left ?? 0),
-        y: saved.offsetY,
-      }
+      pan.value = { x: saved.offsetX, y: saved.offsetY }
     } else if (getBoxes().length) {
-      fit(false)
+      // The minimap mounts once the stage has been measured.
+      void nextTick(() => {
+        if (stage.value && !cameraFrame && !getViewport(viewportKey)) fit(false)
+      })
     }
   })
   onBeforeUnmount(() => {
@@ -215,10 +237,12 @@ export function useBoardCamera(
     zoom,
     gridStyle,
     visibleSize,
+    controlBounds,
     stageSize,
     screenPoint,
     projectBounds,
-    shiftViewport,
+    viewport,
+    centerOn,
     persistCamera,
     stopCameraMotion,
     onWheel,

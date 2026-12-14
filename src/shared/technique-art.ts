@@ -1,10 +1,28 @@
+import type { TechniqueLayout } from './storyboard-techniques'
+import { studyArt } from './technique-studies'
+
+// Step numbers refer to the original catalogue. Shorter trials omit pauses
+// without destroying the text the author typed for the six-panel version.
+export type TechniqueTrial = { layout: TechniqueLayout; steps?: number[] }
 export interface TechniqueArt {
   file: string
   caption: string
   steps?: string[]
+  compare?: {
+    width: number
+    height: number
+    question: string
+    variants: {
+      label: string
+      rect: [number, number, number, number]
+      note: string
+      trial?: TechniqueTrial
+    }[]
+  }
 }
 
 export const techniqueArt: Record<string, TechniqueArt> = {
+  ...studyArt,
   emphasis: {
     file: 'v5-emphasis.webp',
     caption:
@@ -406,5 +424,226 @@ export const techniqueArt: Record<string, TechniqueArt> = {
   'radio-balloon': {
     file: 'v5-radio-balloon.webp',
     caption: '收音机上方的 GOOD MORNING! 带着锯齿边和闪电形尾巴，尾尖落向机身。下格女生在旁微笑。',
+  },
+  'joined-balloons': {
+    file: 'v5-joined-balloons.webp',
+    caption: '女孩回头说自己找到了，下一句才说东西在包里。两段上下相连，腰部不断气。',
+  },
+  'interrupting-balloons': {
+    file: 'v5-interrupting-balloons.webp',
+    caption: '两人面对面，后一人探身打断，第二个气泡压在第一个上面，两条尾巴各有所指。',
+  },
+  'shared-balloon': {
+    file: 'v5-shared-balloon.webp',
+    caption: '左右两人同时愣住，短促的问句居中落下，一根尾巴指向一张嘴。',
+  },
+  'thought-balloon': {
+    file: 'v5-thought-balloon.webp',
+    caption: '让女孩低头翻包，圆点从头侧一路变大，接到心里的那句话。',
+  },
+  'uni-flash': {
+    file: 'v5-uni-flash.webp',
+    caption:
+      '白色心声从黑场里突然冒出来，放射线向四边扩散。向下切到车票和女孩僵硬的表情，让她继续闭着嘴。',
+  },
+  'monologue-caption': {
+    file: 'v5-monologue-caption.webp',
+    caption:
+      '车站里的人朝轨道看，第一人称方框放在视线所及的地方。同一机位拍空站台，第二只方框接完当年的误会。',
+  },
+  'balloon-connectors': {
+    file: 'v5-balloon-connectors.webp',
+    caption: '把呼唤和追问分进两个圆泡，中间以一条细带相连，末端收向女孩。',
+  },
+  'burst-balloon': {
+    file: 'v5-burst-balloon.webp',
+    caption: '奔跑的女孩占右侧，喊声刺破左侧成片黑色的车身。',
+  },
+  'wavy-balloon': {
+    file: 'v5-wavy-balloon.webp',
+    caption: '身体伏向前，手按在胸前，几乎说不出的词躲在一只小颤泡里。',
+  },
+  'butted-balloon': {
+    file: 'v5-butted-balloon.webp',
+    caption:
+      '用屋顶和铁轨标出地点，留一小段无声的空白。女孩看向画外，提问的气泡被左边界切齐，问句留在格内。',
+  },
+  'ellipsis-balloon': {
+    file: 'v5-ellipsis-balloon.webp',
+    caption:
+      '同伴转头问车票的下落，给出明确的视线。切到被问的人，目光滑开，留一只只排省略号的气泡。',
+  },
+  'pictorial-balloon': {
+    file: 'v5-pictorial-balloon.webp',
+    caption: '座位上的女孩摸着包，圆点尾气泡里单独浮起那张票。',
+  },
+  'traveled-path': {
+    file: 'v5-traveled-path.webp',
+    caption: '先给纸飞机一个清楚的朝向，断续的弧线在机尾后方绕回身后。',
+  },
+  'future-path': {
+    file: 'v5-future-path.webp',
+    caption: '桌球在左下静止，对角的袋口是目标，直线向前走到袋口旁。',
+  },
+  'vibration-lines': {
+    file: 'v5-vibration-lines.webp',
+    caption: '手机搁在桌上，屏幕保持纯黑，几圈很短的薄线贴着外壳震起来。',
+  },
+  'partial-afterimage': {
+    file: 'v5-partial-afterimage.webp',
+    caption: '肩膀没有动，脸停在正中，头发和轮廓在两侧各留一道残影。',
+  },
+  'suppletion-lines': {
+    file: 'v5-suppletion-lines.webp',
+    caption: '球的前半圈和弧形球缝是实线，后半圈散成水平拖线。',
+  },
+  'impact-star': {
+    file: 'v5-impact-star.webp',
+    caption: '篮球压向地面，一小片白色爆星只出现在下沿和投影相接处。',
+  },
+  'parallel-hatching': {
+    file: 'v5-parallel-hatching.webp',
+    caption: '杯身亮侧留白，暗侧排一组方向稳定的线，桌面投影逐渐加密。',
+  },
+  'cross-hatching': {
+    file: 'v5-cross-hatching.webp',
+    caption: '先保留杯身轮廓，再让第二组线落在杯底与桌面接缝处。',
+  },
+  'pallor-lines': {
+    file: 'v5-pallor-lines.webp',
+    caption: '纸页遮住胸口，女孩嘴角还带着笑意。纸和脸的位置不动，眉上落下密密的竖线，眼神僵住。',
+  },
+  'contour-hatching': {
+    file: 'v5-contour-hatching.webp',
+    caption: '弧线沿着杯身从亮部转向暗部，靠近杯耳时让线条更密一些。',
+  },
+  'stippled-glow': {
+    file: 'v5-stippled-glow.webp',
+    caption: '路灯中心留白，白点由密转疏，到远处回到一整片黑。',
+  },
+  'glossy-black-hair': {
+    file: 'v5-glossy-black-hair.webp',
+    caption: '侧低头的女孩靠近白背景，发顶与马尾各有一处断开的白色反光。',
+  },
+  'chibi-shift': {
+    file: 'v5-chibi-shift.webp',
+    caption:
+      '女孩保持普通比例，在书架前发现一本想看的书。书架隐去，抱书的女孩缩成小小一团，高兴得踮起脚。',
+  },
+  'emotional-floral-background': {
+    file: 'v5-emotional-floral-background.webp',
+    caption: '抬头的人物旁还能看见吊环。她的动作几乎没变，周围的吊环换成大朵的花。',
+  },
+  'lost-edge': {
+    file: 'v5-lost-edge.webp',
+    caption: '先看到细长的门缝，再从连成一片的墨色里认出猫耳和眼睛。',
+  },
+  'white-keyline': {
+    file: 'v5-white-keyline.webp',
+    caption: '猫藏在黑墙前，耳尖、脸颊和胡须用断续白边从背景浮出来。',
+  },
+  'rain-line-reversal': {
+    file: 'v5-rain-line-reversal.webp',
+    caption: '浅天里的黑斜线越过屋檐后转成白线，水珠从瓦边滴下。',
+  },
+  'blind-shadows': {
+    file: 'v5-blind-shadows.webp',
+    caption: '侧面的女孩看向窗外，亮暗条带随头发、脸和肩膀转折。',
+  },
+  'eyes-in-shadow': {
+    file: 'v5-eyes-in-shadow.webp',
+    caption:
+      '女孩低头读纸上的内容，眼睛和嘴角都清晰可见。同一张脸，眼周沉进黑块里，只留下弯起的一点嘴角。',
+  },
+  'negative-panel': {
+    file: 'v5-negative-panel.webp',
+    caption:
+      '白底上的人物抬起头，黑发和衣领构成剪影。黑底上的同一轮廓换成白发和亮领子，停在意外传来的那一刻。',
+  },
+  'dialogue-angles': {
+    compare: {
+      width: 1708,
+      height: 1792,
+      question: '人物站着不动，怎样避免同页反复出现相似的脸？',
+      variants: [
+        {
+          label: '原稿',
+          rect: [14, 14, 846, 888],
+          note: '相近的两张侧脸在同一列里很醒目。若要让人察觉细微的表情变化，保留这样的对照就有意义。',
+        },
+        {
+          label: '平移取景',
+          rect: [862, 14, 1694, 888],
+          note: '改变脸和气泡在格内的位置，仍保留原本的朝向。适合轮廓挤在同一边、又不想放弃表情时。',
+        },
+        {
+          label: '门口俯拍',
+          rect: [14, 904, 846, 1778],
+          note: '用俯视全景先交代站姿和门槛。读者看清人在何处以后，再把近景留给语气发生变化的一刻。',
+        },
+        {
+          label: '过肩镜头',
+          rect: [862, 904, 1694, 1778],
+          note: '从一人肩后看向另一人，能在同一格里保留听者和两人之间的距离。需要看清细小表情时，留意远处的脸是否够大。',
+        },
+      ],
+    },
+    file: 'v5-dialogue-angles.webp',
+    caption:
+      '先遮住对白看整页。脸的大小、朝向和气泡位置都相似时，隔着一格也可能显得重复。比较不同取景，决定哪一刻最值得看清表情。',
+  },
+  'wide-panel-placement': {
+    compare: {
+      width: 2556,
+      height: 1303,
+      question: '一整排应该留给地点、转折，还是事后的反应？',
+      variants: [
+        {
+          label: '开头宽格',
+          trial: { layout: 'wide-first' },
+          rect: [14, 14, 846, 1289],
+          note: '地点刚换，先让人物和环境同框。前一页已经交代过站位时，可以把面积留给后面的变化。',
+        },
+        {
+          label: '中间宽格',
+          trial: { layout: 'wide-middle' },
+          rect: [862, 14, 1694, 1289],
+          note: '把改变局势的消息放在独立的一排，读者换排再看对方的反应。适合需要先听清一句话的场面。',
+        },
+        {
+          label: '结尾宽格',
+          trial: { layout: 'wide-last' },
+          rect: [1710, 14, 2542, 1289],
+          note: '在结尾拉远，让人物之间空出的地方显现出来。若收尾靠嘴角的一点变化，近景会更清楚。',
+        },
+      ],
+    },
+    file: 'v5-wide-panel-placement.webp',
+    caption:
+      '用同一组镜头分别强调开场、转折和收尾。看宽格前后各一格，观察在哪儿换排，最容易让人记住故事的重点。',
+  },
+  'dialogue-pauses': {
+    compare: {
+      width: 1708,
+      height: 1303,
+      question: '哪一句话需要停顿，停顿应该画谁？',
+      variants: [
+        {
+          label: '四格版',
+          trial: { layout: 'grid', steps: [1, 2, 5, 6] },
+          rect: [14, 14, 846, 1289],
+          note: '把连续的解释放在同一格，下一格立即给出回答。适合抢话、追问，或已经有过一次长停顿的对白。',
+        },
+        {
+          label: '六格版',
+          trial: { layout: 'grid' },
+          rect: [862, 14, 1694, 1289],
+          note: '让手上的动作接住没说完的话，再让听者完成一个动作才开口。适合双方都有迟疑、又不愿明说的场景。',
+        },
+      ],
+    },
+    file: 'v5-dialogue-pauses.webp',
+    caption:
+      '对照直接接话和插入动作的读法。先看动作属于谁，再试着盖住动作格，听一听迟疑、打断或脱口而出的语气有没有变化。',
   },
 }

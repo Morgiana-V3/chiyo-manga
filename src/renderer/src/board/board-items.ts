@@ -3,7 +3,9 @@ import { findCanvasBoard, type BoardElement } from '../../../shared/board'
 import type { Asset, Page } from '../../../shared/model'
 import { outputAsset, statusLabel } from './nai-v5'
 import { assetUrl, state } from '../editor'
+import { portalMedia, resolvePortal } from '../../../shared/board-portals'
 export const elementTypeLabels = {
+  portal: '联动',
   image: '图片',
   page: '构图',
   text: '文字',
@@ -12,7 +14,9 @@ export const elementTypeLabels = {
 } as const
 export type CanvasItem = BoardElement
 export type Point = [number, number]
-export type PlacementKind = 'text' | 'image' | 'composition' | 'nai-v5' | 'gpt-image'
+export type PlacementKind =
+  'text' | 'image' | 'composition' | 'nai-v5' | 'gpt-image' | 'group' | 'portal'
+export const defaultGroupSize = { width: 320, height: 200 }
 export type Placement = { kind: PlacementKind; assetId?: string }
 export interface OutlineEntry {
   id: string
@@ -24,7 +28,6 @@ export interface OutlineEntry {
   thumbnail?: string
 }
 export type EditingComposition = { itemId: string; pageId: string; title: string }
-export const captionHeight = 28
 export const emptyImageSize = { width: 320, height: 240 }
 export const textSize = { width: 240, height: 102 }
 export const defaultCompositionSize = { width: 1200, height: 1800 }
@@ -71,6 +74,8 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
     if (item.title) {
       return item.title
     }
+    if (item.kind === 'portal')
+      return (project.value && resolvePortal(project.value, item.target)?.name) || '联动目标已移除'
     if (item.kind === 'image') {
       return assetById(item.assetId)?.name ?? '图片'
     }
@@ -87,6 +92,9 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   }
 
   function mediaSource(item: CanvasItem) {
+    if (item.kind === 'portal' && project.value) {
+      return portalMedia(resolvePortal(project.value, item.target))
+    }
     if ('recipe' in item) {
       const id = outputAsset(item)
       if (id) {
@@ -105,6 +113,7 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   }
 
   function itemMeta(item: CanvasItem) {
+    if (item.kind === 'portal') return ''
     if (item.kind === 'nai-v5') {
       return `${item.recipe.width}×${item.recipe.height} · ${statusLabel(item)}`
     }

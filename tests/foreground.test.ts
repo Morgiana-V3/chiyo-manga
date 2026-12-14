@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { extractForeground, type Matte } from '../src/shared/foreground'
+import { extractForeground, whitePaperMatte, type Matte } from '../src/shared/foreground'
 
 test('连通白底区分两个人物、白衣和窄线缝，修正保留源透明度', () => {
   const width = 32
@@ -51,6 +51,37 @@ test('连通白底区分两个人物、白衣和窄线缝，修正保留源透�
   assert.equal(fixed[pixel(8, 8) + 3], 255)
   assert.equal(fixed[pixel(7, 8) + 3], 65)
   assert.equal(pixels[pixel(0, 0) + 3], 255)
+})
+
+test('自动去白底按画幅封合断线，白色爪尖不随背景消失', () => {
+  const source = {
+    id: '7cb7f2a2-8786-4526-b564-b30d189e3062',
+    sha256: 'a'.repeat(64),
+    width: 896,
+    height: 1152,
+  }
+  const recipe = whitePaperMatte(source)
+  assert.equal(whitePaperMatte({ ...source, width: 320 }).gap, 1)
+  assert.equal(whitePaperMatte({ ...source, width: 2800, height: 2400 }).gap, 3)
+  const w = 32
+  const h = 32
+  const pixels = new Uint8Array(w * h * 4).fill(255)
+  const at = (x: number, y: number) => (w * y + x) * 4
+  for (let i = 6; i <= 26; i++) {
+    for (const [x, y] of [
+      [i, 6],
+      [6, i],
+      [26, i],
+      [i, 26],
+    ]) {
+      if (y === 6 && x >= 14 && x <= 16) continue
+      pixels.fill(0, at(x, y), at(x, y) + 3)
+    }
+  }
+  const result = extractForeground(pixels, w, h, recipe)
+  assert.equal(result[at(15, 15) + 3], 255)
+  assert.equal(result[at(15, 1) + 3], 0)
+  assert.equal(extractForeground(pixels, w, h, { ...recipe, gap: 1 })[at(15, 15) + 3], 0)
 })
 
 test('指定背景点允许白色前景跨出纸边，触边皮肤保持不透明', () => {

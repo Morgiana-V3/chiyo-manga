@@ -1,6 +1,6 @@
 import type { Layer } from './model'
 import { panelVertices, validPanel, visibleLocalBounds } from './panel-geometry'
-import { isLayerLocked, isLayerVisible } from './layers'
+import { isLayerLocked, visiblePrintLayers } from './layers'
 
 export interface SharedGutter {
   axis: 'x' | 'y'
@@ -11,9 +11,7 @@ export interface SharedGutter {
   end: number
 }
 export function sharedGutters(layers: Layer[]): SharedGutter[] {
-  const panels = layers.filter(
-    (p) => p.kind === 'panel' && !p.rotation && isLayerVisible(layers, p),
-  )
+  const panels = visiblePrintLayers({ layers }).filter((p) => p.kind === 'panel' && !p.rotation)
   const result: SharedGutter[] = []
   for (const axis of ['x', 'y'] as const) {
     const i = axis === 'x' ? 0 : 1

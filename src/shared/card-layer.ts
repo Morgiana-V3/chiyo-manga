@@ -44,9 +44,9 @@ export function imageLayer(
     folderId: destination?.kind === 'group' ? destination.id : destination?.folderId,
     referenceIds: reference && asset.kind !== 'artwork' ? [asset.id] : [],
     strokeWidth: 0,
+    grayscale: grayscale ?? (panel ? true : undefined),
     ...(view
       ? {
-          grayscale,
           sourceCrop: [
             view.left / asset.width,
             view.top / asset.height,

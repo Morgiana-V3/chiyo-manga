@@ -36,6 +36,7 @@ function setup() {
     toneLpi: 60,
   }
   const approved = applyAction(p, confirm)
+  assert.equal(approved.board?.homePageId, p.activePageId)
   const id = randomUUID()
   const frame = draftFrame(
     [

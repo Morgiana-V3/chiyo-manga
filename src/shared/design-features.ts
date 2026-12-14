@@ -1,21 +1,10 @@
 import type { Asset, DesignProof, Layer, Page, ReferenceView } from './model'
-import { artworkLayers } from './layers'
+import { visiblePrintLayers } from './layers'
+export { visiblePrintLayers } from './layers'
 import { outsidePanel } from './panel-geometry'
 export type FeatureTarget = { reference: Asset; view: ReferenceView; panel?: Layer; key: string }
 export function featureKey(viewId: string, panelId?: string | null) {
   return viewId + '/' + (panelId ?? 'page')
-}
-export function visiblePrintLayers(page: Page) {
-  const final = artworkLayers(page.layers, 'final')
-  const byId = new Map(final.map((l) => [l.id, l]))
-  return final.filter((l) => {
-    let node: Layer | undefined = l
-    while (node) {
-      if (!node.visible || node.opacity === 0) return false
-      node = node.folderId ? byId.get(node.folderId) : undefined
-    }
-    return true
-  })
 }
 export function designBindings(layer: Layer) {
   return [

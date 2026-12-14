@@ -13,6 +13,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ down: [event: PointerEvent, layer: Layer] }>()
 const prefix = 'art-' + useId() + '-'
+defineExpose({ prefix })
 const panels = computed(() => props.layers.filter((l) => l.kind === 'panel'))
 </script>
 <template>
@@ -21,15 +22,18 @@ const panels = computed(() => props.layers.filter((l) => l.kind === 'panel'))
     :layers="layers"
     :prefix="prefix"
   />
-  <LayerArtwork
+  <template
     v-for="pass in artworkPasses"
     :key="pass"
-    :pass="pass"
-    :export-panel="exportPanel"
-    :layers="layers"
-    :clip-prefix="prefix"
-    :interactive="interactive"
-    :storyboard-guides="storyboardGuides"
-    @down="(event, l) => emit('down', event, l)"
-  />
+  >
+    <LayerArtwork
+      :pass="pass"
+      :export-panel="exportPanel"
+      :layers="layers"
+      :clip-prefix="prefix"
+      :interactive="interactive"
+      :storyboard-guides="storyboardGuides"
+      @down="(event, l) => emit('down', event, l)"
+    />
+  </template>
 </template>

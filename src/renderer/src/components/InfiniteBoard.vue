@@ -1,18 +1,31 @@
 <script setup lang="ts">
 import { blankBookPage, pageCardSize } from '../../../shared/book-spreads'
 import { publicationPages } from '../../../shared/model'
-import { cardImageId } from '../../../shared/board'
+import { boardSlot, initialSheet } from '../../../shared/page-workspaces'
+import { SquareArrowOutUpRight } from 'lucide-vue-next'
+import { portalDraftSize } from '../board/portal-options'
+import { portalCardSize, resolvePortal, type PortalTarget } from '../../../shared/board-portals'
+import PortalPicker from '../board/PortalPicker.vue'
+import { boardVersionCommand, locateAnnotationCard, openBoardTab } from '../session'
+import { error, notifyUndo } from '../editor'
+import { detailCrop } from '../reader-frames'
+import { cardImageId, needsPanelDescription } from '../../../shared/board'
 import {
   computed,
   nextTick,
   onMounted,
   onBeforeUnmount,
+  provide,
   ref,
+  shallowRef,
   watch,
   type ComponentPublicInstance,
 } from 'vue'
-import { Maximize2, ZoomIn, ZoomOut } from 'lucide-vue-next'
+import BoardViewBar from '../board/BoardViewBar.vue'
+import CanvasMinimap from '../board/CanvasMinimap.vue'
+import { useViewToggle } from '../board/use-view-toggle'
 import BoardWires from '../board/BoardWires.vue'
+import BoardGroupFrame from '../board/BoardGroupFrame.vue'
 import NaiV5ConfigModal from './NaiV5ConfigModal.vue'
 import { isGenerating, outputAsset, type V5ConfigTab } from '../board/nai-v5'
 import GptImageConfigModal from './GptImageConfigModal.vue'
@@ -31,24 +44,28 @@ import { contextMenu } from '../context-menu'
 import BoardCard from '../board/BoardCard.vue'
 import BoardFloatingToolbar from '../board/BoardFloatingToolbar.vue'
 import BoardPlacementPreview from '../board/BoardPlacementPreview.vue'
-import CanvasElementNavigator from './CanvasElementNavigator.vue'
+import CanvasStart from './CanvasStart.vue'
+import type { Frame } from '../board/starter-art'
 import {
   useBoardItems,
-  captionHeight,
+  defaultGroupSize,
   type CanvasItem,
   type PlacementKind,
   type Placement,
   type Point,
 } from '../board/board-items'
 import {
+  captionHeight,
   limitCoordinate,
+  fitPageViewport,
+  pagePixelScale,
   boxStyle,
   guideCoordinates,
   enclosingBox,
   intersects,
   type BoardBox,
 } from '../board/geometry'
-import { composition, setComposition } from '../board/composition-context'
+import { composition, revealPaperArea, setComposition } from '../board/composition-context'
 import { useCardTreeDrop, treeHover } from '../board/card-tree-drop'
 import { useBoardCamera } from '../board/use-board-camera'
 import { useBoardLayout } from '../board/use-board-layout'
@@ -58,12 +75,14 @@ import { useBoardExport } from '../board/use-board-export'
 import { useBoardSelection } from '../board/use-board-selection'
 import { useBoardMenus } from '../board/use-board-menus'
 const props = defineProps<{
+  strip: Frame[]
   boardId?: string
   workspaceName?: string
   rightInset?: number
   layersOpen?: boolean
 }>()
 const emit = defineEmits<{
+  shuffleStrip: []
   select: [elementId: string | undefined]
   assetPointer: [event: PointerEvent, id: string, onStart: () => void]
   selectMany: [elementIds: string[]]
@@ -76,6 +95,9 @@ const emit = defineEmits<{
 }>()
 
 const wires = ref<InstanceType<typeof BoardWires>>()
+const minimapVisible = useViewToggle('minimapVisible', true)
+const focusEnabled = useViewToggle('wireFocus', true)
+const wiresVisible = ref(true)
 const wiring = ref(false)
 const configuringId = ref<string>()
 const initialTab = ref<V5ConfigTab>('prompt')
@@ -97,7 +119,7 @@ const placement = ref<Placement>()
 const placementGhost = ref<Placement & { clientX: number; clientY: number }>()
 
 const model = useBoardItems(props.boardId)
-const { items, project, itemTitle, itemMeta, itemCrop, elementList, pageById, assetById } = model
+const { items, project, itemTitle, itemMeta, itemCrop, pageById, assetById } = model
 const configuring = computed(() =>
   items.value.find(
     (item): item is GenerationCard => 'recipe' in item && item.id === configuringId.value,
@@ -105,6 +127,10 @@ const configuring = computed(() =>
 )
 async function generate(item: CanvasItem) {
   if (!('recipe' in item) || pendingJobs.has(item.id)) {
+    return
+  }
+  if (item.kind === 'nai-v5' && !isGenerating(item) && needsPanelDescription(item.recipe)) {
+    configure(item)
     return
   }
   pendingJobs.add(item.id)
@@ -139,36 +165,31 @@ function extract(item: CanvasItem, id = outputAsset(item)) {
   }
 }
 const selection = useBoardSelection(items, stage)
-const {
-  selected,
-  selectedId,
-  selectedIds,
-  selectedItems,
-  selectedSet,
-  selectElement,
-  setSelection,
-} = selection
+const { selected, selectedIds, selectedItems, selectedSet, selectElement, setSelection } = selection
 const layout = useBoardLayout(model)
 const { displayBounds } = layout
-const itemBoxes = computed(() => items.value.map((item) => displayBounds(item)))
+const editingPaper = computed(() => {
+  const item = items.value.find((entry) => entry.id === compositionId.value)
+  if (item?.kind !== 'page') return
+  const paper = pageById(item.pageId)
+  if (!paper) return
+  const bounds = displayBounds(item)
+  return { id: item.id, page: paper, bounds, scale: pagePixelScale(bounds, paper) }
+})
+const itemBoxes = computed(() => [
+  ...(model.board.value?.groups ?? []),
+  ...items.value.map((item) => displayBounds(item)),
+])
 const camera = useBoardCamera(
   stage,
   props.boardId,
-  (): BoardBox[] => itemBoxes.value,
+  (): BoardBox[] => [...itemBoxes.value, ...(wires.value?.detours() ?? [])],
   () => props.rightInset ?? 0,
+  () => editingPaper.value?.scale ?? 1,
 )
-const {
-  zoom,
-  pan,
-  gridStyle,
-  stageSize,
-  projectBounds,
-  screenPoint,
-  stopCameraMotion,
-  fit,
-  setZoom,
-  shiftViewport,
-} = camera
+const { zoom, pan, gridStyle, stageSize, projectBounds, screenPoint, stopCameraMotion, viewport } =
+  camera
+const viewZoom = computed(() => zoom.value * (editingPaper.value?.scale ?? 1))
 const cameraMoving = ref(false)
 let cameraIdleTimer: ReturnType<typeof setTimeout> | undefined
 watch([zoom, () => pan.value.x, () => pan.value.y], () => {
@@ -190,7 +211,7 @@ const {
   addComposition,
   addText,
   importImages,
-  placeElement,
+  placeElement: placeCard,
   copyItems,
   duplicateItems,
   pasteItems,
@@ -201,6 +222,7 @@ const {
 const gestures = useBoardGestures(stage, model, layout, camera, selection, placement, {
   openItem,
   placeElement,
+  placePortal: (point, initial) => openPortal(point, undefined, initial),
   importImages,
   tree: useCardTreeDrop(
     model,
@@ -208,7 +230,6 @@ const gestures = useBoardGestures(stage, model, layout, camera, selection, place
     async (item) => {
       await openItem(item, false)
       if (compositionId.value === item.id) {
-        composition.inspectorHidden = false
         composition.settingsPage = undefined
         await nextTick()
         stage.value
@@ -234,6 +255,9 @@ const gestures = useBoardGestures(stage, model, layout, camera, selection, place
   exportArea,
 })
 const {
+  selectMode,
+  grouping,
+  groupDrag,
   area,
   areaMode,
   areaBounds,
@@ -255,6 +279,7 @@ const {
   onDragOver,
   onDrop,
 } = gestures
+const groupFrames = computed(() => grouping.display(drag.value?.mode === 'move'))
 async function addSpread(point: Point) {
   const book = project.value
   const paper = book?.pages.find((page) => page.id === book.activePageId)
@@ -263,11 +288,16 @@ async function addSpread(point: Point) {
   }
   const start = (publicationPages(book).at(-1)?.end ?? 0) + 1
   const page = blankBookPage(paper, start, true)
+  const first = !props.boardId ? initialSheet(book) : undefined
+  if (first) page.id = first.id
   const id = crypto.randomUUID()
   await execute(
     {
       type: 'page.add',
       page,
+      ...(first
+        ? { pageBoards: true, anchor: { side: 'use-blank' as const, id: first.id } }
+        : { draftOf: boardSlot(book, model.board.value)?.id ?? 'standalone' }),
       boardPlacement: {
         boardId: props.boardId,
         id,
@@ -295,13 +325,148 @@ function openCompositionMenu() {
     x: anchor?.left ?? bounds.left,
     y: anchor?.bottom ?? bounds.top,
     items: [
-      { label: '新建单页', run: () => addComposition() },
-      { label: '新建跨页', run: () => addSpread(point) },
+      { label: '新建单页方案', run: () => addComposition() },
+      { label: '新建跨页方案', run: () => addSpread(point) },
     ],
   }
 }
 
+const picker = shallowRef<{
+  point: Point
+  itemId?: string
+  initial?: PortalTarget
+  trigger?: HTMLElement
+}>()
+const portalAnchor = computed(() => {
+  const pending = picker.value
+  if (!pending) return
+  if (pending.itemId) {
+    const item = items.value.find((i) => i.id === pending.itemId)
+    if (!item || item.locked) return
+    if (pending.trigger?.isConnected && stage.value) {
+      const box = pending.trigger.getBoundingClientRect()
+      const frame = stage.value.getBoundingClientRect()
+      return {
+        x: box.left - frame.left,
+        y: box.top - frame.top,
+        width: box.width,
+        height: box.height,
+      }
+    }
+    return projectBounds(displayBounds(item))
+  }
+  return projectBounds({ x: pending.point[0], y: pending.point[1], ...portalDraftSize })
+})
+function dismissPortal(restore = false) {
+  const trigger = picker.value?.trigger
+  picker.value = undefined
+  if (restore) (trigger?.isConnected ? trigger : stage.value)?.focus({ preventScroll: true })
+}
+watch(portalAnchor, (box) => {
+  if (!box && picker.value) dismissPortal()
+})
+function openPortal(
+  point?: Point,
+  item?: CanvasItem,
+  initial?: PortalTarget,
+  trigger?: HTMLElement,
+) {
+  if (trigger && picker.value?.trigger === trigger) return dismissPortal(true)
+  const rect = stage.value?.getBoundingClientRect()
+  if (!rect || state.value?.busy || item?.locked) return
+  if (!item) {
+    if (!project.value?.boards?.length) return
+    cancelArea()
+    stopCameraMotion()
+    stopComposition()
+    grouping.selectedId.value = undefined
+    placement.value = undefined
+  }
+  const view = camera.visibleSize()
+  const x = view ? view.left + view.width / 2 : rect.width / 2
+  const at =
+    point ??
+    screenPoint(
+      rect.left + x - (portalDraftSize.width * zoom.value) / 2,
+      rect.top + rect.height / 2 - (portalDraftSize.height * zoom.value) / 2,
+    )
+  picker.value = {
+    point: at,
+    itemId: item?.id,
+    initial: item?.kind === 'portal' ? item.target : initial,
+    trigger,
+  }
+}
+async function placeElement(kind: Exclude<PlacementKind, 'group'>, point: Point, assetId?: string) {
+  if (kind === 'portal') openPortal(point)
+  else await placeCard(kind, point, assetId)
+}
+async function choosePortal(target: PortalTarget, material: boolean) {
+  const pending = picker.value
+  const book = project.value
+  if (!pending || !book || state.value?.busy) return
+  const resolved = resolvePortal(book, target)
+  if (!resolved || target.boardId === props.boardId || (material && !resolved.asset)) {
+    error.value = '来源已变更，请重新选择'
+    return
+  }
+  dismissPortal()
+  const { itemId, point } = pending
+  if (material && resolved.asset) {
+    await addAsset(resolved.asset.id, point, resolved.viewId)
+    stage.value?.focus({ preventScroll: true })
+    return
+  }
+  const id = itemId ?? crypto.randomUUID()
+  const previous = itemId ? items.value.find((item) => item.id === itemId) : undefined
+  const size = portalCardSize(resolved, previous?.width)
+  const boardId = props.boardId
+  if (itemId)
+    await execute(
+      { type: 'board.item.update', boardId, id, patch: { target, ...size } },
+      book.revision,
+    )
+  else
+    await execute(
+      {
+        type: 'board.item.add',
+        boardId,
+        item: {
+          id,
+          kind: 'portal',
+          target,
+          x: limitCoordinate(point[0]),
+          y: limitCoordinate(point[1]),
+          ...size,
+          z: model.nextZ(),
+        },
+      },
+      book.revision,
+    )
+  if (!error.value && stage.value) {
+    selectElement(id)
+    stage.value.focus({ preventScroll: true })
+  }
+}
+function reusePortal(item: CanvasItem) {
+  if (item.kind !== 'portal' || !project.value) return
+  const target = resolvePortal(project.value, item.target)
+  if (target?.asset)
+    void addAsset(target.asset.id, [item.x + displayBounds(item).width + 48, item.y], target.viewId)
+}
+async function chooseVersion(item: CanvasItem) {
+  if (item.kind !== 'page' || state.value?.busy) return
+  const choice = boardVersionCommand(item.pageId, props.boardId)
+  if (!choice) return
+  await execute(choice.action, choice.revision)
+  if (!error.value)
+    notifyUndo(choice.action.type === 'page.assign' ? '已换为正稿，原版保留在画布上' : '已加入书稿')
+}
 const { openStageMenu, openItemMenu } = useBoardMenus(model, selection, camera, commands, {
+  portal: openPortal,
+  chooseVersion,
+  reusePortal,
+  grouping,
   addSpread,
   generate,
   extract,
@@ -335,12 +500,49 @@ function beginRename(item: CanvasItem) {
   void cards.get(item.id)?.startEditing('title')
 }
 
+function toolbarInset() {
+  return compositionId.value ? Math.max(66, (compositionToolbar.value?.offsetHeight ?? 0) + 24) : 0
+}
+// Only keep a page framed across dock resizes until the user moves the camera.
+let framedPageId: string | undefined
+let framedLayerId: string | undefined
+watch(
+  () => project.value?.selectedId,
+  (id) => {
+    if (framedLayerId && framedLayerId !== id) {
+      framedLayerId = undefined
+      framedPageId = undefined
+    }
+  },
+)
+function fit() {
+  if (editingPaper.value) {
+    frameComposition()
+    return
+  }
+  framedPageId = undefined
+  camera.fit()
+}
+function setZoom(value: number) {
+  framedPageId = undefined
+  camera.setZoom(value / (editingPaper.value?.scale ?? 1))
+}
+function focusStage() {
+  const editor = stage.value?.querySelector<HTMLElement>('.board-composition-editor')
+  ;(editor ?? stage.value)?.focus({ preventScroll: true })
+}
+watch(panning, (active, previous) => {
+  if (active) framedPageId = undefined
+  if (previous && !active && compositionId.value && document.activeElement === stage.value) {
+    focusStage()
+  }
+})
 function focusItem(item: CanvasItem, maximumZoom = 1.35) {
-  camera.focusBox(displayBounds(item), compositionId.value ? 66 : 0, maximumZoom, () =>
-    flashItem(item.id),
-  )
+  framedPageId = undefined
+  camera.focusBox(displayBounds(item), toolbarInset(), maximumZoom, () => flashItem(item.id))
 }
 
+let boardView: { zoom: number; pan: { x: number; y: number } } | undefined
 let savedFocus:
   | {
       zoom: number
@@ -349,36 +551,91 @@ let savedFocus:
       pageId: string
       layerId: string | null
       annotationId?: string
+      framed?: string
+      detail?: string
+      guides: boolean
     }
   | undefined
-function frameComposition(actual = false) {
-  const item = items.value.find((entry) => entry.id === compositionId.value)
+function frameComposition(actual = false, animate = true) {
+  const paper = editingPaper.value
   const view = camera.visibleSize()
-  if (!item || item.kind !== 'page' || !view) return
-  const bounds = displayBounds(item)
-  const page = pageById(item.pageId)
-  if (!page) return
-  const scale = actual
-    ? 1 / Math.min((bounds.width - 2) / page.width, (bounds.height - 2) / page.height)
-    : Math.max(
-        0.05,
-        Math.min((view.width - 32) / bounds.width, (view.height - 164) / bounds.height),
-      )
+  if (!paper || !view) return
+  const target = fitPageViewport(
+    paper.bounds,
+    view,
+    toolbarInset(),
+    camera.controlBounds(),
+    actual ? 1 / paper.scale : undefined,
+  )
+  if (!target) return
+  framedPageId = actual ? undefined : paper.id
+  framedLayerId = undefined
+  camera.applyCamera(target.zoom, target.pan, animate)
+}
+function focusPageLayer(itemId: string, layerId: string, initial = true) {
+  const paper = editingPaper.value
+  const view = camera.visibleSize()
+  if (!paper || paper.id !== itemId || !view) return
+  const layer = paper.page.layers.find((l) => l.id === layerId)
+  const area = layer && detailCrop(paper.page, layer)
+  if (!area || !layer) return
+  const { bounds, scale, page } = paper
+  const cx = bounds.x + bounds.width / 2 + (area.x + area.width / 2 - page.width / 2) * scale
+  const cy = bounds.y + bounds.height / 2 + (area.y + area.height / 2 - page.height / 2) * scale
+  const room = layer.kind === 'panel' ? 1.12 : 1.52
+  // Retain context for tiny lettering and keep the handles clear of the docks.
+  const width = Math.max(view.width / 1.5, area.width * room) * scale
+  const height = Math.max(view.height / 1.5, area.height * room) * scale
+  const target = fitPageViewport(
+    { x: cx - width / 2, y: cy - height / 2, width, height },
+    view,
+    toolbarInset(),
+    camera.controlBounds(),
+  )
+  if (!target) return
+  framedPageId = paper.id
+  framedLayerId = layerId
+  camera.applyCamera(target.zoom, target.pan, true)
+  if (initial) focusStage()
+}
+provide(revealPaperArea, (bounds) => {
+  const view = camera.visibleSize()
+  const origin = stage.value?.getBoundingClientRect()
+  if (!origin || !view || !editingPaper.value || (framedPageId && !framedLayerId) || panning.value)
+    return
+  const left = bounds.left - origin.left
+  const top = bounds.top - origin.top
+  const safeTop = toolbarInset() + 12
+  let bottom = view.height - 12
+  for (const control of camera.controlBounds()) {
+    if (left < control.right + 12) bottom = Math.min(bottom, control.top - 12)
+  }
+  const safeLeft = view.left + 12
+  const right = view.left + view.width - 12
+  if (
+    left >= safeLeft &&
+    left + bounds.width <= right &&
+    top >= safeTop &&
+    top + bounds.height <= bottom
+  )
+    return
   camera.applyCamera(
-    scale,
+    zoom.value,
     {
-      x: view.left + view.width / 2 - (bounds.x + bounds.width / 2) * scale,
-      y: (view.height + 30) / 2 - (bounds.y + bounds.height / 2) * scale,
+      x: pan.value.x + (safeLeft + right - bounds.width) / 2 - left,
+      y: pan.value.y + (safeTop + bottom - bounds.height) / 2 - top,
     },
     true,
   )
-}
+})
 function leaveFocus(animate = true, restoreSelection = true) {
   const saved = savedFocus
   if (!saved) return
   savedFocus = undefined
   composition.focusMode = false
-  composition.showGuides = false
+  composition.showGuides = saved.guides
+  framedPageId = saved.framed
+  framedLayerId = saved.detail
   camera.applyCamera(saved.zoom, saved.pan, animate)
   if (restoreSelection && project.value?.activePageId === saved.pageId) {
     setSelection(saved.ids.filter((id) => items.value.some((item) => item.id === id)))
@@ -402,20 +659,30 @@ function toggleFocus() {
     pageId: composition.pageId,
     layerId: project.value.selectedId,
     annotationId: selectedAnnotationId.value,
+    framed: framedPageId,
+    detail: framedLayerId,
+    guides: composition.showGuides,
   }
   composition.focusMode = true
   composition.showGuides = true
   frameComposition()
 }
-watch([stageSize, () => props.rightInset], (_, __, cleanup) => {
-  if (composition.focusMode) {
-    const timer = setTimeout(frameComposition, 70)
-    cleanup(() => clearTimeout(timer))
-  }
+// A floating chat covers the canvas. Only explicit fit/locate operations use its inset.
+// Resizing the window or opening the left dock still changes the paper's actual viewport.
+watch([stageSize, minimapVisible, () => editingPaper.value?.scale], (_now, _previous, cleanup) => {
+  if (!compositionId.value) return
+  const timer = setTimeout(() => {
+    if (!compositionId.value || drag.value || panning.value) return
+    if (framedPageId !== compositionId.value) return
+    if (framedLayerId) focusPageLayer(compositionId.value, framedLayerId, false)
+    else frameComposition()
+  }, 80)
+  cleanup(() => clearTimeout(timer))
 })
 
 function onWheel(event: WheelEvent) {
-  if (!drag.value && !area.value && !panning.value) {
+  if (!drag.value && !groupDrag.value && !area.value && !panning.value) {
+    framedPageId = undefined
     camera.onWheel(event)
   }
 }
@@ -440,14 +707,12 @@ const toolItem = computed(() => {
     area.value ||
     placement.value ||
     placementGhost.value ||
+    (picker.value && !picker.value.itemId) ||
     drag.value ||
     panning.value ||
     contextMenu.value
   ) {
     return undefined
-  }
-  if (selectedIds.value.length === 1 && selected.value?.kind === 'page' && !selected.value.locked) {
-    return
   }
   return selected.value
 })
@@ -465,6 +730,13 @@ watch(
   compositionId,
   (id) => {
     leaveFocus(true, false)
+    if (!id) {
+      framedPageId = undefined
+      framedLayerId = undefined
+      boardView = undefined
+      stopCameraMotion()
+      if (zoom.value > 4 || zoom.value < 0.1) camera.setZoom(zoom.value)
+    }
     const item = items.value.find((entry) => entry.id === id)
     setComposition(
       id ? (props.boardId ?? 'default') : undefined,
@@ -526,7 +798,10 @@ function focusElement(id: string): void {
     cancelArea()
     placement.value = undefined
     selectElement(item.id)
-    if (item.kind === 'page' && !item.locked) void openItem(item, false)
+    if (item.kind === 'page' && !item.locked) {
+      void editComposition(id)
+      return
+    }
     focusItem(item)
   }
 }
@@ -566,7 +841,7 @@ async function dropPlacement(
     !canvas ||
     !element ||
     !canvas.contains(element) ||
-    element.closest('.board-view-bar, .board-element-tools, .composition-controls') ||
+    element.closest('[data-canvas-control], .board-element-tools, .composition-controls') ||
     state.value?.busy
   ) {
     return
@@ -586,14 +861,22 @@ async function dropPlacement(
     await commands.fillFromAsset(target, assetId)
     return
   }
-  await placeElement(kind, screenPoint(clientX, clientY), assetId)
+  const point = screenPoint(clientX, clientY)
+  if (kind === 'group') await grouping.create({ x: point[0], y: point[1], ...defaultGroupSize })
+  else await placeElement(kind, point, assetId)
 }
 
 function beginPlacement(kind: PlacementKind, assetId?: string): void {
   if (state.value?.busy) {
     return
   }
+  const toggleOff = placement.value?.kind === kind
   cancelArea()
+  if (toggleOff) {
+    placement.value = undefined
+    return
+  }
+  grouping.selectedId.value = undefined
   stopCameraMotion()
   stopComposition()
   setSelection([])
@@ -602,9 +885,21 @@ function beginPlacement(kind: PlacementKind, assetId?: string): void {
 }
 
 async function openItem(item: CanvasItem, focus = true): Promise<void> {
+  if (item.kind === 'portal') {
+    if (!project.value || state.value?.busy || areaMode.value) return
+    if (!resolvePortal(project.value, item.target)) openPortal(undefined, item)
+    else if (item.target.itemId) locateAnnotationCard(item.target.itemId)
+    else openBoardTab(item.target.boardId)
+    return
+  }
   if (item.locked || areaMode.value || state.value?.busy) {
     return
   }
+  // Selecting another card unmounts the previous sheet while page.select
+  // is in flight. Keep the camera from before entering the first sheet.
+  const returnView = boardView
+  const focused = composition.focusMode
+  const guides = composition.showGuides
   selectElement(item.id)
   if (item.kind === 'page') {
     if (pendingCompositionId.value === item.id || compositionId.value === item.id) {
@@ -613,18 +908,25 @@ async function openItem(item: CanvasItem, focus = true): Promise<void> {
     pendingCompositionId.value = item.id
     try {
       if (project.value?.activePageId !== item.pageId) {
-        await execute({ type: 'page.select', id: item.pageId })
+        await execute(() =>
+          project.value?.activePageId !== item.pageId && selected.value?.id === item.id
+            ? { type: 'page.select', id: item.pageId }
+            : undefined,
+        )
       }
       if (
         pendingCompositionId.value === item.id &&
         selected.value?.id === item.id &&
         project.value?.activePageId === item.pageId
       ) {
+        boardView ??= returnView ?? { zoom: zoom.value, pan: { ...pan.value } }
         compositionId.value = item.id
+        if (returnView) composition.showGuides = guides
         if (focus) {
           await nextTick()
           if (compositionId.value === item.id) {
-            focusItem(item)
+            frameComposition(false, !returnView)
+            if (returnView && focused && !composition.focusMode) toggleFocus()
           }
         }
       }
@@ -649,47 +951,37 @@ async function openItem(item: CanvasItem, focus = true): Promise<void> {
 async function editComposition(id: string): Promise<void> {
   const item = items.value.find((entry) => entry.id === id)
   if (item?.kind === 'page') {
-    if (compositionId.value === id) focusItem(item)
+    if (compositionId.value === id) frameComposition()
     else await openItem(item)
   }
 }
 
 function stopComposition(): void {
+  const previous = boardView
   pendingCompositionId.value = undefined
   compositionId.value = undefined
-  stage.value?.focus()
-}
-
-const zoomInput = ref<HTMLInputElement>()
-const zoomDraft = ref<string>()
-async function editZoom() {
-  zoomDraft.value = String(Math.round(zoom.value * 100))
-  await nextTick()
-  zoomInput.value?.focus()
-  zoomInput.value?.select()
-}
-function finishZoom(apply: boolean) {
-  const draft = zoomDraft.value?.trim()
-  if (apply && draft && Number.isFinite(Number(draft))) {
-    setZoom(Number(draft) / 100)
-  }
-  zoomDraft.value = undefined
+  if (previous) camera.applyCamera(previous.zoom, previous.pan, true)
   stage.value?.focus({ preventScroll: true })
 }
+
+const minimapElements = computed(() => [
+  ...groupFrames.value.map((group) => ({ ...group, kind: 'group' })),
+  ...items.value.map((item) => ({ ...displayBounds(item), id: item.id, kind: item.kind })),
+])
+const minimapSelection = computed(() =>
+  grouping.selected.value ? new Set([grouping.selected.value.id]) : selectedSet.value,
+)
 const contentOffscreen = computed(() => {
-  const viewport = {
-    x: -pan.value.x / zoom.value,
-    y: -pan.value.y / zoom.value,
-    width: (stageSize.value.width - (props.rightInset ?? 0)) / zoom.value,
-    height: stageSize.value.height / zoom.value,
-  }
+  const view = viewport.value
   return (
-    viewport.width > 0 &&
-    viewport.height > 0 &&
-    itemBoxes.value.length > 0 &&
-    !itemBoxes.value.some((box) => intersects(box, viewport))
+    !!view && itemBoxes.value.length > 0 && !itemBoxes.value.some((box) => intersects(box, view))
   )
 })
+
+function navigateMap(point: { x: number; y: number }) {
+  framedPageId = undefined
+  camera.centerOn(point)
+}
 
 function selectAll() {
   if (compositionId.value || areaMode.value || placement.value || drag.value || panning.value) {
@@ -712,14 +1004,14 @@ function onStageKey(event: KeyboardEvent): void {
     event.isComposing ||
     inputTarget(target) ||
     target.closest(
-      '.board-view-bar, .composition-controls, .board-composition-editor, .wire-port, .wire-label',
+      '[data-canvas-control], .composition-controls, .board-composition-editor, .wire-port, .wire-label',
     ) ||
     state.value?.busy
   ) {
     return
   }
   if (event.key === 'Escape') {
-    if (drag.value || panning.value || area.value) {
+    if (drag.value || groupDrag.value || panning.value || area.value) {
       cancelStageInteraction()
       cancelArea()
     } else if (placement.value) {
@@ -730,6 +1022,7 @@ function onStageKey(event: KeyboardEvent): void {
       stopComposition()
     } else {
       cancelArea()
+      grouping.selectedId.value = undefined
       setSelection([])
     }
     return
@@ -739,6 +1032,21 @@ function onStageKey(event: KeyboardEvent): void {
   }
   const item = selected.value
   if (compositionId.value || areaMode.value || placement.value || drag.value || panning.value) {
+    return
+  }
+  if (groupDrag.value || area.value) return
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'g') {
+    event.preventDefault()
+    if (event.shiftKey) void grouping.remove()
+    else void grouping.create()
+    return
+  }
+  if (grouping.selected.value) {
+    if (event.key === 'F2') grouping.renaming.value = grouping.selected.value.id
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault()
+      void grouping.remove()
+    }
     return
   }
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
@@ -768,7 +1076,7 @@ function onStageKey(event: KeyboardEvent): void {
     removeItems(selectedIds.value)
   } else if (event.key === 'Enter' && selectedIds.value.length === 1) {
     event.preventDefault()
-    void openItem(item, item.kind === 'image')
+    void openItem(item)
   } else if (event.key === 'F2' && selectedIds.value.length === 1) {
     event.preventDefault()
     void beginRename(item)
@@ -800,6 +1108,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearTimeout(cameraIdleTimer)
   leaveFocus(false, false)
+  if (boardView) camera.applyCamera(boardView.zoom, boardView.pan, false)
   setComposition()
   clearTimeout(flashTimer)
 })
@@ -810,7 +1119,7 @@ function outlineMenu(event: MouseEvent, id: string) {
   }
 }
 defineExpose({
-  zoom,
+  zoom: viewZoom,
   leaveFocus,
   outlineMenu,
   toggleLock(id: string) {
@@ -818,17 +1127,18 @@ defineExpose({
     if (item) void commands.toggleLock(item)
   },
   fillFromAsset: commands.fillFromAsset,
-  shiftViewport,
   selectAll,
   createGptFromAsset: (id: string) => commands.addGpt(undefined, undefined, id),
   createFromAsset: (id: string) => addV5(undefined, undefined, id),
   addAsset,
   openCompositionMenu,
+  openPortal,
   addComposition,
   addText,
   beginPlacement,
   dropPlacement,
   editComposition,
+  focusPageLayer,
   stopComposition,
   exportSelected,
   fit,
@@ -863,6 +1173,7 @@ defineExpose({
         'is-wiring': wiring,
         'is-panning': panning,
         'is-pan-ready': panReady,
+        'is-marquee-mode': selectMode,
         'is-selecting': areaMode || area || placement,
       }"
       :style="{
@@ -890,9 +1201,23 @@ defineExpose({
         :class="{ 'camera-moving': panning || cameraMoving }"
         :style="{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` }"
       >
+        <BoardGroupFrame
+          v-for="group in groupFrames"
+          :key="group.id"
+          :group="group"
+          :selected="group.id === grouping.selectedId.value"
+          :renaming="group.id === grouping.renaming.value"
+          @edit="grouping.renaming.value = group.id"
+          @title="grouping.rename"
+          @ungroup="grouping.remove(group)"
+          @contextmenu.stop.prevent="grouping.menu($event, group)"
+        />
         <BoardWires
           ref="wires"
+          :visible="wiresVisible"
+          :focus-enabled="focusEnabled"
           :model="model"
+          :selected="selectedSet"
           :bounds="displayBounds"
           :world="screenPoint"
           :zoom="zoom"
@@ -926,7 +1251,6 @@ defineExpose({
             :composition-toolbar="compositionToolbar"
             :layers-open="layersOpen"
             :resizable="!areaMode && !placement"
-            :resizing="drag?.item.id === item.id && drag.mode === 'resize'"
             @wire="(event, side) => wires?.start(event, item, side)"
             @choose-wire="(event, side) => wires?.choose(event, item, side)"
             @toggle-lock="commands.toggleLock(item)"
@@ -965,8 +1289,28 @@ defineExpose({
         :class="area?.extend ? 'board-marquee' : 'board-export-area'"
         :style="boxStyle(projectBounds(areaBounds))"
         aria-hidden="true"
-      />
+      >
+        <span
+          v-if="area?.createGroup"
+          class="group-preview-label"
+          >创建分组</span
+        >
+      </div>
 
+      <div
+        v-if="picker && !picker.itemId && portalAnchor"
+        class="portal-placeholder"
+        :style="{
+          left: portalAnchor.x + 'px',
+          top: portalAnchor.y + 'px',
+          width: portalDraftSize.width + 'px',
+          height: portalDraftSize.height + 'px',
+          transform: 'scale(' + zoom + ')',
+        }"
+        aria-hidden="true"
+      >
+        <SquareArrowOutUpRight :size="17" />选择联动目标
+      </div>
       <div class="board-overlay-layer">
         <Transition name="board-tools">
           <BoardFloatingToolbar
@@ -974,6 +1318,7 @@ defineExpose({
             :key="selectionBounds ? 'multi-selection' : toolItem.id"
             :board-id="boardId"
             :item="toolItem"
+            :choosing-portal="picker?.itemId === toolItem.id"
             :selection="selectionBounds ? selectedItems : undefined"
             :title="selectionBounds ? '多选' : itemTitle(toolItem)"
             :anchor="projectBounds(selectionBounds ?? displayBounds(toolItem))"
@@ -989,19 +1334,37 @@ defineExpose({
             @extract="extract(toolItem, $event)"
             @upload="commands.fillImage(toolItem.id)"
             @browse="emit('browseAssets', [toolItem.x, toolItem.y], toolItem.id)"
-            @primary="toolItem.kind === 'image' ? editImage(toolItem) : openItem(toolItem, false)"
+            @primary="toolItem.kind === 'image' ? editImage(toolItem) : openItem(toolItem)"
+            @choose-version="chooseVersion(toolItem)"
+            @retarget="openPortal(undefined, toolItem, undefined, $event)"
             @rename="beginRename(toolItem)"
             @duplicate="duplicateItems([toolItem])"
             @export="exportItem(toolItem)"
             @toggle-lock="commands.toggleLock(toolItem)"
             @remove="removeItems(selectedIds)"
             @arrange="commands.arrange"
+            @group="grouping.create()"
             @lock-many="commands.setLocked"
             @quote="emit('quoteToAi', selectedIds)"
           />
         </Transition>
       </div>
 
+      <CanvasStart
+        v-if="
+          !items.length &&
+          !groupFrames.length &&
+          !placement &&
+          !picker &&
+          !dropDepth &&
+          !areaMode &&
+          !area
+        "
+        :strip="strip"
+        @shuffle="emit('shuffleStrip')"
+        @create="addComposition()"
+        @import="importImages()"
+      />
       <Transition name="board-drop">
         <div
           v-if="dropDepth && !dropTargetId && !state?.busy"
@@ -1015,95 +1378,52 @@ defineExpose({
         ref="compositionToolbar"
         class="board-composition-toolbar"
       />
-      <div
-        class="board-view-bar"
-        @wheel.stop
-      >
-        <CanvasElementNavigator
-          :elements="elementList"
-          :selected-id="selectedId"
-          @select="focusElement"
-        />
-        <span
-          v-if="areaMode"
-          class="board-area-hint"
-          >拖出导出范围</span
-        >
-        <span
-          v-else-if="placement"
-          class="board-area-hint"
-          role="status"
-          >点击画布放置 · Esc 取消</span
-        >
-        <button
-          type="button"
-          class="icon-button"
-          aria-label="缩小画布"
-          data-tooltip="缩小画布"
-          data-shortcut="Ctrl+-"
-          @click="setZoom(zoom / 1.2)"
-        >
-          <ZoomOut :size="16" />
-        </button>
-        <input
-          v-if="zoomDraft !== undefined"
-          ref="zoomInput"
-          v-model="zoomDraft"
-          class="board-zoom-input"
-          inputmode="decimal"
-          aria-label="画布缩放百分比"
-          @keydown.enter.stop.prevent="finishZoom(true)"
-          @keydown.esc.stop.prevent="finishZoom(false)"
-          @blur="zoomDraft = undefined"
-        />
-        <button
-          v-else
-          type="button"
-          class="board-zoom-reset"
-          aria-label="输入缩放百分比"
-          data-tooltip="输入缩放百分比"
-          @click="editZoom"
-        >
-          {{ Math.round(zoom * 100) }}%
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          aria-label="放大画布"
-          data-tooltip="放大画布"
-          data-shortcut="Ctrl++"
-          @click="setZoom(zoom * 1.2)"
-        >
-          <ZoomIn :size="16" />
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          aria-label="适合窗口"
-          data-tooltip="适合窗口"
-          data-shortcut="Ctrl+0"
-          @click="fit()"
-        >
-          <Maximize2 :size="15" />
-        </button>
-        <span
-          class="board-bar-divider"
-          aria-hidden="true"
-        />
-        <button
-          v-if="contentOffscreen"
-          type="button"
-          data-shortcut="Ctrl+0"
-          @click="fit()"
-        >
-          回到内容
-        </button>
-        <span class="board-view-count">
-          <template v-if="selectedIds.length > 1">已选 {{ selectedIds.length }} / </template
-          >{{ items.length }} 项
-        </span>
-      </div>
+      <CanvasMinimap
+        v-if="minimapVisible && minimapElements.length && viewport && !areaMode && !placement"
+        :view="viewport"
+        :elements="minimapElements"
+        :selected="minimapSelection"
+        :edges="wires?.minimapEdges ?? ''"
+        @navigate="navigateMap"
+        @zoom="setZoom(viewZoom * $event)"
+      />
+      <BoardViewBar
+        v-model:select-mode="selectMode"
+        v-model:minimap-visible="minimapVisible"
+        v-model:focus-enabled="focusEnabled"
+        v-model:wires-visible="wiresVisible"
+        :zoom="viewZoom"
+        :offscreen="contentOffscreen"
+        :empty="!minimapElements.length"
+        :hint="
+          areaMode
+            ? '拖动框选导出范围 · Esc 取消'
+            : placement?.kind === 'group'
+              ? '拖动框选成组，或单击放置分组 · Esc 取消'
+              : placement?.kind === 'portal'
+                ? '点击画布选择联动目标 · Esc 取消'
+                : placement
+                  ? '点击画布放置 · Esc 取消'
+                  : undefined
+        "
+        @fit="fit()"
+        @zoom="setZoom"
+        @focus-stage="focusStage"
+      />
     </div>
+    <PortalPicker
+      v-if="picker && portalAnchor && stage"
+      :key="picker.itemId ?? 'new'"
+      :board-id="boardId"
+      :initial="picker.initial"
+      :editing="!!picker.itemId"
+      :stage="stage"
+      :anchor="portalAnchor"
+      :trigger="picker.trigger"
+      :view="{ width: stageSize.width - (rightInset ?? 0), height: stageSize.height }"
+      @close="dismissPortal"
+      @choose="choosePortal"
+    />
     <GptImageConfigModal
       v-if="configuring?.kind === 'gpt-image'"
       :key="configuring.id"

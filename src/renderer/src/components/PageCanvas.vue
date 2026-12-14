@@ -1,18 +1,31 @@
 <script setup lang="ts">
-import { layoutBalloonText } from '../balloon-text'
-import { fontFamily, fontWeight } from '../../../shared/manga-fonts'
+import { canFitBalloon } from '../../../shared/balloon-fit'
+import CanvasLettering from './CanvasLettering.vue'
+import {
+  attachLettering,
+  editedLettering,
+  letteringAction,
+  letteringBox,
+  letteringTargets,
+  partText,
+  startLetteringLayer,
+  type LetteringEdit,
+} from '../board/page-lettering'
 import { cloneEditorSnapshot } from '../editor'
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
-import { reframedMask } from '../../../shared/breakout'
-import { resolvedArtwork } from '../../../shared/layers'
+import { computed, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
+import {
+  resolvedArtwork,
+  translationTargets,
+  translateLayers,
+  isLayerLocked,
+  isLayerVisible,
+} from '../../../shared/layers'
 import { sharedGutters, adjustGutter, type SharedGutter } from '../../../shared/shared-gutter'
-import { imageViewport } from '../../../shared/regions'
 import { annotationHitPanel } from '../../../shared/annotations'
-import { defaultMotion, motionPath } from '../../../shared/motion-lines'
+import LayerOutline from './LayerOutline.vue'
 import { LockKeyhole } from 'lucide-vue-next'
-import { dialoguePath, profiledBalloon } from '../../../shared/lettering'
-import { defaultTail } from '../../../shared/balloon-geometry'
-import { makeLayer, type Layer, type Page } from '../../../shared/model'
+import { profiledBalloon } from '../../../shared/lettering'
+import { makeLayer, type Layer } from '../../../shared/model'
 import {
   activeRegion,
   createAnnotationAt,
@@ -26,15 +39,20 @@ import {
   showAnnotations,
   state,
 } from '../editor'
-import { bindingEdge, spineGuide as paperSpineGuide } from '../../../shared/book-spreads'
-import { draftFrame } from '../../../shared/draft-studio'
+import {
+  bindingEdge,
+  defaultBinding,
+  spineGuide as paperSpineGuide,
+} from '../../../shared/book-spreads'
+import { splitAction, type planPanelDivision } from '../board/panel-division'
+import { createFrameAction, newFrame, panelGuides, snapPanelPoint } from '../board/panel-drawing'
 import LayerVisual from './LayerVisual.vue'
 import BreakoutEditor from './BreakoutEditor.vue'
 import ArtworkSurface from './ArtworkSurface.vue'
 import AnnotationOverlay from './AnnotationOverlay.vue'
-import { isLayerLocked, isLayerVisible } from '../../../shared/layers'
 import { layerMenu, openMenu, pasteMenuItem, type MenuItem } from '../context-menu'
-import RegionOverlay from './RegionOverlay.vue'
+import { isRegionTool } from '../board/art-region'
+import PaperRegion from './PaperRegion.vue'
 import ShapeHandles from './ShapeHandles.vue'
 import { moveShapeHandle, type ShapeHandle } from '../canvas-geometry'
 import {
@@ -63,7 +81,9 @@ const props = defineProps<{
   showGuides: boolean
   storyboardGuides?: boolean
   splitGap: number
+  division?: { plan?: ReturnType<typeof planPanelDivision> }
   boardZoom?: number
+  toolbarHost?: HTMLElement
 }>()
 const emit = defineEmits<{
   inspect: [kind: 'text' | 'annotation', id: string]
@@ -71,119 +91,101 @@ const emit = defineEmits<{
 }>()
 
 const annotationOverlay = ref<InstanceType<typeof AnnotationOverlay>>()
+const paperRegion = ref<InstanceType<typeof PaperRegion>>()
 const canvas = ref<SVGSVGElement>()
 const viewport = ref<HTMLElement>()
 const preview = ref<Layer>()
-const dialogueInput = ref<HTMLTextAreaElement>()
-const editingText = ref<{
-  pageId: string
-  layerId: string
-  lobe?: number
-  original: string
-  text: string
-}>()
-const editedBalloon = computed(() => {
-  const edit = editingText.value
-  const target = page.value?.layers.find((layer) => layer.id === edit?.layerId)
-  if (!edit || edit.pageId !== page.value?.id || !target) {
-    return
-  }
-  if (edit.lobe === undefined) {
-    return { ...target, text: edit.text }
-  }
-  return {
-    ...target,
-    lobes: target.lobes?.map((lobe, index) =>
-      index === edit.lobe ? { ...lobe, text: edit.text } : lobe,
-    ),
-  }
-})
-const inputBox = computed(() => {
-  const layer = editedBalloon.value
-  const edit = editingText.value
-  if (!layer || !edit) {
-    return
-  }
-  const lobe = edit.lobe === undefined ? undefined : layer.lobes?.[edit.lobe]
-  const box = layoutBalloonText(
-    layer,
-    (lobe?.width ?? 1) * layer.width,
-    (lobe?.height ?? 1) * layer.height,
-    edit.text,
+const editingText = ref<LetteringEdit>()
+const textTargets = computed(() =>
+  page.value && editingText.value && !editingText.value.creating
+    ? letteringTargets(page.value, state.value?.project.binding?.direction)
+    : [],
+)
+const textIndex = computed(() =>
+  textTargets.value.findIndex(
+    (target) =>
+      target.layerId === editingText.value?.layer.id && target.lobe === editingText.value.lobe,
+  ),
+)
+
+function editLettering(layer: Layer, creating = false, lobe?: number, fit = creating) {
+  const paper = page.value
+  if (
+    !paper ||
+    state.value?.busy ||
+    !['text', 'balloon'].includes(layer.kind) ||
+    isLayerLocked(paper.layers, layer) ||
+    composition.transforming ||
+    composition.templatePreview
   )
-  // Leave room for the native caret and CJK font metrics at a column break.
-  const allowance = layer.vertical ? Math.min(box.top, box.size * 0.3) : 0
-  const blockExtent = layer.vertical ? box.usableWidth : box.usableHeight
-  return {
-    ...box,
-    x: (lobe?.x ?? 0) * layer.width + box.left,
-    y: (lobe?.y ?? 0) * layer.height + box.top - allowance,
-    inputHeight: Math.max(box.size * 1.4, box.usableHeight + 2 * allowance),
-    blockPadding: Math.max(0, (blockExtent - box.lines.length * box.lineHeight) / 2 - 1),
-  }
-})
-function finishText(commit: boolean) {
-  const edit = editingText.value
-  // A pointer outside can arrive before the IME's final compositionend event.
-  const text = dialogueInput.value?.value ?? edit?.text
-  editingText.value = undefined
-  if (!commit || !edit || text === undefined || edit.original === text) {
+    return
+  if (layer.soundCurve) {
+    emit('inspect', 'text', layer.id)
     return
   }
-  void execute(() => {
-    const targetPage = state.value?.project.pages.find((entry) => entry.id === edit.pageId)
-    const layer = targetPage?.layers.find((entry) => entry.id === edit.layerId)
-    if (!targetPage || !layer || isLayerLocked(targetPage.layers, layer)) {
-      return
-    }
-    const current = edit.lobe === undefined ? layer.text : layer.lobes?.[edit.lobe]?.text
-    if (current !== edit.original) {
-      throw new Error('对白已变更，请重新打开气泡编辑')
-    }
-    const patch =
-      edit.lobe === undefined
-        ? { text }
-        : {
-            lobes: layer.lobes?.map((lobe, index) =>
-              index === edit.lobe ? { ...lobe, text } : lobe,
-            ),
-          }
-    return { type: 'layer.update', pageId: targetPage.id, id: layer.id, patch }
-  })
+  const text = partText(layer, lobe)
+  if (text === undefined) return
+  emit('update:tool', 'select')
+  editingText.value = {
+    pageId: paper.id,
+    layer,
+    creating,
+    lobe,
+    text,
+    fontSize: layer.fontSize,
+    vertical: layer.vertical,
+    balanceDialogue: layer.balanceDialogue,
+    fit: fit && canFitBalloon(layer),
+    inline:
+      !props.toolbarHost ||
+      (layer.fontSize * interactionZoom.value >= 14 &&
+        !layer.verticalRuby &&
+        !layer.tateChuYoko &&
+        !layer.balanceDialogue),
+  }
 }
-function dialogueKey(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) {
-    return
-  }
-  if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && event.key === 'Enter')) {
-    event.preventDefault()
-    finishText(event.key === 'Enter')
+async function finishText(commit: boolean, step = 0, returnFocus = true) {
+  const edit = editingText.value
+  if (!edit) return
+  const targets = textTargets.value
+  const next =
+    step && targets.length
+      ? targets[(textIndex.value + step + targets.length) % targets.length]
+      : undefined
+  editingText.value = undefined
+  if (returnFocus) {
     viewport.value
       ?.closest<HTMLElement>('.board-composition-editor')
       ?.focus({ preventScroll: true })
   }
+  if (commit) {
+    await execute(() => {
+      const target = state.value?.project.pages.find((entry) => entry.id === edit.pageId)
+      return target && letteringAction(target, edit)
+    })
+  }
+  if (!next || error.value || !canvas.value || editingText.value || page.value?.id !== edit.pageId)
+    return
+  if (selected.value?.id !== next.layerId)
+    await execute({ type: 'selection.set', id: next.layerId })
+  const layer = page.value?.layers.find((entry) => entry.id === next.layerId)
+  if (canvas.value && layer && !error.value && !editingText.value)
+    editLettering(layer, false, next.lobe)
 }
 watch(
-  () => editingText.value?.layerId,
-  (id, _, cleanup) => {
-    if (!id) {
-      return
-    }
-    function outside(event: PointerEvent) {
-      if (!dialogueInput.value?.contains(event.target as Node)) {
-        finishText(true)
-      }
-    }
-    window.addEventListener('pointerdown', outside, true)
-    cleanup(() => window.removeEventListener('pointerdown', outside, true))
+  () => page.value?.id,
+  () => {
+    editingText.value = undefined
   },
 )
-watch([() => page.value?.id, () => props.tool], () => finishText(false))
 
 let moveFrame = 0
 let pendingMove: PointerEvent | undefined
+let clickTarget: Element | undefined
+const pendingMoves = shallowRef<{ ids: Set<string>; dx: number; dy: number }[]>([])
 
 const gesture = ref<{
+  pointerId: number
   mode: string
   pageId: string
   startX: number
@@ -194,6 +196,9 @@ const gesture = ref<{
   resizeHandle?: ResizeHandle | 'rotate'
   pointerStart?: Point
   moving?: boolean
+  frameOnly?: boolean
+  movingIds?: Set<string>
+  blocked?: boolean
   gutter?: SharedGutter
   delta?: number
   end?: Point
@@ -224,18 +229,31 @@ const mappedPreview = computed(() => {
 })
 const layers = computed(() => {
   if (!page.value || !state.value) return []
-  let source = mappedPreview.value ?? page.value.layers
+  let source = props.division?.plan?.layers ?? mappedPreview.value ?? page.value.layers
+  for (const { ids, dx, dy } of pendingMoves.value) source = translateLayers(source, ids, dx, dy)
   if (gesture.value?.gutter && gutterLayers.value) source = gutterLayers.value
   else if (session.value && draft.value) {
     const updates = new Map(
       transformedLayers(session.value, preview.value ?? draft.value).map((l) => [l.id, l]),
     )
     source = source.map((l) => updates.get(l.id) ?? l)
-  } else if (preview.value)
-    source = source.map((l) => (l.id === preview.value?.id ? preview.value : l))
-  const balloon = editedBalloon.value
-  if (balloon) {
-    source = source.map((layer) => (layer.id === balloon.id ? balloon : layer))
+  } else if (preview.value) {
+    const drag = gesture.value
+    if (drag?.movingIds && drag.layer)
+      source = translateLayers(
+        source,
+        drag.movingIds,
+        preview.value.x - drag.layer.x,
+        preview.value.y - drag.layer.y,
+      )
+    else source = source.map((l) => (l.id === preview.value?.id ? preview.value : l))
+  }
+  const edit = editingText.value
+  if (edit) {
+    const lettering = editedLettering(edit.layer, edit, edit.inline)
+    source = edit.creating
+      ? [...source, lettering]
+      : source.map((layer) => (layer.id === lettering.id ? lettering : layer))
   }
   return resolvedArtwork({ ...page.value, layers: source }, state.value.project.assets, 'final')
 })
@@ -246,7 +264,7 @@ const selection = computed(() => {
   return layers.value.find((l) => l.id === id) ?? preview.value ?? selected.value
 })
 const locked = computed(
-  () => !!(page.value && selected.value && isLayerLocked(page.value.layers, selected.value)),
+  () => !!(page.value && selection.value && isLayerLocked(page.value.layers, selection.value)),
 )
 function beginTransform() {
   composition.transforming = true
@@ -256,7 +274,6 @@ function prepareTransform() {
   const next = startTransform(toRaw(page.value.layers), selected.value.id)
   if (!next) return
   cancel()
-  framing.value = undefined
   composition.templatePreview = undefined
   emit('update:tool', 'select')
   session.value = next
@@ -288,8 +305,6 @@ watch(
   { flush: 'sync' },
 )
 watch([() => selected.value?.id, () => page.value?.id, () => props.tool, locked], () => {
-  if (selected.value?.id !== framing.value || props.tool !== 'select' || locked.value)
-    framing.value = undefined
   if (
     session.value &&
     (selected.value?.id !== session.value.original.id || locked.value || props.tool !== 'select')
@@ -349,6 +364,23 @@ const spineGuide = computed(() => {
 const svgWidth = computed(() => (page.value?.width ?? 1200) * props.zoom)
 const svgHeight = computed(() => (page.value?.height ?? 1800) * props.zoom)
 const interactionZoom = computed(() => props.zoom * (props.boardZoom ?? 1))
+const frameGuides = computed(() => page.value && panelGuides(page.value, props.splitGap))
+
+function panelPoint(location: DOMPoint, free: boolean) {
+  const position: Point = [location.x, location.y]
+  if (free || !frameGuides.value) return position
+  return snapPanelPoint(position, frameGuides.value, interactionZoom.value)
+}
+
+const snappedFrame = computed(() => {
+  const current = gesture.value
+  const guides = frameGuides.value
+  if (!guides || current?.mode !== 'create' || !current.end) return
+  return {
+    x: [current.startX, current.end[0]].filter((x) => guides.x.includes(x)),
+    y: [current.startY, current.end[1]].filter((y) => guides.y.includes(y)),
+  }
+})
 
 function point(event: { clientX: number; clientY: number }): DOMPoint {
   const matrix = canvas.value?.getScreenCTM()
@@ -387,7 +419,6 @@ function clearPreset() {
   dropPage.value = false
   dropPanel.value = undefined
 }
-const framing = ref<string>()
 function hoverAsset(clientX?: number, clientY?: number) {
   dropPanel.value = undefined
   if (clientX === undefined || clientY === undefined || !page.value) return
@@ -396,7 +427,8 @@ function hoverAsset(clientX?: number, clientY?: number) {
   return dropPanel.value
 }
 function beginGutter(e: PointerEvent, g: SharedGutter) {
-  if (e.button || !page.value || !state.value || state.value.busy) return
+  if (gesture.value || !e.isPrimary || e.button || !page.value || !state.value || state.value.busy)
+    return
   try {
     gutterLayers.value = adjustGutter(
       page.value.layers,
@@ -414,6 +446,7 @@ function beginGutter(e: PointerEvent, g: SharedGutter) {
   canvas.value?.setPointerCapture(e.pointerId)
   window.chiyo.setEditing(true)
   gesture.value = {
+    pointerId: e.pointerId,
     mode: 'gutter',
     gutter: g,
     delta: 0,
@@ -423,61 +456,25 @@ function beginGutter(e: PointerEvent, g: SharedGutter) {
     revision: state.value.project.revision,
   }
 }
-async function beginFraming(e: MouseEvent) {
+function beginFraming(e: MouseEvent) {
   if (props.tool !== 'select' || composition.transforming || composition.templatePreview) return
   const id = (e.target as Element).closest('[data-layer]')?.getAttribute('data-layer')
   const l = page.value?.layers.find((l) => l.id === id)
-  if (
-    l?.kind === 'balloon' &&
-    page.value &&
-    !state.value?.busy &&
-    !isLayerLocked(page.value.layers, l)
-  ) {
+  if (l?.kind === 'balloon' || l?.kind === 'text') {
     const hit = (e.target as Element).closest('[data-dialogue-lobe]')
     const lobe = hit ? Number(hit.getAttribute('data-dialogue-lobe')) : undefined
-    const text = lobe === undefined ? l.text : l.lobes?.[lobe]?.text
-    if (text !== undefined) {
-      editingText.value = { pageId: page.value.id, layerId: l.id, lobe, original: text, text }
-      await nextTick()
-      dialogueInput.value?.focus({ preventScroll: true })
-      dialogueInput.value?.select()
-    }
+    editLettering(l, false, lobe)
     return
   }
-  if (l?.kind === 'text' && !isLayerLocked(page.value!.layers, l)) {
-    emit('inspect', 'text', l.id)
+  if (
+    l?.kind === 'image' &&
+    l.parentId &&
+    l.assetId &&
+    !state.value?.busy &&
+    !isLayerLocked(page.value!.layers, l)
+  ) {
+    composition.framingId = l.id
   }
-  if (l?.kind === 'image' && l.parentId && !isLayerLocked(page.value!.layers, l)) {
-    framing.value = framing.value === id ? undefined : id!
-    if (framing.value) notice.value = '拖动平移取景，按住 Shift 拖动缩放，双击结束'
-  }
-}
-function crop(layer: Layer, start: Point, end: Point, zoom: boolean): Layer['sourceCrop'] {
-  const asset = state.value?.project.assets.find((a) => a.id === layer.assetId)
-  if (!asset) return layer.sourceCrop
-  const v = imageViewport(layer, asset)
-  const scale = Math.max(layer.width / v.width, layer.height / v.height)
-  const a = localPoint(layer, start)
-  const b = localPoint(layer, end)
-  const factor = zoom ? Math.exp(Math.min(5, Math.max(-5, ((b[1] - a[1]) / layer.height) * 2))) : 1
-  const max = Math.min((asset.width * scale) / layer.width, (asset.height * scale) / layer.height)
-  const f = Math.min(max, Math.max(0.01, factor))
-  const w = (f * layer.width) / scale
-  const h = (f * layer.height) / scale
-  const x = Math.max(
-    0,
-    Math.min(asset.width - w, v.x + v.width / 2 - w / 2 - (zoom ? 0 : (b[0] - a[0]) / scale)),
-  )
-  const y = Math.max(
-    0,
-    Math.min(asset.height - h, v.y + v.height / 2 - h / 2 - (zoom ? 0 : (b[1] - a[1]) / scale)),
-  )
-  return [
-    x / asset.width,
-    y / asset.height,
-    Math.min(1, (x + w) / asset.width),
-    Math.min(1, (y + h) / asset.height),
-  ]
 }
 function flushMove(): void {
   cancelAnimationFrame(moveFrame)
@@ -489,11 +486,7 @@ function flushMove(): void {
 }
 
 function move(event: PointerEvent): void {
-  if (!gesture.value) {
-    return
-  }
-  if (gesture.value.mode === 'draw') {
-    applyMove(event)
+  if (event.pointerId !== gesture.value?.pointerId) {
     return
   }
   pendingMove = event
@@ -503,6 +496,10 @@ function move(event: PointerEvent): void {
 }
 
 function menu(event: MouseEvent): void {
+  if (props.division) {
+    event.preventDefault()
+    return
+  }
   const paperPt = point(event)
   const insidePaper =
     !!page.value &&
@@ -560,36 +557,38 @@ function menu(event: MouseEvent): void {
   }
 }
 
-async function placeText(kind: 'text' | 'balloon', targetPage: Page, position: DOMPoint) {
-  const width = Math.min(260, targetPage.width * 0.75)
-  const height = Math.min(142, targetPage.height * 0.5)
-  const layer = makeLayer(kind, {
-    x: Math.max(0, Math.min(targetPage.width - width, position.x - width / 2)),
-    y: Math.max(0, Math.min(targetPage.height - height, position.y - height / 2)),
-    width,
-    height,
-    fontSize: Math.min(28, width / 7),
-    text: kind === 'balloon' ? '输入对白' : '输入文字',
-    ...(kind === 'balloon'
-      ? { balloonStyle: 'organic', tails: [defaultTail()], autoFit: true, textPadding: 14 }
-      : { fill: 'none', strokeWidth: 0 }),
-  })
-  emit('update:tool', 'select')
-  await execute({ type: 'layer.add', pageId: targetPage.id, layer })
-}
-
 function down(event: PointerEvent, layer?: Layer): void {
-  if (event.button !== 0 || !state.value || state.value.busy || !canvas.value || !page.value) {
+  if (
+    gesture.value ||
+    !event.isPrimary ||
+    event.button !== 0 ||
+    !state.value ||
+    state.value.busy ||
+    !canvas.value ||
+    !page.value
+  ) {
     return
   }
   event.stopPropagation()
   viewport.value?.closest<HTMLElement>('.board-composition-editor')?.focus({ preventScroll: true })
-  if (composition.templatePreview) return
+  if (composition.templatePreview || props.division) return
   composition.settingsPage = undefined
-  if (layer) composition.inspectorHidden = false
   const location = point(event)
   if (props.tool === 'text' || props.tool === 'balloon') {
-    void placeText(props.tool, page.value, location)
+    const draft = startLetteringLayer(props.tool, page.value, [location.x, location.y])
+    canvas.value.setPointerCapture(event.pointerId)
+    window.chiyo.setEditing(true)
+    preview.value = draft
+    gesture.value = {
+      pointerId: event.pointerId,
+      mode: 'lettering',
+      pageId: page.value.id,
+      startX: location.x,
+      startY: location.y,
+      pointerStart: [event.clientX, event.clientY],
+      layer: draft,
+      revision: state.value.project.revision,
+    }
     return
   }
   if (props.tool !== 'select') canvas.value.setPointerCapture(event.pointerId)
@@ -610,6 +609,7 @@ function down(event: PointerEvent, layer?: Layer): void {
     }
     preview.value = { ...target }
     gesture.value = {
+      pointerId: event.pointerId,
       mode: 'tone-mask',
       pageId: currentPageId,
       startX: location.x,
@@ -623,6 +623,7 @@ function down(event: PointerEvent, layer?: Layer): void {
 
   if (props.tool === 'annotate') {
     gesture.value = {
+      pointerId: event.pointerId,
       mode: 'annotate',
       pageId: currentPageId,
       startX: location.x,
@@ -633,45 +634,17 @@ function down(event: PointerEvent, layer?: Layer): void {
     return
   }
 
-  if (props.tool === 'pen' || props.tool === 'white') {
-    const stroke = makeLayer('stroke', {
-      x: 0,
-      y: 0,
-      width: page.value.width,
-      height: page.value.height,
-      stroke: props.tool === 'white' ? '#ffffff' : '#171717',
-      strokeWidth: props.tool === 'white' ? 18 : 4,
-      points: [[location.x, location.y]],
-    })
-    preview.value = stroke
-    gesture.value = {
-      mode: 'draw',
-      pageId: currentPageId,
-      startX: location.x,
-      startY: location.y,
-      layer: stroke,
-      revision: state.value.project.revision,
-    }
-    return
-  }
-
   if (props.tool === 'panel') {
-    const hasUnderlay =
-      !!page.value.approvedDraft ||
-      page.value.layers.some((entry) => entry.kind === 'image' && !entry.parentId)
-    const panel = makeLayer('panel', {
-      x: location.x,
-      y: location.y,
-      width: 8,
-      height: 8,
-      ...(hasUnderlay ? { fill: 'none' } : {}),
-    })
+    const start = panelPoint(location, event.altKey)
+    const panel = newFrame(page.value, start)
     preview.value = panel
     gesture.value = {
+      pointerId: event.pointerId,
       mode: 'create',
       pageId: currentPageId,
-      startX: location.x,
-      startY: location.y,
+      startX: start[0],
+      startY: start[1],
+      pointerStart: [event.clientX, event.clientY],
       layer: panel,
       revision: state.value.project.revision,
     }
@@ -679,11 +652,11 @@ function down(event: PointerEvent, layer?: Layer): void {
   }
 
   if (props.tool === 'knife') {
-    const target =
-      layer?.kind === 'panel'
-        ? layer
-        : (page.value.layers.find((entry) => entry.id === layer?.parentId) ??
-          (selected.value?.kind === 'panel' ? selected.value : undefined))
+    const pointed = layer?.kind === 'panel' ? layer.id : layer?.parentId
+    const fallback = selected.value?.kind === 'panel' ? selected.value.id : selected.value?.parentId
+    const target = page.value.layers.find(
+      (entry) => entry.id === (pointed ?? fallback) && entry.kind === 'panel',
+    )
     if (!target || isLayerLocked(page.value.layers, target)) {
       notice.value = '请先选择一个未锁定的漫画格，再拖动切线'
       window.chiyo.setEditing(false)
@@ -701,6 +674,7 @@ function down(event: PointerEvent, layer?: Layer): void {
     }
     preview.value = cloneEditorSnapshot(target)
     gesture.value = {
+      pointerId: event.pointerId,
       mode: 'knife',
       pageId: currentPageId,
       startX: location.x,
@@ -719,24 +693,21 @@ function down(event: PointerEvent, layer?: Layer): void {
     window.chiyo.setEditing(false)
     return
   }
-  if (selected.value?.id !== layer.id) {
-    endTransform()
-    window.chiyo.setEditing(false)
-    void execute({ type: 'selection.set', id: layer.id })
-    return
-  }
-  if (isLayerLocked(page.value.layers, layer)) {
+  if (selected.value?.id !== layer.id) endTransform()
+  if (isLayerLocked(page.value.layers, layer) || props.tool !== 'select') {
+    if (selected.value?.id !== layer.id) void execute({ type: 'selection.set', id: layer.id })
     window.chiyo.setEditing(false)
     return
   }
-  if (props.tool === 'nodes') {
-    window.chiyo.setEditing(false)
-    return
+  // Keep click and double-click targeted at the artwork until a drag actually starts.
+  if (event.target instanceof Element) {
+    clickTarget = event.target
+    clickTarget.setPointerCapture(event.pointerId)
   }
-  let mode = 'move'
-  if (layer.id === framing.value) mode = event.shiftKey ? 'frame-zoom' : 'frame-pan'
   gesture.value = {
-    mode,
+    pointerId: event.pointerId,
+    frameOnly: event.altKey && layer.kind === 'panel',
+    mode: 'move',
     pointerStart: [event.clientX, event.clientY],
     pageId: currentPageId,
     startX: location.x,
@@ -753,6 +724,8 @@ function beginVisibleResize(
   handle: ResizeHandle | 'rotate',
 ): void {
   if (
+    gesture.value ||
+    !event.isPrimary ||
     !page.value ||
     !state.value ||
     state.value.busy ||
@@ -767,6 +740,7 @@ function beginVisibleResize(
   const location = point(event)
   const snapshot: Layer = cloneEditorSnapshot(layer)
   gesture.value = {
+    pointerId: event.pointerId,
     mode: 'visible-resize',
     pageId: page.value.id,
     resizeHandle: handle,
@@ -780,6 +754,8 @@ function beginVisibleResize(
 
 function handleDown(event: PointerEvent, handle: ShapeHandle): void {
   if (
+    gesture.value ||
+    !event.isPrimary ||
     !selection.value ||
     !page.value ||
     !state.value ||
@@ -795,6 +771,7 @@ function handleDown(event: PointerEvent, handle: ShapeHandle): void {
   const location = point(event)
   const layer: Layer = cloneEditorSnapshot(selection.value)
   gesture.value = {
+    pointerId: event.pointerId,
     mode: 'handle',
     pageId: page.value.id,
     handle,
@@ -844,7 +821,19 @@ function applyMove(event: PointerEvent): void {
   }
   const deltaX = location.x - current.startX
   const deltaY = location.y - current.startY
-  if (current.maskPoints) {
+  if (current.mode === 'lettering' && page.value && current.pointerStart) {
+    const moving =
+      Math.hypot(event.clientX - current.pointerStart[0], event.clientY - current.pointerStart[1]) >
+      4
+    const start: Point = [current.startX, current.startY]
+    const end: Point | undefined = moving
+      ? [
+          Math.max(0, Math.min(page.value.width, location.x)),
+          Math.max(0, Math.min(page.value.height, location.y)),
+        ]
+      : undefined
+    Object.assign(preview.value, letteringBox(page.value, current.layer, start, end))
+  } else if (current.maskPoints) {
     const points = current.maskPoints
     const next = toneMaskPoint(current.layer, location)
     const last = points.at(-1)!
@@ -860,16 +849,6 @@ function applyMove(event: PointerEvent): void {
     if (points.length >= 3) {
       preview.value.toneMask = { points: [...points], inverted: false }
     }
-  } else if (current.mode.startsWith('frame-')) {
-    preview.value.sourceCrop = crop(
-      current.layer,
-      [current.startX, current.startY],
-      [location.x, location.y],
-      current.mode === 'frame-zoom',
-    )
-    const asset = state.value?.project.assets.find((a) => a.id === current.layer?.assetId)
-    if (asset && current.layer.breakoutMask)
-      preview.value.breakoutMask = reframedMask(current.layer, preview.value, asset)
   } else if (current.mode === 'knife') {
     let end: Point = [location.x, location.y]
     if (event.shiftKey) {
@@ -884,15 +863,13 @@ function applyMove(event: PointerEvent): void {
       preview.value,
       moveShapeHandle(current.layer, current.handle, [location.x, location.y]),
     )
-  } else if (current.mode === 'draw') {
-    if (preview.value.points.length < 4999) {
-      preview.value.points.push([location.x, location.y])
-    }
   } else if (current.mode === 'create') {
-    preview.value.x = Math.min(current.startX, location.x)
-    preview.value.y = Math.min(current.startY, location.y)
-    preview.value.width = Math.max(8, Math.abs(deltaX))
-    preview.value.height = Math.max(8, Math.abs(deltaY))
+    const [x, y] = panelPoint(location, event.altKey)
+    preview.value.x = Math.min(current.startX, x)
+    preview.value.y = Math.min(current.startY, y)
+    preview.value.width = Math.max(8, Math.abs(x - current.startX))
+    preview.value.height = Math.max(8, Math.abs(y - current.startY))
+    current.end = [x, y]
   } else if (current.resizeHandle === 'rotate') {
     const cx = current.layer.x + current.layer.width / 2
     const cy = current.layer.y + current.layer.height / 2
@@ -923,30 +900,106 @@ function applyMove(event: PointerEvent): void {
       ) <= 5
     )
       return
+    if (current.blocked || !page.value) return
+    if (!current.moving && !session.value) {
+      try {
+        current.movingIds = translationTargets(
+          page.value.layers,
+          current.layer.id,
+          current.frameOnly,
+        )
+      } catch (failure) {
+        current.blocked = true
+        notice.value = failure instanceof Error ? failure.message : String(failure)
+        return
+      }
+    }
     current.moving = true
-    canvas.value?.setPointerCapture(event.pointerId)
-    preview.value.x = Math.round(current.layer.x + deltaX)
-    preview.value.y = Math.round(current.layer.y + deltaY)
+    if (event.buttons & 1) canvas.value?.setPointerCapture(event.pointerId)
+    const horizontal = Math.abs(deltaX) >= Math.abs(deltaY)
+    preview.value.x = current.layer.x + (event.shiftKey && !horizontal ? 0 : Math.round(deltaX))
+    preview.value.y = current.layer.y + (event.shiftKey && horizontal ? 0 : Math.round(deltaY))
+  }
+}
+
+async function translate(
+  pageId: string,
+  id: string,
+  ids: Set<string>,
+  dx: number,
+  dy: number,
+  frameOnly = false,
+) {
+  const pending = { ids, dx, dy }
+  pendingMoves.value = [...pendingMoves.value, pending]
+  await execute({ type: 'layer.translate', pageId, id, dx, dy, frameOnly })
+  pendingMoves.value = pendingMoves.value.filter((entry) => entry !== pending)
+}
+
+function nudge(dx: number, dy: number) {
+  const layer = selected.value
+  const paper = page.value
+  if (
+    !layer ||
+    !paper ||
+    gesture.value ||
+    editingText.value ||
+    composition.templatePreview ||
+    locked.value
+  )
+    return
+  if (session.value && draft.value) {
+    draft.value.x += dx
+    draft.value.y += dy
+    return
+  }
+  try {
+    const ids = translationTargets(paper.layers, layer.id)
+    void translate(paper.id, layer.id, ids, dx, dy)
+  } catch (failure) {
+    notice.value = failure instanceof Error ? failure.message : String(failure)
   }
 }
 
 async function up(event: PointerEvent): Promise<void> {
+  if (event.pointerId !== gesture.value?.pointerId) return
   flushMove()
   const current = gesture.value
+  if (current && ['lettering', 'create', 'knife', 'move'].includes(current.mode)) applyMove(event)
   const result = preview.value
   if (!current) {
     return
   }
   gesture.value = undefined
+  clickTarget = undefined
+  window.chiyo.setEditing(false)
   gutterLayers.value = undefined
   if (canvas.value?.hasPointerCapture(event.pointerId)) {
     canvas.value.releasePointerCapture(event.pointerId)
   }
 
+  if (current.mode === 'lettering') {
+    preview.value = undefined
+    if (result && page.value?.id === current.pageId) {
+      const click =
+        current.pointerStart &&
+        Math.hypot(
+          event.clientX - current.pointerStart[0],
+          event.clientY - current.pointerStart[1],
+        ) <= 4
+      editLettering(
+        event.altKey ? result : attachLettering(page.value, result),
+        true,
+        undefined,
+        !!click,
+      )
+    }
+    return
+  }
+
   if (session.value && result) {
     draft.value = result
     preview.value = undefined
-    window.chiyo.setEditing(false)
     return
   }
   if (current.mode === 'annotate' && page.value) {
@@ -994,7 +1047,6 @@ async function up(event: PointerEvent): Promise<void> {
       await createAnnotationAt(current.startX, current.startY, { mode: 'local', shape: 'circle' })
     }
     emit('update:tool', 'select')
-    window.chiyo.setEditing(false)
     return
   }
 
@@ -1012,12 +1064,10 @@ async function up(event: PointerEvent): Promise<void> {
         },
         current.revision,
       )
-    window.chiyo.setEditing(false)
     return
   }
   if (!result || !current.layer) {
     preview.value = undefined
-    window.chiyo.setEditing(false)
     return
   }
 
@@ -1039,23 +1089,19 @@ async function up(event: PointerEvent): Promise<void> {
     emit('update:tool', 'select')
   } else if (current.mode === 'knife' && current.end) {
     const from: Point = [current.startX, current.startY]
-    await run(async () => {
-      splitPanel(current.layer!, from, current.end!, props.splitGap)
-      await execute({
-        type: 'panel.split',
-        pageId: current.pageId,
-        id: current.layer!.id,
-        newPanelId: crypto.randomUUID(),
-        from,
-        to: current.end!,
-        gap: props.splitGap,
-        childIds: Object.fromEntries(
-          (page.value?.layers ?? [])
-            .filter((entry) => entry.parentId === current.layer!.id)
-            .map((entry) => [entry.id, crypto.randomUUID()]),
-        ),
+    const paper = page.value
+    const panel = current.layer
+    const to = current.end
+    if (paper && paper.id === current.pageId && Math.hypot(to[0] - from[0], to[1] - from[1]) >= 8) {
+      await run(async () => {
+        splitPanel(panel, from, to, props.splitGap)
+        const direction = (state.value?.project.binding ?? defaultBinding).direction
+        await execute(
+          splitAction(paper, panel, from, to, props.splitGap, direction),
+          current.revision,
+        )
       })
-    })
+    }
   } else if (current.mode === 'handle') {
     if (JSON.stringify(current.layer) !== JSON.stringify(result)) {
       await execute({
@@ -1074,82 +1120,60 @@ async function up(event: PointerEvent): Promise<void> {
         },
       })
     }
-  } else if (current.mode === 'draw' || current.mode === 'create') {
-    if (current.mode === 'draw') {
-      const xs = result.points.map((entry) => entry[0])
-      const ys = result.points.map((entry) => entry[1])
-      result.x = Math.min(...xs)
-      result.y = Math.min(...ys)
-      result.width = Math.max(8, Math.max(...xs) - result.x)
-      result.height = Math.max(8, Math.max(...ys) - result.y)
-      result.points = result.points.map(([x, y]) => [x - result.x, y - result.y])
+  } else if (current.mode === 'create') {
+    if (
+      current.end &&
+      current.pointerStart &&
+      page.value?.id === current.pageId &&
+      state.value &&
+      Math.hypot(event.clientX - current.pointerStart[0], event.clientY - current.pointerStart[1]) >
+        4 &&
+      Math.abs(current.end[0] - current.startX) >= 8 &&
+      Math.abs(current.end[1] - current.startY) >= 8
+    ) {
+      await execute(
+        createFrameAction(page.value, result, state.value.project.assets),
+        current.revision,
+      )
+      if (!error.value && !gesture.value && props.tool === 'panel') emit('update:tool', 'select')
     }
-    const draftAsset =
-      current.mode === 'create' && page.value?.approvedDraft
-        ? state.value?.project.assets.find((a) => a.id === page.value?.approvedDraft?.assetId)
-        : undefined
-    if (draftAsset && page.value) {
-      const left = Math.max(
-        0,
-        Math.min(draftAsset.width - 8, (result.x / page.value.width) * draftAsset.width),
-      )
-      const top = Math.max(
-        0,
-        Math.min(draftAsset.height - 8, (result.y / page.value.height) * draftAsset.height),
-      )
-      const right = Math.max(
-        left + 8,
-        Math.min(
-          draftAsset.width,
-          ((result.x + result.width) / page.value.width) * draftAsset.width,
-        ),
-      )
-      const bottom = Math.max(
-        top + 8,
-        Math.min(
-          draftAsset.height,
-          ((result.y + result.height) / page.value.height) * draftAsset.height,
-        ),
-      )
-      const frame = draftFrame(
-        [
-          [left, top],
-          [right, top],
-          [right, bottom],
-          [left, bottom],
-        ],
-        crypto.randomUUID(),
-      )
-      await execute({
-        type: 'draft.cut',
-        pageId: current.pageId,
-        panelId: crypto.randomUUID(),
-        frame,
-      })
+  } else if (current.mode === 'move') {
+    const dx = result.x - current.layer.x
+    const dy = result.y - current.layer.y
+    const id = result.id
+    preview.value = undefined
+    if (current.movingIds && (dx || dy)) {
+      await translate(current.pageId, id, current.movingIds, dx, dy, current.frameOnly)
     } else {
-      await execute({ type: 'layer.add', pageId: current.pageId, layer: result })
+      if (id !== selected.value?.id)
+        await execute(() =>
+          page.value?.id === current.pageId && selected.value?.id !== id
+            ? { type: 'selection.set', id }
+            : undefined,
+        )
     }
-    if (current.mode === 'create') {
-      emit('update:tool', 'select')
-    }
+    return
   } else if (JSON.stringify(current.layer) !== JSON.stringify(result)) {
     await execute({
       type: 'layer.update',
       pageId: current.pageId,
       id: result.id,
-      patch: current.mode.startsWith('frame-')
-        ? { sourceCrop: result.sourceCrop, followArtVersion: false }
-        : { x: result.x, y: result.y, width: result.width, height: result.height },
+      patch: { x: result.x, y: result.y, width: result.width, height: result.height },
     })
   }
-  preview.value = undefined
-  window.chiyo.setEditing(false)
+  if (preview.value === result) preview.value = undefined
 }
 
 function cancel(): void {
   cancelAnimationFrame(moveFrame)
   moveFrame = 0
   pendingMove = undefined
+  const pointerId = gesture.value?.pointerId
+  if (pointerId !== undefined) {
+    if (clickTarget?.hasPointerCapture(pointerId)) clickTarget.releasePointerCapture(pointerId)
+    if (canvas.value?.hasPointerCapture(pointerId)) canvas.value.releasePointerCapture(pointerId)
+  }
+  clickTarget = undefined
   window.chiyo.setEditing(false)
   gesture.value = undefined
   gutterLayers.value = undefined
@@ -1157,6 +1181,7 @@ function cancel(): void {
 }
 
 function cancelGesture(): boolean {
+  if (paperRegion.value?.cancel()) return true
   if (annotationOverlay.value?.cancelGesture()) return true
   if (!gesture.value) {
     return false
@@ -1166,6 +1191,7 @@ function cancelGesture(): boolean {
 }
 
 onMounted(() => {
+  window.addEventListener('blur', cancelGesture)
   window.chiyoFrontendError = () => error.value
   window.chiyoCanvasPoints = (points) => {
     const matrix = canvas.value?.getScreenCTM()
@@ -1190,12 +1216,20 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('blur', cancelGesture)
   endTransform()
   cancel()
   delete (window as Partial<Window>).chiyoCanvasPoints
 })
 
 defineExpose({
+  nudge,
+  editLettering,
+  editingText,
+  activeGesture: computed(
+    () => !!gesture.value || !!editingText.value || !!paperRegion.value?.drawing,
+  ),
+  drawingFrame: computed(() => (gesture.value?.mode === 'create' ? preview.value : undefined)),
   presetHit,
   clearPreset,
   cancelGesture,
@@ -1234,7 +1268,7 @@ defineExpose({
         @pointerdown="down($event)"
         @pointermove="move"
         @pointerup="up"
-        @pointercancel="cancel"
+        @pointercancel="gesture?.pointerId === $event.pointerId && cancel()"
       >
         <rect
           :width="page.width"
@@ -1248,16 +1282,16 @@ defineExpose({
           @down="down"
         />
         <rect
-          v-if="showGuides"
+          v-if="showGuides || tool === 'panel'"
           data-editor-only="true"
           :x="page.margin"
           :y="page.margin"
           :width="page.width - page.margin * 2"
           :height="page.height - page.margin * 2"
           fill="none"
-          stroke="#d49ca6"
-          stroke-width="1"
-          stroke-dasharray="8 8"
+          stroke="#888"
+          :stroke-width="1 / interactionZoom"
+          :stroke-dasharray="`${4 / interactionZoom} ${4 / interactionZoom}`"
           pointer-events="none"
         />
         <rect
@@ -1296,24 +1330,66 @@ defineExpose({
             vector-effect="non-scaling-stroke"
           />
         </g>
+        <g
+          v-if="gesture?.mode === 'create' && preview"
+          data-editor-only="true"
+          pointer-events="none"
+        >
+          <g
+            v-if="snappedFrame"
+            stroke="#777"
+            :stroke-width="1 / interactionZoom"
+            :stroke-dasharray="`${3 / interactionZoom} ${3 / interactionZoom}`"
+          >
+            <line
+              v-for="x in snappedFrame.x"
+              :key="'x' + x"
+              :x1="x"
+              :x2="x"
+              y1="0"
+              :y2="page.height"
+            />
+            <line
+              v-for="y in snappedFrame.y"
+              :key="'y' + y"
+              :y1="y"
+              :y2="y"
+              x1="0"
+              :x2="page.width"
+            />
+          </g>
+          <rect
+            :x="preview.x"
+            :y="preview.y"
+            :width="preview.width"
+            :height="preview.height"
+            fill="#8882"
+            stroke="#303030"
+            :stroke-width="Math.max(1 / interactionZoom, preview.strokeWidth)"
+          />
+        </g>
         <LayerVisual
-          v-if="preview && (gesture?.mode === 'create' || gesture?.mode === 'draw')"
+          v-if="preview && gesture?.mode === 'lettering'"
           :layer="preview"
           data-editor-only="true"
+        />
+        <rect
+          v-if="gesture?.mode === 'lettering' && preview?.kind === 'text'"
+          data-editor-only="true"
+          :x="preview.x"
+          :y="preview.y"
+          :width="preview.width"
+          :height="preview.height"
+          stroke="var(--board-selection)"
+          :stroke-width="1 / interactionZoom"
+          fill="none"
+          pointer-events="none"
         />
         <LayerVisual
           v-if="selectedDraft && selectedDraft.visible"
           :layer="selectedDraft"
           data-editor-only="true"
           pointer-events="none"
-        />
-        <RegionOverlay
-          v-if="selection?.kind === 'image' && activeRegion"
-          :layer="selection"
-          :points="activeRegion.points"
-          :holes="activeRegion.holes"
-          :inverted="activeRegion.inverted"
-          :zoom="interactionZoom"
         />
         <g
           v-if="tool === 'select' && !composition.transforming && !composition.templatePreview"
@@ -1337,9 +1413,9 @@ defineExpose({
           data-editor-only="true"
           :width="page.width"
           :height="page.height"
-          fill="#e87ca014"
-          stroke="#e87ca0"
-          :stroke-width="5 / interactionZoom"
+          fill="#94949414"
+          stroke="var(--board-selection)"
+          :stroke-width="1.5 / interactionZoom"
           pointer-events="none"
         />
         <polygon
@@ -1347,9 +1423,9 @@ defineExpose({
           data-editor-only="true"
           :transform="`translate(${dropPanel.x} ${dropPanel.y}) rotate(${dropPanel.rotation} ${dropPanel.width / 2} ${dropPanel.height / 2})`"
           :points="panelPoints(dropPanel)"
-          fill="#e87ca018"
-          stroke="#e87ca0"
-          :stroke-width="3 / interactionZoom"
+          fill="#94949418"
+          stroke="var(--board-selection)"
+          :stroke-width="1.5 / interactionZoom"
           pointer-events="none"
         />
         <ShapeHandles
@@ -1374,9 +1450,9 @@ defineExpose({
           :y="Math.min(gesture.startY, gesture.end[1])"
           :width="Math.max(2, Math.abs(gesture.end[0] - gesture.startX))"
           :height="Math.max(2, Math.abs(gesture.end[1] - gesture.startY))"
-          fill="#e87ca0"
+          fill="var(--board-selection)"
           fill-opacity="0.2"
-          stroke="#e87ca0"
+          stroke="var(--board-selection)"
           :stroke-width="2 / interactionZoom"
           :stroke-dasharray="`${6 / interactionZoom} ${4 / interactionZoom}`"
           pointer-events="none"
@@ -1392,7 +1468,7 @@ defineExpose({
             :points="pts"
             :transform="`translate(${gesture.layer!.x} ${gesture.layer!.y}) rotate(${gesture.layer!.rotation} ${gesture.layer!.width / 2} ${gesture.layer!.height / 2})`"
             fill="none"
-            stroke="#db7690"
+            stroke="#767676"
             :stroke-width="1 / interactionZoom"
           />
           <line
@@ -1409,7 +1485,7 @@ defineExpose({
             :y1="gesture.startY"
             :x2="gesture.end[0]"
             :y2="gesture.end[1]"
-            stroke="#d86c93"
+            stroke="#595959"
             :stroke-width="1.5 / interactionZoom"
             :stroke-dasharray="`${5 / interactionZoom} ${5 / interactionZoom}`"
           />
@@ -1418,6 +1494,7 @@ defineExpose({
           v-if="
             selection &&
             selectionBounds &&
+            !editingText &&
             isLayerVisible(layers, selection) &&
             (tool === 'select' || (tool === 'nodes' && locked)) &&
             !composition.templatePreview
@@ -1425,43 +1502,16 @@ defineExpose({
           :transform="`translate(${selection.x} ${selection.y}) rotate(${selection.rotation} ${selection.width / 2} ${selection.height / 2})`"
           data-editor-only="true"
           fill="none"
-          :stroke="locked ? '#b999a6' : '#e87ca0'"
-          :stroke-width="1.25 / interactionZoom"
+          stroke="var(--layer-selection)"
+          :stroke-width="1.75 / interactionZoom"
           pointer-events="none"
         >
-          <polygon
-            v-if="!composition.transforming && selection.kind === 'panel'"
-            :points="panelPoints(selection)"
-          />
-          <path
-            v-else-if="!composition.transforming && selection.kind === 'balloon'"
-            :d="dialoguePath(selection)"
-          />
-          <path
-            v-else-if="
-              !composition.transforming &&
-              selection.kind === 'effect' &&
-              selection.effect === 'action'
-            "
-            :d="
-              motionPath(
-                selection.motion ?? defaultMotion(),
-                selection.width,
-                selection.height,
-                selection.strokeWidth,
-              )
-            "
-          />
-          <rect
-            v-else-if="inkBounds && !composition.transforming"
-            :x="inkBounds.x"
-            :y="inkBounds.y"
-            :width="inkBounds.width"
-            :height="inkBounds.height"
-          />
-          <polyline
-            v-else-if="!composition.transforming && selection.kind === 'stroke'"
-            :points="selection.points.map((p) => p.join(',')).join(' ')"
+          <LayerOutline
+            v-if="!composition.transforming"
+            :page="page"
+            :layer="selection"
+            :zoom="interactionZoom"
+            :ink="inkBounds"
           />
           <rect
             v-else
@@ -1504,7 +1554,7 @@ defineExpose({
               :width="10 / interactionZoom"
               :height="10 / interactionZoom"
               fill="#ffffff"
-              stroke="#db7690"
+              stroke="var(--layer-selection-edge)"
               :stroke-width="1.2 / interactionZoom"
               :style="{ cursor: handle.cursor }"
               @pointerdown="beginVisibleResize($event, selection, handle.id)"
@@ -1516,9 +1566,9 @@ defineExpose({
           data-editor-only="true"
           aria-label="分镜模板预览"
           pointer-events="none"
-          fill="#ff76ad"
+          fill="#888"
           fill-opacity="0.07"
-          stroke="#ff67a5"
+          stroke="var(--board-selection)"
           :stroke-width="2 / interactionZoom"
         >
           <polygon
@@ -1545,71 +1595,35 @@ defineExpose({
           :layer="selection"
           :zoom="interactionZoom"
         />
-        <g
-          v-if="editingText && editedBalloon && inputBox"
-          data-editor-only="true"
-          :transform="`translate(${editedBalloon.x} ${editedBalloon.y}) rotate(${editedBalloon.rotation} ${editedBalloon.width / 2} ${editedBalloon.height / 2})`"
-        >
-          <foreignObject
-            :x="inputBox.x"
-            :y="inputBox.y"
-            :width="Math.max(inputBox.size, inputBox.usableWidth)"
-            :height="inputBox.inputHeight"
-          >
-            <textarea
-              ref="dialogueInput"
-              v-model="editingText.text"
-              class="canvas-dialogue-input"
-              aria-label="原地编辑对白"
-              maxlength="10000"
-              spellcheck="false"
-              :style="{
-                fontFamily: fontFamily(editedBalloon.fontFamily),
-                fontWeight: fontWeight(editedBalloon),
-                fontSize: inputBox.size + 'px',
-                lineHeight: inputBox.lineHeight + 'px',
-                letterSpacing: (editedBalloon.letterSpacing ?? 0) + 'px',
-                paddingBlockStart: inputBox.blockPadding + 'px',
-                textAlign: editedBalloon.vertical ? 'start' : 'center',
-                writingMode: editedBalloon.vertical ? 'vertical-rl' : 'horizontal-tb',
-              }"
-              @keydown.stop="dialogueKey"
-              @keyup.stop
-              @pointerdown.stop
-              @pointerup.stop
-              @pointermove.stop
-              @dblclick.stop
-              @click.stop
-              @contextmenu.stop
-              @blur="finishText(true)"
-            />
-          </foreignObject>
-        </g>
+        <PaperRegion
+          v-if="
+            selection?.kind === 'image' &&
+            isLayerVisible(page.layers, selection) &&
+            (isRegionTool(tool) || activeRegion)
+          "
+          :key="selection.id"
+          ref="paperRegion"
+          :layer="selection"
+          :paper="page"
+          :tool="isRegionTool(tool) && !locked && !composition.templatePreview ? tool : undefined"
+          :zoom="interactionZoom"
+        />
       </svg>
+      <CanvasLettering
+        v-if="editingText && canvas"
+        v-model="editingText"
+        :canvas="canvas"
+        :toolbar="toolbarHost"
+        :position="textIndex"
+        :count="textTargets.length"
+        :zoom="interactionZoom"
+        @finish="finishText"
+      />
     </div>
   </div>
 </template>
 
 <style scoped lang="less">
-.canvas-dialogue-input {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  resize: none;
-  scrollbar-width: none;
-  line-break: strict;
-  color: #171717;
-  background: white;
-  border: 1px solid var(--accent);
-  border-radius: 2px;
-}
-
-.canvas-dialogue-input:focus {
-  border-color: var(--accent);
-}
-
 .gutter-guide {
   stroke: transparent;
   pointer-events: stroke;
@@ -1617,7 +1631,7 @@ defineExpose({
 }
 
 .gutter-guide:hover {
-  stroke: #db769088;
+  stroke: #80808080;
 }
 
 .embedded-viewport {

@@ -150,7 +150,7 @@ export async function renderPrintPage(
         (view === 'sample-art' ||
           view === 'sample-final' ||
           page.printRenderer === 'software-v1' ||
-          page.layers.some((l) => l.sceneCamera || l.screenPhoto))
+          page.layers.some((l) => l.sceneCamera || l.screenPhoto || l.surfaceText))
       const ctx = output.getContext('2d', software ? { willReadFrequently: true } : undefined)!
       if (extended) {
         ctx.fillStyle = '#fff'

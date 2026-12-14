@@ -34,6 +34,7 @@ export function makeAdoptAction(
       rotation: panel.rotation,
       parentId: panel.id,
       folderId: panel.folderId,
+      grayscale: true,
       strokeWidth: 0,
     }),
   }

@@ -9,18 +9,24 @@ import {
   Camera,
   ScanLine,
   CircleCheck,
-  Eraser,
   Layers3,
+  Lasso,
+  ListOrdered,
   MapPin,
   MessageCircle,
   MousePointer2,
   PanelsTopLeft,
-  PenLine,
   Scissors,
   Spline,
   Type,
+  X,
 } from 'lucide-vue-next'
-import { isLayerLocked } from '../../../shared/layers'
+import {
+  isLayerLocked,
+  isLayerVisible,
+  linkedOriginal,
+  visiblePrintLayers,
+} from '../../../shared/layers'
 import { defaultBinding } from '../../../shared/book-spreads'
 import { findCanvasBoard } from '../../../shared/board'
 import type { Page } from '../../../shared/model'
@@ -31,9 +37,13 @@ import {
   openCompositionEditor,
   type CompositionTool,
 } from '../board/composition-context'
-import { imageSize, limitCoordinate, pasteOffset } from '../board/geometry'
-import { renameRequest } from '../context-menu'
+import { imageSize, limitCoordinate, pagePixelScale, pasteOffset } from '../board/geometry'
+import { createFrameAction, newFrame } from '../board/panel-drawing'
+import { regionMode, regionReady, removeRegion, startRegion } from '../board/use-art-region'
+import { contextMenu, renameRequest } from '../context-menu'
 import {
+  activeRegion,
+  activeRegionId,
   deleteSelection,
   error,
   execute,
@@ -51,6 +61,11 @@ import BoardPopover from '../board/BoardPopover.vue'
 import CompositionCreateTools from './CompositionCreateTools.vue'
 import StoryboardTechniquePicker from './StoryboardTechniquePicker.vue'
 import ScriptPlacement from './ScriptPlacement.vue'
+import PanelSplitBar from './PanelSplitBar.vue'
+import PanelOrderDialog from './PanelOrderDialog.vue'
+import ImageFramingDialog from './ImageFramingDialog.vue'
+import InkRepairDialog from './InkRepairDialog.vue'
+import RegionBar from './RegionBar.vue'
 import { placeScriptLine, scriptLineMime } from '../board/script-placement'
 import PrintPage from './PrintPage.vue'
 import PageCanvas from './PageCanvas.vue'
@@ -139,17 +154,61 @@ function toggleStoryboardGuides() {
   storyboardGuides.value = !storyboardGuides.value
   more.value = undefined
 }
+const visiblePanels = computed(() =>
+  page.value ? visiblePrintLayers(page.value).filter((l) => l.kind === 'panel') : [],
+)
+const canOrder = computed(
+  () =>
+    !state.value?.busy &&
+    !composition.transforming &&
+    !composition.templatePreview &&
+    !splitBar.value?.division &&
+    visiblePanels.value.length > 0,
+)
+function orderPanels() {
+  if (!canOrder.value) return
+  more.value = undefined
+  composition.orderingPanels = true
+}
+function closeOrder() {
+  composition.orderingPanels = false
+  root.value?.focus({ preventScroll: true })
+}
+const framing = computed(() => {
+  if (!composition.framingId || page.value?.id !== props.pageId) return
+  const hit = page.value.layers.find((entry) => entry.id === composition.framingId)
+  if (hit?.kind !== 'image' || !hit.parentId) return
+  const target = linkedOriginal(page.value.layers, hit) ?? hit
+  const panel = page.value.layers.find(
+    (entry) => entry.id === target.parentId && entry.kind === 'panel',
+  )
+  const asset = state.value?.project.assets.find((entry) => entry.id === target.assetId)
+  return panel && asset ? { layer: target, panel, asset } : undefined
+})
+function closeFraming() {
+  composition.framingId = undefined
+  root.value?.focus({ preventScroll: true })
+}
+watch(framing, (value, previous) => {
+  if (!value && previous && composition.framingId) closeFraming()
+})
 const root = ref<HTMLElement>()
 const canvas = ref<InstanceType<typeof PageCanvas>>()
+const splitBar = ref<InstanceType<typeof PanelSplitBar>>()
 const pageIsActive = computed(() => page.value?.id === props.pageId)
+watch(
+  () => !!canvas.value?.activeGesture || !!splitBar.value?.division,
+  (active) => {
+    if (composition.pageId === props.pageId) composition.activeGesture = active
+  },
+)
 const layer = computed(() => (pageIsActive.value ? selected.value : undefined))
 const locked = computed(
   () => !!(layer.value && page.value && isLayerLocked(page.value.layers, layer.value)),
 )
 const activePanel = computed(() =>
-  page.value?.layers.find(
-    (item) =>
-      item.kind === 'panel' && (item.id === layer.value?.id || item.id === layer.value?.parentId),
+  visiblePanels.value.find(
+    (item) => item.id === layer.value?.id || item.id === layer.value?.parentId,
   ),
 )
 const techniquePicker = ref<InstanceType<typeof StoryboardTechniquePicker>>()
@@ -224,6 +283,7 @@ async function applyTechnique(request: {
       await execute(
         {
           type: 'page.add',
+          draftOf: source.adopted === false && !source.variantGroupId ? 'standalone' : source.id,
           page: next,
           anchor: { id: source.id, side: 'after' },
           boardPlacement: {
@@ -270,7 +330,7 @@ const zoom = computed(() => {
   if (!page.value) {
     return 1
   }
-  return Math.min((props.width - 2) / page.value.width, (props.height - 2) / page.value.height)
+  return pagePixelScale(props, page.value)
 })
 
 const tools = [
@@ -280,13 +340,13 @@ const tools = [
   { id: 'nodes', key: 'n', label: '调整节点', icon: Spline },
   { id: 'balloon', key: 'b', label: '气泡', icon: MessageCircle },
   { id: 'text', key: 't', label: '文字', icon: Type },
-  { id: 'pen', key: 'p', label: '黑笔', icon: PenLine },
-  { id: 'white', key: 'e', label: '白笔', icon: Eraser },
+  { id: 'region', key: 'l', label: '圈选修稿', icon: Lasso },
   { id: 'annotate', key: 'a', label: '批注', icon: MapPin },
 ] as const
 
 const availableTools = computed(() =>
   tools.filter((entry) => {
+    if (entry.id === 'region') return regionReady.value
     if (entry.id === 'knife') {
       return !!activePanel.value
     }
@@ -302,7 +362,12 @@ const availableTools = computed(() =>
   }),
 )
 
-watch(availableTools, (entries) => {
+watch([availableTools, () => composition.tool, activeRegion], ([entries]) => {
+  if (regionMode.value && regionReady.value) {
+    if (composition.tool === 'region-erase' && (!activeRegion.value || activeRegion.value.inverted))
+      composition.tool = 'region'
+    return
+  }
   if (
     (composition.tool === 'breakout' && layer.value?.kind === 'image' && layer.value.parentId) ||
     (composition.tool === 'tone-mask' &&
@@ -313,6 +378,15 @@ watch(availableTools, (entries) => {
   }
   if (!entries.some((entry) => entry.id === composition.tool)) {
     composition.tool = 'select'
+  }
+})
+
+watch(regionMode, (on) => {
+  if (!pageIsActive.value) return
+  if (on) {
+    void nextTick(() => root.value?.focus({ preventScroll: true }))
+  } else {
+    activeRegionId.value = undefined
   }
 })
 
@@ -331,8 +405,44 @@ function chooseTool(id: CompositionTool): void {
   more.value = undefined
   canvas.value?.endTransform()
   canvas.value?.cancelGesture()
-  composition.tool = id
+  if (id === 'region') startRegion()
+  else composition.tool = id
   root.value?.focus({ preventScroll: true })
+}
+
+const repairAsset = computed(() =>
+  regionReady.value && regionMode.value && activeRegion.value && !activeRegion.value.inverted
+    ? state.value?.project.assets.find((a) => a.id === layer.value?.assetId)
+    : undefined,
+)
+const repairing = ref(false)
+watch([() => repairAsset.value?.id, () => activeRegion.value?.id, () => layer.value?.id], () => {
+  repairing.value = false
+})
+const canFramePage = computed(
+  () =>
+    page.value &&
+    !page.value.layers.some((entry) => entry.kind === 'panel') &&
+    Math.min(page.value.width, page.value.height) - 2 * page.value.margin >= 8,
+)
+async function framePage() {
+  const paper = page.value
+  if (
+    !canFramePage.value ||
+    !paper ||
+    !state.value ||
+    state.value.busy ||
+    canvas.value?.drawingFrame
+  )
+    return
+  const { margin, width, height } = paper
+  const frame = newFrame(paper, [margin, margin], width - margin * 2, height - margin * 2)
+  frame.readingOrder = 1
+  await execute(
+    createFrameAction(paper, frame, state.value.project.assets),
+    state.value.project.revision,
+  )
+  if (!error.value && paper.id === composition.pageId) chooseTool('select')
 }
 
 function handleKey(event: KeyboardEvent): void {
@@ -347,15 +457,15 @@ function handleKey(event: KeyboardEvent): void {
     event.stopPropagation()
     if (composition.templatePreview) composition.templatePreview = undefined
     else if (composition.transforming) canvas.value?.endTransform()
-    else if (!typing && ['nodes', 'breakout', 'tone-mask'].includes(composition.tool))
-      chooseTool('select')
+    else if (canvas.value?.cancelGesture()) return
+    else if (!typing && composition.tool !== 'select') chooseTool('select')
     else if (typing) {
       if (target instanceof HTMLInputElement && target.type === 'number') {
         target.value = String(composition.splitGap)
       }
       target.blur()
       root.value?.focus({ preventScroll: true })
-    } else if (!canvas.value?.cancelGesture()) {
+    } else {
       if (composition.focusMode) emit('focusMode')
       else emit('close')
     }
@@ -365,6 +475,48 @@ function handleKey(event: KeyboardEvent): void {
     return
   }
   const key = event.key.toLowerCase()
+  if (regionMode.value && key === 'l' && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat && !canvas.value?.activeGesture) chooseTool('select')
+    return
+  }
+  if (regionMode.value && (event.key === 'Delete' || event.key === 'Backspace')) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) void removeRegion()
+    return
+  }
+  if (regionMode.value && canvas.value?.activeGesture) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  if (
+    repairAsset.value &&
+    key === 'enter' &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !target.closest('button, [role="combobox"]')
+  ) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat && !composition.activeGesture) repairing.value = true
+    return
+  }
+  if (composition.tool === 'panel' && key === 'enter' && !target.closest('button')) {
+    event.preventDefault()
+    event.stopPropagation()
+    void framePage()
+    return
+  }
+  if (composition.tool === 'knife' && key === 'enter' && !target.closest('button')) {
+    event.preventDefault()
+    event.stopPropagation()
+    void splitBar.value?.confirm()
+    return
+  }
+  if (splitBar.value?.division && !['v', 'k'].includes(key)) return
   if (composition.transforming && key === 'enter') {
     event.preventDefault()
     event.stopPropagation()
@@ -391,6 +543,43 @@ function handleKey(event: KeyboardEvent): void {
     }
     return
   }
+  if (
+    key === 'c' &&
+    !event.repeat &&
+    !composition.transforming &&
+    !composition.templatePreview &&
+    page.value &&
+    layer.value?.kind === 'image' &&
+    layer.value.parentId &&
+    layer.value.assetId &&
+    !locked.value &&
+    isLayerVisible(page.value.layers, layer.value)
+  ) {
+    event.preventDefault()
+    event.stopPropagation()
+    composition.framingId = layer.value.id
+    return
+  }
+  if (key === 'r' && canOrder.value && !event.repeat) {
+    event.preventDefault()
+    event.stopPropagation()
+    orderPanels()
+    return
+  }
+  if (
+    composition.tool === 'select' &&
+    layer.value &&
+    /^Arrow(Left|Right|Up|Down)$/u.test(event.key)
+  ) {
+    event.preventDefault()
+    event.stopPropagation()
+    const step = event.shiftKey ? 10 : 1
+    canvas.value?.nudge(
+      (Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft')) * step,
+      (Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp')) * step,
+    )
+    return
+  }
   if (event.key === 'F2' && layer.value && !locked.value) {
     event.preventDefault()
     event.stopPropagation()
@@ -398,6 +587,18 @@ function handleKey(event: KeyboardEvent): void {
       emit('toggleLayers')
     }
     renameRequest.value = layer.value.id
+    return
+  }
+  if (
+    event.key === 'Enter' &&
+    !target.closest('button') &&
+    layer.value &&
+    ['balloon', 'text'].includes(layer.value.kind) &&
+    !locked.value
+  ) {
+    event.preventDefault()
+    event.stopPropagation()
+    canvas.value?.editLettering(layer.value)
     return
   }
   if (['Delete', 'Backspace'].includes(event.key) && (layer.value || selectedAnnotation.value)) {
@@ -415,26 +616,41 @@ function handleKey(event: KeyboardEvent): void {
 }
 
 function inspect(kind: 'text' | 'annotation', id: string) {
-  composition.inspectorHidden = false
   composition.inspectorFocus = { kind, id }
 }
 // The sidebar and teleported toolbar share the active canvas transaction.
 function sessionKey(e: KeyboardEvent) {
-  if (!pageIsActive.value || e.isComposing || e.keyCode === 229) return
-  const el = e.target as HTMLElement
-  if (!(
-    el === document.body ||
-    el.closest('.composition-sidebar, .board-composition-editor, .composition-controls')
-  ))
+  if (
+    !pageIsActive.value ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.keyCode === 229 ||
+    contextMenu.value
+  )
     return
+  const el = e.target as HTMLElement
+  if (el.closest('dialog, [role="combobox"][aria-expanded="true"]')) return
+  const outsidePaper = el === document.body || !!el.closest('.composition-sidebar')
+  if (!outsidePaper && !el.closest('.board-composition-editor, .composition-controls')) return
+  const key = e.key.toLowerCase()
+  // Applying a repair removes the button that opened the dialog. Chromium
+  // may leave focus on the body, as it also does after saving an edit.
+  if (outsidePaper) {
+    if (!root.value?.getClientRects().length || document.querySelector('dialog[open]')) return
+    if (
+      !e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      (key === 'c' || key === 'r' || tools.some((entry) => entry.key === key))
+    ) {
+      handleKey(e)
+      return
+    }
+  }
   const escape =
     e.key === 'Escape' &&
-    (composition.templatePreview ||
-      composition.transforming ||
-      composition.tool === 'nodes' ||
-      composition.tool === 'breakout' ||
-      composition.tool === 'tone-mask')
-  const shortcut = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't'
+    (composition.templatePreview || composition.transforming || composition.tool !== 'select')
+  const shortcut = (e.ctrlKey || e.metaKey) && key === 't'
   if (escape || shortcut || (composition.transforming && e.key === 'Enter')) handleKey(e)
 }
 function dragOver(event: DragEvent): void {
@@ -455,7 +671,14 @@ function dropAsset(event: DragEvent): void {
     canvas.value?.hoverAsset()
     try {
       const data: unknown = JSON.parse(script)
-      if (!Array.isArray(data) || data[0] !== props.pageId || typeof data[1] !== 'number' || !hit) {
+      if (
+        !Array.isArray(data) ||
+        data[0] !== props.pageId ||
+        typeof data[1] !== 'number' ||
+        data[2] !== state.value?.project.revision ||
+        !hit
+      ) {
+        notice.value = !hit ? '请将台词拖到画格内' : '剧本已变更，请重新选择台词'
         return
       }
       void placeScriptLine(data[1], hit, canvas.value?.point(event))
@@ -529,14 +752,38 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
       class="composition-artwork"
       :zoom="zoom"
       :board-zoom="boardZoom"
+      :toolbar-host="toolbarHost"
       :show-guides="composition.showGuides"
       :storyboard-guides="storyboardGuides"
       :split-gap="composition.splitGap"
+      :division="splitBar?.division"
       @inspect="inspect"
     />
 
-    <Teleport to="body"
-      ><aside
+    <Teleport to="body">
+      <InkRepairDialog
+        v-if="repairing && repairAsset && activeRegion && layer"
+        :key="activeRegion.id"
+        :page-id="pageId"
+        :layer="layer"
+        :asset="repairAsset"
+        :region="activeRegion"
+        @close="repairing = false" />
+      <ImageFramingDialog
+        v-if="framing && page && state"
+        :key="framing.layer.id"
+        v-bind="framing"
+        :page="page"
+        :assets="state.project.assets"
+        @close="closeFraming" />
+      <PanelOrderDialog
+        v-if="composition.orderingPanels && page && state"
+        :page="page"
+        :direction="readDirection"
+        :assets="state.project.assets"
+        :initial-id="activePanel?.id"
+        @close="closeOrder" />
+      <aside
         v-if="composition.focusMode && valueCheck && page"
         class="value-check"
       >
@@ -555,7 +802,58 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
       v-if="toolbarHost"
       :to="toolbarHost"
     >
+      <RegionBar
+        v-if="regionMode && regionReady"
+        @repair="repairing = true"
+        @close="chooseTool('select')"
+        @keydown="handleKey"
+      />
+      <PanelSplitBar
+        v-if="composition.tool === 'knife' && page && activePanel"
+        ref="splitBar"
+        :page="page"
+        :panel="activePanel"
+        @close="chooseTool('select')"
+        @focus-paper="root?.focus({ preventScroll: true })"
+        @keydown="handleKey"
+      />
       <div
+        v-if="composition.tool === 'panel'"
+        class="composition-controls frame-bar"
+        role="toolbar"
+        aria-label="绘制画格"
+        @keydown="handleKey"
+        @wheel.stop
+      >
+        <PanelsTopLeft :size="16" />
+        <span v-if="canvas?.drawingFrame"
+          >{{ Math.round(canvas.drawingFrame.width) }} ×
+          {{ Math.round(canvas.drawingFrame.height) }} px</span
+        >
+        <span v-else>拖动画格 · 按住 Alt 暂停吸附</span>
+        <button
+          v-if="canFramePage"
+          class="text-control"
+          :disabled="state?.busy || !!canvas?.drawingFrame"
+          data-tooltip="沿安全边距创建整页画格"
+          data-shortcut="Enter"
+          @click="framePage"
+        >
+          按安全框建格
+        </button>
+        <button
+          aria-label="取消绘制画格"
+          data-tooltip="取消"
+          data-shortcut="Esc"
+          @click="chooseTool('select')"
+        >
+          <X :size="16" />
+        </button>
+      </div>
+      <div
+        v-show="
+          !canvas?.editingText && !regionMode && !['knife', 'panel'].includes(composition.tool)
+        "
         class="composition-controls"
         role="toolbar"
         aria-label="构图工具"
@@ -578,6 +876,7 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
         <CompositionCreateTools
           :hit="(e, whole) => canvas?.presetHit(e, whole)"
           :clear="() => canvas?.clearPreset()"
+          @lettering="canvas?.editLettering($event, true)"
         />
         <button
           data-tooltip="自由变换"
@@ -608,8 +907,8 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
           </button>
         </div>
         <button
-          v-for="entry in tools.filter((t) =>
-            ['select', 'knife', 'nodes', 'pen', 'annotate'].includes(t.id),
+          v-for="entry in tools.filter(
+            (t) => t.id !== 'balloon' && (t.id !== 'region' || regionReady),
           )"
           :key="entry.id"
           type="button"
@@ -672,17 +971,16 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
               <PanelsTopLeft :size="14" />分镜指引
             </button>
             <button
-              v-for="entry in tools.filter((t) =>
-                ['panel', 'balloon', 'text', 'white'].includes(t.id),
-              )"
-              :key="entry.id"
               :disabled="state?.busy"
-              @click="chooseTool(entry.id)"
+              @click="chooseTool('balloon')"
             >
-              <component
-                :is="entry.icon"
-                :size="14"
-              />{{ entry.label }} <kbd>{{ entry.key.toUpperCase() }}</kbd>
+              <MessageCircle :size="14" />绘制气泡 <kbd>B</kbd>
+            </button>
+            <button
+              :disabled="!canOrder"
+              @click="orderPanels"
+            >
+              <ListOrdered :size="14" />画格读序 <kbd>R</kbd>
             </button>
             <button
               :disabled="state?.busy"
@@ -719,23 +1017,9 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
               >
                 适配
               </button>
-              <label
-                >格距
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  aria-label="切格间距"
-                  :value="composition.splitGap"
-                  @change="
-                    composition.splitGap = Math.max(
-                      0,
-                      Math.min(100, Number(($event.target as HTMLInputElement).value)),
-                    )
-                  "
-              /></label>
-            </template></div
-        ></BoardPopover>
+            </template>
+          </div></BoardPopover
+        >
         <button
           type="button"
           class="finish-composition"
@@ -784,6 +1068,20 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
   height: 100%;
 }
 
+.frame-bar {
+  padding-left: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.frame-bar span {
+  margin-inline: 6px;
+}
+
+.frame-bar .text-control {
+  background: var(--surface-raised);
+}
+
 .transform-confirm {
   position: absolute;
   top: calc(100% + 4px);
@@ -805,12 +1103,14 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
 .composition-more label {
   grid-column: 1 / -1;
 }
+</style>
 
+<style lang="less">
 .composition-controls {
   position: relative;
   display: flex;
   max-width: 100%;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 2px;
@@ -819,31 +1119,14 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
   background: var(--surface);
   border: 1px solid var(--workspace-line, var(--line));
   border-radius: var(--workspace-radius);
-  box-shadow: 0 2px 8px #0002;
+  box-shadow: 0 6px 20px #0005;
   cursor: default;
-}
-
-.composition-controls button {
-  min-width: 0;
-  width: 29px;
-  min-height: 30px;
-  padding: 0;
-  background: transparent;
-  border-color: transparent;
-}
-
-.composition-controls button:hover {
-  background: var(--surface-raised);
-}
-
-.composition-controls button[aria-pressed='true'] {
-  color: var(--accent);
-  background: var(--surface-raised);
 }
 
 .composition-controls .finish-composition {
   margin-left: 3px;
   color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .composition-controls .text-control {
@@ -862,5 +1145,51 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
 
 .composition-controls input {
   width: 52px;
+}
+</style>
+
+<style lang="less">
+/* Direct controls also include buttons rendered by child components. */
+.composition-controls > button {
+  flex: none;
+  width: 31px;
+  min-height: 30px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+}
+
+.composition-controls > button:where(:enabled):hover {
+  background: var(--surface-raised);
+}
+
+.composition-controls > button:is([aria-pressed='true'], [aria-expanded='true']) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.composition-controls > .technique-trigger {
+  width: auto;
+  padding-inline: 9px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+@container (width < 700px) {
+  .composition-controls > button,
+  .composition-controls > .technique-trigger {
+    width: 28px;
+    padding-inline: 0;
+  }
+
+  .technique-trigger span {
+    display: none;
+  }
+}
+
+@container (width < 585px) {
+  .composition-controls {
+    width: min(100%, 310px);
+  }
 }
 </style>

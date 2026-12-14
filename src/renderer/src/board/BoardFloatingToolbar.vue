@@ -10,6 +10,7 @@ import {
   AlignHorizontalDistributeCenter,
   AlignVerticalDistributeCenter,
   AtSign,
+  Group,
   Trash2,
   FolderOpen,
   ImageUp,
@@ -22,8 +23,11 @@ import { annotatingCardId, assetUrl, execute, state } from '../editor'
 import { isGenerating, outputAsset, type V5ConfigTab } from './nai-v5'
 import { ref, computed, watch } from 'vue'
 import BoardToolIcons from './BoardToolIcons.vue'
-import { railSafeLeft, computeFloatingBarStyle, type BoardBox } from './geometry'
-import { captionHeight, type CanvasItem } from './board-items'
+import { Check, SquareArrowOutUpRight, ArrowUpRight, ChevronDown } from 'lucide-vue-next'
+import { resolvePortal } from '../../../shared/board-portals'
+import { boardVersionCommand } from '../session'
+import { captionHeight, railSafeLeft, computeFloatingBarStyle, type BoardBox } from './geometry'
+import type { CanvasItem } from './board-items'
 const props = defineProps<{
   boardId?: string
   selection?: CanvasItem[]
@@ -34,12 +38,14 @@ const props = defineProps<{
   zoom: number
   busy?: boolean
   exporting: boolean
+  choosingPortal?: boolean
 }>()
 const emit = defineEmits<{
   assetPointer: [event: PointerEvent, id: string, onStart: () => void]
   arrange: [axis: LayoutAxis, mode: LayoutMode]
   lockMany: [locked: boolean]
   quote: []
+  group: []
   configure: [tab: V5ConfigTab]
   generate: []
   fromGpt: []
@@ -48,6 +54,8 @@ const emit = defineEmits<{
   upload: []
   browse: []
   primary: []
+  chooseVersion: []
+  retarget: [trigger: HTMLElement]
   rename: []
   duplicate: []
   export: []
@@ -64,7 +72,23 @@ const layoutTools = [
   { axis: 'x', mode: 'distribute', label: '水平等距分布', icon: AlignHorizontalDistributeCenter },
   { axis: 'y', mode: 'distribute', label: '垂直等距分布', icon: AlignVerticalDistributeCenter },
 ] as const
+const portal = computed(() =>
+  props.item.kind === 'portal' && state.value
+    ? resolvePortal(state.value.project, props.item.target)
+    : undefined,
+)
+const portalLabel = computed(() => {
+  const source = portal.value
+  if (!source || props.item.kind !== 'portal') return '重新选择联动目标'
+  if (!props.item.target.itemId) return source.boardName + ' / 整张画布'
+  return source.boardName === source.name ? source.name : source.boardName + ' / ' + source.name
+})
 const emptyImage = computed(() => props.item.kind === 'image' && !props.item.assetId)
+const pickLabel = computed(() => {
+  const item = props.item
+  if (item.kind !== 'page') return
+  return boardVersionCommand(item.pageId, props.boardId)?.label
+})
 const versionMenu = ref<{ x: number; y: number }>()
 function versions(event: MouseEvent) {
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -109,27 +133,40 @@ watch(
   { flush: 'post' },
 )
 
-const toolStyle = computed(() =>
-  computeFloatingBarStyle(
-    props.anchor,
-    toolSize.value,
-    { left: railSafeLeft, right: props.view.width - 8, top: 8, bottom: props.view.height - 8 },
-    props.selection ? 0 : captionHeight * props.zoom,
-  ),
-)
+const compact = computed(() => props.view.width - railSafeLeft < 715)
+const toolStyle = computed(() => {
+  const rect = {
+    left: railSafeLeft,
+    right: props.view.width - 8,
+    top: 8,
+    bottom: props.view.height - 8,
+  }
+  const caption = props.selection || props.item.kind === 'portal' ? 0 : captionHeight * props.zoom
+  return computeFloatingBarStyle(props.anchor, toolSize.value, rect, caption)
+})
 </script>
 <template>
   <div
     ref="toolBar"
     class="board-element-tools"
     :style="toolStyle"
-    :class="{ 'is-measuring': !toolSize.width }"
+    :class="{ 'is-measuring': !toolSize.width, compact }"
     role="group"
     :aria-label="`${title}的工具`"
     @dblclick.stop
     @wheel.stop
   >
     <template v-if="selection">
+      <button
+        class="icon-button"
+        aria-label="创建分组"
+        data-tooltip="创建分组"
+        data-shortcut="Ctrl+G"
+        :disabled="busy"
+        @click="emit('group')"
+      >
+        <Group :size="15" />
+      </button>
       <button
         v-for="tool in layoutTools"
         :key="tool.label"
@@ -204,7 +241,12 @@ const toolStyle = computed(() =>
         </button>
         <template v-else
           ><button
-            v-for="(label, tab) in { prompt: '提示词', params: '参数', references: '参考图' }"
+            v-for="(label, tab) in {
+              prompt: '提示词',
+              positions: '站位',
+              references: '参考图',
+              params: '参数',
+            }"
             :key="tab"
             :disabled="busy || isGenerating(item)"
             @click="emit('configure', tab)"
@@ -310,6 +352,56 @@ const toolStyle = computed(() =>
         <BoardToolIcons name="text" />编辑文字
       </button>
       <button
+        v-else-if="item.kind === 'page'"
+        type="button"
+        :disabled="busy || item.locked"
+        data-shortcut="Enter"
+        @click="emit('primary')"
+      >
+        <BoardToolIcons name="composition" />编辑漫画页
+      </button>
+      <template v-if="item.kind === 'portal'">
+        <button
+          type="button"
+          class="portal-target"
+          :title="portalLabel"
+          aria-label="更换联动目标"
+          :aria-expanded="!!choosingPortal"
+          :disabled="busy || item.locked"
+          @click="emit('retarget', $event.currentTarget as HTMLElement)"
+        >
+          <SquareArrowOutUpRight :size="15" /><span>{{ portalLabel }}</span
+          ><ChevronDown :size="13" />
+        </button>
+        <button
+          type="button"
+          class="icon-button"
+          :disabled="busy || !portal"
+          aria-label="前往源画布"
+          data-tooltip="前往源画布"
+          @click="emit('primary')"
+        >
+          <ArrowUpRight :size="16" />
+        </button>
+      </template>
+      <template v-if="item.kind === 'page'">
+        <button
+          type="button"
+          :disabled="busy"
+          @click="emit('duplicate')"
+        >
+          <BoardToolIcons name="duplicate" />复制为备选
+        </button>
+        <button
+          v-if="pickLabel"
+          type="button"
+          :disabled="busy"
+          @click="emit('chooseVersion')"
+        >
+          <Check :size="14" />{{ pickLabel }}
+        </button>
+      </template>
+      <button
         v-if="item.kind === 'image' && item.assetId"
         :disabled="busy"
         @click="emit('fromImage')"
@@ -331,7 +423,9 @@ const toolStyle = computed(() =>
         :disabled="busy"
         @click="emit('rename')"
       >
-        <BoardToolIcons name="rename" /><template v-if="'recipe' in item">重命名</template>
+        <BoardToolIcons name="rename" /><template v-if="'recipe' in item && !compact"
+          >重命名</template
+        >
       </button>
       <button
         v-if="!emptyImage && item.kind !== 'page' && !('recipe' in item)"
@@ -346,7 +440,7 @@ const toolStyle = computed(() =>
         <BoardToolIcons name="duplicate" />
       </button>
       <button
-        v-if="!emptyImage && !('recipe' in item)"
+        v-if="!emptyImage && item.kind !== 'portal' && !('recipe' in item)"
         type="button"
         class="icon-button"
         aria-label="导出元素 PNG"
@@ -381,7 +475,9 @@ const toolStyle = computed(() =>
         :disabled="busy"
         @click="emit('remove')"
       >
-        <BoardToolIcons name="remove" /><template v-if="'recipe' in item">删除</template>
+        <BoardToolIcons name="remove" /><template v-if="'recipe' in item && !compact"
+          >删除</template
+        >
       </button>
     </template>
   </div>
@@ -389,6 +485,24 @@ const toolStyle = computed(() =>
 <style scoped lang="less">
 .board-element-tools.is-measuring {
   visibility: hidden;
+}
+
+.portal-target {
+  max-width: min(252px, 34vw);
+}
+
+.portal-target span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-target svg {
+  flex: none;
+}
+
+.portal-target[aria-expanded='true'] {
+  background: var(--control-hover);
 }
 
 .version-heading {
@@ -437,5 +551,15 @@ const toolStyle = computed(() =>
 
 .version-row [aria-pressed='true'] {
   border-color: var(--accent);
+}
+
+.board-element-tools.compact {
+  gap: 2px;
+
+  > button:not(.icon-button) {
+    padding-inline: 6px;
+    gap: 3px;
+    font-size: 12px;
+  }
 }
 </style>

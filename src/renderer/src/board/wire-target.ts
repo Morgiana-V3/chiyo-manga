@@ -3,6 +3,14 @@ import { isGenerating, matchesReference, outputAsset } from './nai-v5'
 
 export type WirePort = 'input' | 'output'
 
+export const portRadius = 16
+
+export function magneticOffset(dx: number, dy: number) {
+  const radius = Math.hypot(dx, dy)
+  const weight = radius <= 6 ? 1 : Math.max(0, (portRadius - radius) / (portRadius - 6))
+  return { x: dx * weight, y: dy * weight }
+}
+
 export function wireTarget(origin: BoardElement, other: BoardElement, port: WirePort) {
   const source = port === 'output' ? origin : other
   const target = port === 'output' ? other : origin

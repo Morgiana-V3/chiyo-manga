@@ -1,4 +1,5 @@
 import { buildTemplatePanels } from './panel-templates'
+import { letteringOutline } from './lettering'
 import { isBlankPage, makeLayer } from './model'
 import { remapTailAnchors, paperPoint } from './tail-anchor'
 import { draftFrameSchema } from './draft-schema'
@@ -108,10 +109,53 @@ function rebaseRegion(region: AnnotationRegion, original: Layer, panel: Layer) {
     )
 }
 
-export function applyPanelSplit(
-  page: Page,
-  action: Extract<Action, { type: 'panel.split' }>,
-): void {
+type SplitAction = Extract<Action, { type: 'panel.split' }>
+
+function splitDistance(action: SplitAction, [x, y]: Point) {
+  const [ax, ay] = action.from
+  const dx = action.to[0] - ax
+  const dy = action.to[1] - ay
+  return (dx * (y - ay) - dy * (x - ax)) / Math.hypot(dx, dy)
+}
+
+function keepLettering(child: Layer, action: SplitAction) {
+  const center = layerPaperPoint(child, [child.width / 2, child.height / 2])
+  const side = splitDistance(action, center) < 0 ? -1 : 1
+  if (side < 0) child.parentId = action.newPanelId
+  // A single block spanning the new cut stays readable, including lobes and tails.
+  if (
+    letteringOutline(child).some((point) => side * splitDistance(action, point) < action.gap / 2)
+  ) {
+    child.breakout = true
+  }
+  for (const tail of child.tails ?? []) {
+    if (!tail.anchor) continue
+    const copyId = action.childIds[tail.anchor.layerId]
+    const tip = layerPaperPoint(child, [tail.tip[0] * child.width, tail.tip[1] * child.height])
+    if (copyId && splitDistance(action, tip) < 0) tail.anchor.layerId = copyId
+  }
+}
+
+function insertReadingOrder(layers: Layer[], layer: Layer, next: Layer) {
+  if (!layer.readingOrder) return
+  // Only shift consecutive occupied slots. Ties still sort by layer order when
+  // the range is locked or exhausted.
+  const adjacent: Layer[] = []
+  for (let order = layer.readingOrder + 1; order <= 500; order++) {
+    const occupants = layers.filter(
+      (entry) => entry.kind === 'panel' && entry.readingOrder === order,
+    )
+    if (!occupants.length) {
+      for (const entry of adjacent) entry.readingOrder = entry.readingOrder! + 1
+      next.readingOrder = layer.readingOrder + 1
+      return
+    }
+    if (occupants.some((entry) => isLayerLocked(layers, entry))) return
+    adjacent.push(...occupants)
+  }
+}
+
+export function applyPanelSplit(page: Page, action: SplitAction): void {
   const layer = page.layers.find((entry) => entry.id === action.id && entry.kind === 'panel')
   if (!layer || isLayerLocked(page.layers, layer)) throw new Error('格框不存在或已锁定')
   const children = page.layers.filter((entry) => entry.parentId === layer.id)
@@ -126,13 +170,15 @@ export function applyPanelSplit(
   const next = {
     ...structuredClone(layer),
     id: action.newPanelId,
-    name: `${layer.name} · 分格`,
+    name: `${layer.name.slice(0, 195)} · 分格`,
     shape: 'polygon' as const,
     vertices: second,
   }
   const original = structuredClone(layer)
+  delete next.panelStatus
   layer.shape = 'polygon'
   layer.vertices = first
+  if (action.keepLettering) insertReadingOrder(page.layers, layer, next)
   page.layers.splice(page.layers.indexOf(layer) + 1, 0, next)
   const frame = original.draftFrame
   if (frame) {
@@ -145,15 +191,16 @@ export function applyPanelSplit(
     const [nx, ny] = annotation.region.center
     const position = paperPoint(original, [nx * original.width, ny * original.height])
     // The signed side also assigns a centre in the new gutter to its nearest piece.
-    const [ax, ay] = action.from
-    const [bx, by] = action.to
-    const side = (bx - ax) * (position[1] - ay) - (by - ay) * (position[0] - ax)
-    const target = side < 0 ? next : layer
+    const target = splitDistance(action, position) < 0 ? next : layer
     annotation.panelId = target.id
     if (frame) rebaseRegion(annotation.region, original, target)
   }
   // Insert next to each original so relative artwork stacking remains unchanged.
   for (const child of children) {
+    if (action.keepLettering && (child.kind === 'balloon' || child.kind === 'text')) {
+      keepLettering(child, action)
+      continue
+    }
     const copy = structuredClone(child)
     if (
       frame &&
@@ -185,12 +232,14 @@ export function applyPanelSplit(
       }
     }
     remapTailAnchors(copy, (id) => action.childIds[id] ?? id)
+    if (copy.patchSourceId) copy.patchSourceId = action.childIds[copy.patchSourceId]
     page.layers.splice(page.layers.indexOf(child) + 1, 0, {
       ...copy,
       id: action.childIds[child.id],
       parentId: next.id,
     })
   }
+  if (page.layers.length > 500) throw new Error('分格后将超过每页 500 个图层的上限')
 }
 
 export function hasTemplateContent(page: Page) {

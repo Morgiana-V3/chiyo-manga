@@ -33,8 +33,63 @@ export function bookSpreads(
   return spreads
 }
 
+export type ChapterMark = { start: number; title: string; kind: 'chapter' | 'cover' | 'start' }
+
+// Bookmarks belong to the adopted sheet, never to a numeric page position.
+// Rebuild after selection so a partial export can't disclose earlier titles.
+export function bookChapters(
+  sheets: ReturnType<typeof publicationPages>,
+  binding = defaultBinding,
+): ChapterMark[] {
+  const chapters: ChapterMark[] = []
+  sheets.forEach(({ page, start }, index) => {
+    if (page.chapter === 'cover') {
+      if (start === 1 && binding.firstPageSingle && !page.spread) {
+        chapters.push({ start: index, kind: 'cover', title: '封面' })
+      }
+    } else if (page.chapter) {
+      chapters.push({ start: index, kind: 'chapter', title: page.chapter.title })
+    }
+  })
+  if (chapters.length && chapters[0].start > 0) {
+    chapters.unshift({ start: 0, kind: 'start', title: '开头' })
+  }
+  return chapters
+}
+
 export function folioLabel(start: number, end = start) {
   return start === end ? `P${start}` : `P${start}–P${end}`
+}
+
+// The book uses printed page numbers. The export protocol takes one-based
+// indices of original sheets, where a native spread is a single sheet.
+export function manuscriptRange(
+  pages: ReturnType<typeof publicationPages>,
+  first: number,
+  last: number,
+) {
+  if (
+    !Number.isInteger(first) ||
+    !Number.isInteger(last) ||
+    first < 1 ||
+    first > last ||
+    last > (pages.at(-1)?.end ?? 0)
+  )
+    return
+  const from = pages.findIndex((entry) => entry.end >= first)
+  const to = pages.findIndex((entry) => entry.end >= last)
+  if (from < 0 || to < 0) return
+  const start = pages[from].start
+  const end = pages[to].end
+  return {
+    first: from + 1,
+    last: to + 1,
+    start,
+    end,
+    label: folioLabel(start, end),
+    expanded: start !== first || end !== last,
+    sheets: pages.slice(from, to + 1),
+  }
 }
 
 export function bookLayout(project: Project) {

@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Layer } from '../../../shared/model'
-import { fontWeight, mangaFonts } from '../../../shared/manga-fonts'
+import {
+  fontWeight,
+  mangaFonts,
+  voiceTypes,
+  voiceStyle,
+  currentVoice,
+  dialogueVoices,
+  fontFamily,
+} from '../../../shared/manga-fonts'
 import { state, notice, patchSelected, run } from '../editor'
 import AppSelect from './AppSelect.vue'
 const props = defineProps<{ layer: Layer; pageId: string }>()
@@ -41,6 +49,31 @@ function number(e: Event) {
 }
 </script>
 <template>
+  <div
+    v-if="layer.kind === 'balloon'"
+    class="type-voices"
+    role="group"
+    aria-label="按声音选择嵌字"
+  >
+    <button
+      v-for="voice in voiceTypes"
+      :key="voice"
+      type="button"
+      :title="dialogueVoices[voice].hint"
+      :aria-pressed="currentVoice(layer) === voice"
+      @click="patchSelected(voiceStyle(voice, layer.fontSize))"
+    >
+      <span
+        :style="{
+          fontFamily: fontFamily(dialogueVoices[voice].family),
+          fontWeight: dialogueVoices[voice].weight,
+          letterSpacing: dialogueVoices[voice].tracking + 'em',
+        }"
+        >{{ dialogueVoices[voice].sample }}</span
+      >
+      <small>{{ dialogueVoices[voice].name }}</small>
+    </button>
+  </div>
   <label
     >嵌字字体<AppSelect
       :model-value="layer.fontFamily ?? ''"
@@ -110,3 +143,37 @@ function number(e: Event) {
     注音写法：｜漢字《かんじ》
   </p>
 </template>
+<style scoped lang="less">
+.type-voices {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+
+  button {
+    padding: 6px 2px;
+    height: auto;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+    justify-items: center;
+    background: transparent;
+
+    &[aria-pressed='true'] {
+      background: var(--panel-raised, #35353b);
+      box-shadow: inset 0 0 0 1px currentcolor;
+    }
+  }
+
+  span {
+    font-size: 16px;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+
+  small {
+    font-size: 11px;
+    opacity: 0.72;
+  }
+}
+</style>

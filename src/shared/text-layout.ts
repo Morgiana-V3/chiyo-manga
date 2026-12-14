@@ -35,6 +35,34 @@ const brackets: Record<string, string> = {
   '：': '︓',
   '；': '︔',
 }
+// Translate the mark's ink centre, not the font's advance box. The latter
+// can lie almost entirely in the preceding cell after punctuation compression.
+export function markOffset(
+  metrics: Pick<
+    TextMetrics,
+    | 'actualBoundingBoxLeft'
+    | 'actualBoundingBoxRight'
+    | 'actualBoundingBoxAscent'
+    | 'actualBoundingBoxDescent'
+  >,
+  size: number,
+  extent: number,
+  upperRight: boolean,
+) {
+  const {
+    actualBoundingBoxLeft: left,
+    actualBoundingBoxRight: right,
+    actualBoundingBoxAscent: ascent,
+    actualBoundingBoxDescent: descent,
+  } = metrics
+  const width = left + right
+  const height = ascent + descent
+  if (![width, height].every((n) => Number.isFinite(n) && n > 0)) return
+  const dx = upperRight ? Math.max(0, size - width) * 0.28 : 0
+  const dy = upperRight ? -Math.max(0, extent - height) * 0.23 : 0
+  return { x: (left - right) / 2 + dx, y: (ascent - descent) / 2 + dy }
+}
+
 export interface TextUnit {
   text: string
   display: string
@@ -114,6 +142,60 @@ export function textUnits(
   return result
 }
 
+// Reflow only within one explicit paragraph. Moving a whole typographic
+// group keeps punctuation, ruby annotations and vertical pairs intact.
+function balanceParagraph(
+  lines: TextUnit[][],
+  extents: number[],
+  first: number,
+  groups: TextUnit[][],
+  max: number,
+  measureLine: (units: TextUnit[]) => number,
+) {
+  const count = lines.length - first
+  if (count < 2 || count > 16 || groups.length > 512) return
+  const groupStarts = new Set(groups.map((group) => group[0]))
+  for (let pass = 1; pass < count; pass++) {
+    let changed = false
+    for (let index = lines.length - 1; index > first; index--) {
+      while (extents[index - 1] > extents[index]) {
+        const previous = lines[index - 1]
+        let start = previous.length - 1
+        while (start > 0 && !groupStarts.has(previous[start])) start--
+        if (start <= 0) break
+        const left = previous.slice(0, start)
+        const right = [...previous.slice(start), ...lines[index]]
+        const before = extents[index - 1] - extents[index]
+        const leftWidth = measureLine(left)
+        const rightWidth = measureLine(right)
+        if (rightWidth > max || leftWidth > max || Math.abs(leftWidth - rightWidth) >= before) break
+        lines[index - 1] = left
+        lines[index] = right
+        extents[index - 1] = leftWidth
+        extents[index] = rightWidth
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+}
+
+// Wrapping determines which characters belong together. It must not move a
+// deliberately broken caption to the upper edge of its box.
+export function dialogueAlign(layer: Layer) {
+  if (layer.dialogueAlign) return layer.dialogueAlign
+  if (layer.kind === 'balloon' && layer.balloonStyle && layer.balloonStyle !== 'borderless')
+    return layer.balloonStyle === 'caption' ? 'center' : 'columns'
+  return layer.balanceDialogue ? 'center' : 'top'
+}
+
+export function balloonInset(layer: Layer) {
+  if (layer.kind !== 'balloon' || !layer.balloonStyle || layer.balloonStyle === 'caption') return 0
+  if (layer.balloonInk === 'shock') return 0.245
+  if (layer.balloonInk === 'flame') return 0.18
+  return 0.15
+}
+
 export function layoutText(
   layer: Layer,
   width = layer.width,
@@ -122,7 +204,7 @@ export function layoutText(
   measure = (s: string, size: number) => Array.from(s).length * size,
 ) {
   const balloon = layer.kind === 'balloon'
-  const inset = balloon && layer.balloonStyle !== 'caption' && layer.balloonStyle ? 0.15 : 0
+  const inset = balloonInset(layer)
   const padding = layer.textPadding ?? (balloon ? 14 : Math.min(12, layer.fontSize * 0.25))
   const usableWidth = Math.max(1, width * (1 - 2 * inset) - 2 * padding)
   const usableHeight = Math.max(1, height * (1 - 2 * inset) - 2 * padding)
@@ -157,22 +239,27 @@ export function layoutText(
   const hasRuby = paragraphs.some((groups) =>
     groups.some((group) => group.some((unit) => unit.kind === 'ruby')),
   )
-  function wrap(size: number) {
+  function wrap(size: number, balance = false) {
     const lineHeight =
       size * Math.max(hasRuby ? 1.55 : 1, layer.lineHeight ?? (layer.balloonStyle ? 1.35 : 1.4))
     const advance = size + spacing
     const lines: TextUnit[][] = []
     const extents: number[] = []
+    const horizontal = (value: string) =>
+      measure(value, size) + Math.max(0, Array.from(value).length - 1) * spacing
+    const measureLine = (units: TextUnit[]) =>
+      vertical
+        ? units.reduce((sum, unit) => sum + unit.cells * advance, 0)
+        : horizontal(units.map((unit) => unit.text).join(''))
     let overflow = false
     for (const groups of paragraphs) {
+      const first = lines.length
       let line: TextUnit[] = []
       let length = 0
       let raw = ''
       for (const group of groups) {
         const str = group.map((u) => u.text).join('')
         const extent = group.reduce((n, u) => n + u.cells * advance, 0)
-        const horizontal = (value: string) =>
-          measure(value, size) + Math.max(0, Array.from(value).length - 1) * spacing
         let total = vertical ? length + extent : horizontal(raw + str)
         if (line.length && total > max) {
           lines.push(line)
@@ -188,6 +275,7 @@ export function layoutText(
       }
       lines.push(line)
       extents.push(length)
+      if (balance) balanceParagraph(lines, extents, first, groups, max, measureLine)
     }
     overflow ||= !!text && lines.length * lineHeight > (vertical ? usableWidth : usableHeight)
     return {
@@ -201,6 +289,7 @@ export function layoutText(
       height,
       left: (width - usableWidth) / 2,
       top: (height - usableHeight) / 2,
+      columnTop: (height - usableHeight) / 2,
       usableWidth,
       usableHeight,
     }
@@ -220,7 +309,22 @@ export function layoutText(
       }
     }
   }
-  return result
+  if (
+    balloon &&
+    layer.balanceDialogue &&
+    !result.overflow &&
+    result.lines.length > paragraphs.length
+  )
+    result = wrap(result.size, true)
+  const align = dialogueAlign(layer)
+  if (balloon && vertical && !result.overflow && align !== 'top')
+    result.columnTop = (height - Math.max(0, ...result.extents)) / 2
+  const columnTops = result.extents.map((extent) =>
+    balloon && vertical && !result.overflow && align === 'columns'
+      ? (height - extent) / 2
+      : result.columnTop,
+  )
+  return { ...result, columnTops }
 }
 export function balloonOverflows(layer: Layer, layout: typeof layoutText = layoutText) {
   return (

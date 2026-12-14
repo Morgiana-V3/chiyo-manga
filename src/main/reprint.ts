@@ -40,7 +40,8 @@ async function comparePublished(original: Buffer, current: Buffer, page: Page, n
   const pixels = (image: ReturnType<typeof sharp>) =>
     image.toColourspace('srgb').ensureAlpha().raw().toBuffer()
   const [a, b] = await Promise.all([pixels(old), pixels(sharp(current))])
-  const legacy = !page.printRenderer && !page.layers.some((l) => l.screenPhoto || l.sceneCamera)
+  const legacy =
+    !page.printRenderer && !page.layers.some((l) => l.screenPhoto || l.sceneCamera || l.surfaceText)
   let changed = 0
   for (let i = 0; i < a.length; i += 4) {
     const delta = Math.max(

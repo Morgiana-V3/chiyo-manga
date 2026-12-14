@@ -174,6 +174,60 @@ function unsupportedEndpoint(status: number, detail: string) {
   )
 }
 
+export async function requestGptImage(
+  base: string,
+  token: string,
+  fields: { model: string; prompt: string; size?: string },
+  images: Buffer[],
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+) {
+  const { model, prompt, size = 'auto' } = fields
+  signal.throwIfAborted()
+  function post(path: string, body: RequestInit['body'], contentType: string) {
+    return fetchImpl(base + path, {
+      method: 'POST',
+      signal,
+      redirect: 'follow',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': contentType },
+      body,
+    })
+  }
+  function edit(fieldName: string) {
+    const form = multipart(fields, images, fieldName)
+    return post('/images/edits', form.body, form.contentType)
+  }
+  let response = images.length
+    ? await edit(images.length === 1 ? 'image' : 'image[]')
+    : await post('/images/generations', JSON.stringify(fields), 'application/json')
+  if (images.length > 1 && [400, 422].includes(response.status)) {
+    await response.body?.cancel()
+    response = await edit('image')
+  }
+  if (!response.ok) {
+    const detail = await serviceError(response, token, 'GPT 生图')
+    if (!unsupportedEndpoint(response.status, detail)) {
+      throw new Error(detail)
+    }
+    const content = [
+      { type: 'text', text: size === 'auto' ? prompt : prompt + '\n画幅：' + size },
+      ...images.map((image) => ({
+        type: 'image_url',
+        image_url: { url: 'data:image/png;base64,' + image.toString('base64') },
+      })),
+    ]
+    response = await post(
+      '/chat/completions',
+      JSON.stringify({ model, messages: [{ role: 'user', content }] }),
+      'application/json',
+    )
+    if (!response.ok) {
+      throw new Error(await serviceError(response, token, 'GPT 生图对话接口'))
+    }
+  }
+  return resultPng(response, fetchImpl, signal, token)
+}
+
 export class GptImageQueue extends BoardImageQueue<GptImageCard> {
   constructor(store: ProjectStore, options: QueueOptions = {}) {
     super(
@@ -215,48 +269,7 @@ export class GptImageQueue extends BoardImageQueue<GptImageCard> {
               images.push(await image.png().toBuffer())
             }
 
-            function post(path: string, body: RequestInit['body'], contentType: string) {
-              return fetchImpl(base + path, {
-                method: 'POST',
-                signal,
-                redirect: 'follow',
-                headers: { Authorization: 'Bearer ' + token, 'Content-Type': contentType },
-                body,
-              })
-            }
-            function edit(fieldName: string) {
-              const form = multipart(fields, images, fieldName)
-              return post('/images/edits', form.body, form.contentType)
-            }
-            let response = images.length
-              ? await edit(images.length === 1 ? 'image' : 'image[]')
-              : await post('/images/generations', JSON.stringify(fields), 'application/json')
-            if (images.length > 1 && [400, 422].includes(response.status)) {
-              await response.body?.cancel()
-              response = await edit('image')
-            }
-            if (!response.ok) {
-              const detail = await serviceError(response, token, 'GPT 生图')
-              if (!unsupportedEndpoint(response.status, detail)) {
-                throw new Error(detail)
-              }
-              const content = [
-                { type: 'text', text: size === 'auto' ? prompt : prompt + '\n画幅：' + size },
-                ...images.map((image) => ({
-                  type: 'image_url',
-                  image_url: { url: 'data:image/png;base64,' + image.toString('base64') },
-                })),
-              ]
-              response = await post(
-                '/chat/completions',
-                JSON.stringify({ model, messages: [{ role: 'user', content }] }),
-                'application/json',
-              )
-              if (!response.ok) {
-                throw new Error(await serviceError(response, token, 'GPT 生图对话接口'))
-              }
-            }
-            return resultPng(response, fetchImpl, signal, token)
+            return requestGptImage(base, token, fields, images, fetchImpl, signal)
           },
         }
       },

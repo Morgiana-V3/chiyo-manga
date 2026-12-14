@@ -3,6 +3,8 @@ import GptBlossom from './GptBlossom.vue'
 import NovelAiQuill from './NovelAiQuill.vue'
 const paths = {
   prompt: 'M4 4h16v12H9l-5 4z M8 8h8 M8 12h5',
+  positions:
+    'M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5 M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M7 17a5.5 4 0 0 1 10 0',
   params: 'M3 7h6m4 0h8M3 17h10m4 0h4 M9 4v6m4 4v6',
   references: 'M4 5h16v14H4z M4 16l5-5 4 4 3-3 4 4 M15 9h1',
   versions: 'm3 8 9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5',

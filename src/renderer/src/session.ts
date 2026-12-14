@@ -1,11 +1,20 @@
-import { pageCardSize } from '../../shared/book-spreads'
+import { pageCardSize, folioLabel } from '../../shared/book-spreads'
+import { manuscriptPageRows } from '../../shared/model'
+import { pageSlot, isPageHome, beside, canvasVersionChoice } from '../../shared/page-workspaces'
 import { computed, ref, watch } from 'vue'
 import { findCanvasBoard } from '../../shared/board'
-import { error, execute, state, notifyUndo } from './editor'
+import { documentKey, error, execute, state, notifyUndo } from './editor'
 
 export type ViewTab =
   | { id: 'boards-overview'; kind: 'boards-overview' }
-  | { id: string; kind: 'board'; boardId?: string; name: string }
+  | {
+      id: string
+      kind: 'board'
+      boardId?: string
+      name: string
+      folio?: string
+      homePageId?: string
+    }
   | { id: string; kind: 'asset'; assetId: string }
 
 interface ViewportSnapshot {
@@ -15,19 +24,47 @@ interface ViewportSnapshot {
 }
 
 export const readerOpen = ref(false)
+export const readerBookmark = ref<{
+  projectId: string
+  pageId: string
+  mode: 'single' | 'spread' | 'scroll' | 'panels'
+  frameId?: string
+  fitWidth: boolean
+  showMap: boolean
+}>()
 const openedTabs = ref<Extract<ViewTab, { kind: 'asset' }>[]>([])
 const defaultBoardId = 'board:default'
 const boardPreferenceKey = 'chiyo:last-canvas'
 let lastBoardTabId = defaultBoardId
 export const activeTabId = ref(defaultBoardId)
+export const pageNumbers = computed(
+  () =>
+    new Map(
+      (state.value ? manuscriptPageRows(state.value.project) : [])
+        .filter((row) => row.number)
+        .map(({ page, number, end }) => [
+          page.id,
+          { start: number, folio: folioLabel(number, end) },
+        ]),
+    ),
+)
 export const tabs = computed<Exclude<ViewTab, { kind: 'boards-overview' }>[]>(() => {
   const project = state.value?.project
+  const label = (id?: string) => (id ? pageNumbers.value.get(id)?.folio : undefined)
   return [
-    { id: defaultBoardId, kind: 'board', name: project?.board?.name ?? '画布 1' },
+    {
+      id: defaultBoardId,
+      kind: 'board',
+      name: project?.board?.name ?? '画布 1',
+      homePageId: project?.board?.homePageId,
+      folio: label(project?.board?.homePageId),
+    },
     ...(project?.boards ?? []).map((board): Extract<ViewTab, { kind: 'board' }> => ({
       id: `board:${board.id}`,
       kind: 'board',
       boardId: board.id,
+      homePageId: board.homePageId,
+      folio: label(board.homePageId),
       name: board.name,
     })),
     ...openedTabs.value,
@@ -43,7 +80,16 @@ export const activeTab = computed(() => {
   return tabs.value.find((tab) => tab.id === activeTabId.value) ?? tabs.value[0]
 })
 export const overviewMode = ref<'boards' | 'manuscript' | 'library'>('boards')
-export function openBoardsOverview(mode: 'boards' | 'manuscript' = 'boards') {
+export function boardVersionCommand(pageId: string, boardId?: string) {
+  const p = state.value?.project
+  if (!p) return
+  const action = canvasVersionChoice(p, findCanvasBoard(p, boardId), pageId)
+  if (!action) return
+  const folio =
+    action.type === 'page.assign' ? pageNumbers.value.get(action.slotId)?.folio : undefined
+  return { action, label: folio ? '设为 ' + folio + ' 正稿' : '加入书稿', revision: p.revision }
+}
+export function openBoardsOverview(mode: typeof overviewMode.value = 'boards') {
   overviewMode.value = mode
   activeTabId.value = 'boards-overview'
 }
@@ -168,20 +214,48 @@ export function locateAnnotationCard(itemId: string) {
   }
 }
 
-export function pagePlacement(pageId: string) {
+type Placement = {
+  boardId?: string
+  itemId: string
+  name: string
+  title?: string
+  locked: boolean
+  home: boolean
+}
+const pagePlacements = computed(() => {
+  const placements = new Map<string, Placement>()
   const project = state.value?.project
-  if (!project) return
+  if (!project) return placements
   const boards = tabs.value.filter((tab) => tab.kind === 'board')
-  const preferred = boards.find((tab) => tab.id === lastBoardTabId)
+  const preferred =
+    boards.find((tab) => tab.id === activeTabId.value) ??
+    boards.find((tab) => tab.id === lastBoardTabId)
   for (const tab of preferred ? [preferred, ...boards.filter((b) => b !== preferred)] : boards) {
-    const item = findCanvasBoard(project, tab.boardId)?.items.find(
-      (item) => item.kind === 'page' && item.pageId === pageId,
-    )
-    if (item) return { boardId: tab.boardId, itemId: item.id, name: tab.name }
+    const board = findCanvasBoard(project, tab.boardId)
+    if (!board) continue
+    for (const item of board.items) {
+      if (item.kind !== 'page') continue
+      const placed = placements.get(item.pageId)
+      const home = isPageHome(project, board, item.pageId)
+      if (placed && (placed.home !== home ? placed.home : !placed.locked || item.locked)) continue
+      placements.set(item.pageId, {
+        home,
+        boardId: tab.boardId,
+        itemId: item.id,
+        name: tab.name,
+        title: item.title,
+        locked: !!item.locked,
+      })
+    }
   }
+  return placements
+})
+export function pagePlacement(pageId: string) {
+  return pagePlacements.value.get(pageId)
 }
 
 export async function placeBookSpread(pageIds: [string, string]) {
+  const session = documentKey.value
   const project = state.value?.project
   const tab = tabs.value.find((entry) => entry.id === lastBoardTabId)
   if (!project || state.value?.busy || tab?.kind !== 'board') return
@@ -195,7 +269,7 @@ export async function placeBookSpread(pageIds: [string, string]) {
     },
     project.revision,
   )
-  if (error.value || state.value?.project.id !== project.id) return
+  if (error.value || session !== documentKey.value || state.value?.project.id !== project.id) return
   const items = findCanvasBoard(state.value.project, boardId)?.items
   const [left, right] = pageIds.map((id) =>
     items?.find((item) => item.kind === 'page' && item.pageId === id),
@@ -219,6 +293,7 @@ export async function locateComposition(
   layerId?: string,
   openTechniques?: boolean,
 ) {
+  const session = documentKey.value
   const project = state.value?.project
   const page = project?.pages.find((entry) => entry.id === pageId)
   if (!project || !page || state.value?.busy) return
@@ -226,29 +301,30 @@ export async function locateComposition(
   if (!placement) {
     const tab = tabs.value.find((tab) => tab.id === lastBoardTabId)
     if (tab?.kind !== 'board') return
-    const items = findCanvasBoard(project, tab.boardId)?.items ?? []
+    const canvas = findCanvasBoard(project, tab.boardId) ?? { items: [] }
     const itemId = crypto.randomUUID()
-    const key = project.id + ':' + pageId
+    const key = session + ':' + pageId
     if (placingPages.has(key)) return
     placingPages.add(key)
     try {
-      await execute({
-        type: 'board.item.add',
-        boardId: tab.boardId,
-        item: {
-          id: itemId,
-          kind: 'page',
-          pageId,
-          x: Math.min(50000, Math.max(0, ...items.map((i) => i.x + i.width)) + 48),
-          y: 80,
-          ...pageCardSize(page),
-          z: Math.min(100000, Math.max(0, ...items.map((i) => i.z)) + 1),
-        },
-      })
+      if (pageSlot(project, pageId)) {
+        await execute({ type: 'board.organize-pages', pageIds: [pageId] }, project.revision)
+      } else
+        await execute({
+          type: 'board.item.add',
+          boardId: tab.boardId,
+          item: {
+            id: itemId,
+            kind: 'page',
+            pageId,
+            ...beside(canvas, pageCardSize(page)),
+            ...pageCardSize(page),
+          },
+        })
     } finally {
       placingPages.delete(key)
     }
-    if (state.value?.project.id !== project.id) return
+    if (session !== documentKey.value) return
     placement = pagePlacement(pageId)
   }
   if (placement) {
@@ -256,6 +332,7 @@ export async function locateComposition(
       projectId: project.id,
       boardId: placement.boardId,
       itemId: placement.itemId,
+      focusCard: placement.locked,
       annotationId,
       layerId,
       openTechniques,
@@ -290,14 +367,21 @@ export function unpinReference(): void {
 }
 
 watch(
-  () => state.value?.project.id,
-  (projectId) => {
+  documentKey,
+  () => {
+    const projectId = state.value?.project.id
     if (!projectId || !state.value) {
       return
     }
     readerOpen.value = false
+    readerBookmark.value = undefined
+    pendingTechnique.value = undefined
     boardDeletion.value = undefined
     requestedStoryBatch.value = undefined
+    overviewMode.value =
+      state.value.project.pages.length > 1 || state.value.project.board?.homePageId
+        ? 'manuscript'
+        : 'boards'
     compositionLocation.value = undefined
     openedTabs.value = []
     const saved = localStorage.getItem(boardPreferenceKey)
@@ -307,6 +391,18 @@ watch(
     pinnedReference.value = null
   },
   { immediate: true },
+)
+
+// A saved whole-book zoom would make a newly separated page almost invisible.
+watch(
+  () => tabs.value.flatMap((t) => (t.kind === 'board' && t.homePageId ? [t.id] : [])),
+  (current, previous) => {
+    const now = new Set(current)
+    const before = new Set(previous)
+    for (const id of new Set([...current, ...previous])) {
+      if (now.has(id) !== before.has(id)) delete viewports.value[id]
+    }
+  },
 )
 
 watch(

@@ -1,5 +1,5 @@
 import type { Action, Layer } from './model'
-import { isLayerLocked, subtreeIds } from './layers'
+import { alignedPatches, isLayerLocked, subtreeIds } from './layers'
 import { layerPaperPoint, type Point } from './panel-geometry'
 
 type Box = Pick<Layer, 'x' | 'y' | 'width' | 'height' | 'rotation'>
@@ -11,6 +11,10 @@ export function startTransform(layers: Layer[], id: string) {
   const layer = layers.find((l) => l.id === id)
   if (!layer || isLayerLocked(layers, layer)) return
   const ids = subtreeIds(layers, id)
+  for (const patch of alignedPatches(layers, layer)) {
+    if (isLayerLocked(layers, patch)) return
+    ids.add(patch.id)
+  }
   const members = structuredClone(layers.filter((l) => ids.has(l.id) && !isLayerLocked(layers, l)))
   const original = structuredClone(layer)
   const children = members.filter((l) => l.kind !== 'group')
@@ -43,7 +47,7 @@ export function transformedLayers(session: TransformSession, draft: Layer) {
   const sy = draft.height / original.height
   return session.members.map((layer) => {
     let geometry = box(draft)
-    if (layer.id !== original.id) {
+    if (layer.id !== original.id && layer.patchSourceId !== original.id) {
       const [cx, cy] = layerPaperPoint(draft, [
         (layer.x + layer.width / 2 - original.x) * sx,
         (layer.y + layer.height / 2 - original.y) * sy,
@@ -61,6 +65,7 @@ export function transformedLayers(session: TransformSession, draft: Layer) {
     return {
       ...layer,
       ...geometry,
+      ...(layer.id === original.id && layer.patchSourceId ? { patchSourceId: undefined } : {}),
       points:
         layer.kind === 'stroke'
           ? layer.points.map(([x, y]): Point => [x * sx, y * sy])

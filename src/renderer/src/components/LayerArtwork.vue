@@ -29,6 +29,7 @@ const children = computed(() =>
     v-show="layer.visible"
     :key="layer.id"
     :data-layer="layer.id"
+    :data-lettering="layer.kind === 'text' || layer.kind === 'balloon' ? '' : undefined"
     :data-pass="pass"
     :mask="
       pass === 'foreground' && layer.breakoutMask && layer.parentId
@@ -98,4 +99,10 @@ const children = computed(() =>
       />
     </g>
   </g>
+  <g
+    v-if="interactive && pass === 'base'"
+    :id="clipPrefix + 'ink-' + (folderId ?? 'root')"
+    data-editor-only="true"
+    pointer-events="none"
+  />
 </template>
