@@ -17,7 +17,7 @@ import { templateIds, buildTemplatePanels } from '../shared/panel-templates'
 import { inkBalloons } from '../shared/ink-balloons'
 import { defaultTail } from '../shared/balloon-geometry'
 import { defaultMotion } from '../shared/motion-lines'
-import { defaultSoundCurve } from '../shared/sound-lettering'
+import { soundInBox, soundPresetIds } from '../shared/sound-presets'
 import { makeAdoptAction } from '../shared/result-adoption'
 
 const identifier = z.string().uuid()
@@ -118,7 +118,7 @@ export const operation = z.discriminatedUnion('type', [
     height: layer.height.optional(),
     crossPanel: z.boolean().optional(),
     lobes: layer.lobes,
-    soundPreset: z.enum(['impact', 'slant', 'ambient']).optional(),
+    soundPreset: z.enum(soundPresetIds).optional(),
     effect: layer.effect.unwrap().optional(),
     toneDensity: z.number().min(0).max(1).optional(),
     focusRadius: layer.focusRadius,
@@ -268,9 +268,6 @@ function letteringLayer(command: Lettering, page: Page, panel?: Layer) {
           autoFit: true,
         }
       : { fill: '#171717' }),
-    ...(command.kind === 'text' && command.soundPreset
-      ? { name: '弧线拟声字', soundCurve: defaultSoundCurve(command.soundPreset) }
-      : {}),
     ...(effect
       ? {
           effect: command.effect,
@@ -286,6 +283,13 @@ function letteringLayer(command: Lettering, page: Page, panel?: Layer) {
         }
       : {}),
   })
+  if (command.kind === 'text' && command.soundPreset) {
+    const sound = soundInBox(item, command.soundPreset)
+    sound.name = '拟声 · ' + item.text.slice(0, 24)
+    if (command.x !== undefined) sound.x = command.x
+    if (command.y !== undefined) sound.y = command.y
+    return sound
+  }
   if (command.voice && item.kind !== 'effect')
     Object.assign(item, voiceStyle(command.voice, item.fontSize))
   if (command.fitText) Object.assign(item, balloonFit(item, undefined, !!command.tails))

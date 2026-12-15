@@ -9,7 +9,12 @@ import {
   type TemplateChoice,
 } from '../../../shared/panel-templates'
 import { isLayerLocked } from '../../../shared/layers'
-import { defaultSoundCurve } from '../../../shared/sound-lettering'
+import {
+  soundInBox,
+  soundPresetIds,
+  soundPresets,
+  type SoundPreset,
+} from '../../../shared/sound-presets'
 import { defaultMotion } from '../../../shared/motion-lines'
 import { execute, page, selected, notice } from '../editor'
 import { composition } from './composition-context'
@@ -18,7 +23,7 @@ type Style = NonNullable<Layer['balloonStyle']>
 export type Preset =
   | { kind: 'template'; id: TemplateChoice; label: string }
   | { kind: 'balloon'; id: Style; label: string; ink?: InkBalloon }
-  | { kind: 'sound'; id: 'impact' | 'slant' | 'ambient'; label: string; text: string }
+  | { kind: 'sound'; id: SoundPreset; label: string; text: string }
   | { kind: 'effect'; id: Layer['effect']; label: string }
 export type PresetHit = { x: number; y: number; panel?: Layer }
 
@@ -35,9 +40,12 @@ export const presets: Preset[] = [
     ink,
     label: inkBalloons[ink].name,
   })),
-  { kind: 'sound', id: 'impact', label: '冲击黑字白边', text: '轰隆' },
-  { kind: 'sound', id: 'slant', label: '斜向大拟声', text: '砰！' },
-  { kind: 'sound', id: 'ambient', label: '渐弱环境音', text: '沙沙沙' },
+  ...soundPresetIds.map((id) => ({
+    kind: 'sound' as const,
+    id,
+    label: soundPresets[id].label,
+    text: soundPresets[id].sample,
+  })),
   ...(['tone', 'speed', 'focus', 'action'] as const).map((id, i) => ({
     kind: 'effect' as const,
     id,
@@ -58,14 +66,16 @@ function presetLayer(preset: Exclude<Preset, { kind: 'template' }>, width: numbe
       autoFit: true,
     })
   if (preset.kind === 'sound')
-    return makeLayer('text', {
-      ...size,
-      text: preset.text,
-      soundCurve: defaultSoundCurve(preset.id),
-      fontSize: Math.max(8, Math.min(180, width * 0.18)),
-      fill: '#171717',
-      stroke: '#171717',
-    })
+    return soundInBox(
+      makeLayer('text', {
+        ...size,
+        text: preset.text,
+        fontSize: Math.max(8, Math.min(160, width * 0.26, height * 0.56)),
+        fill: '#171717',
+        stroke: '#171717',
+      }),
+      preset.id,
+    )
   return makeLayer('effect', {
     ...size,
     effect: preset.id,
@@ -80,7 +90,8 @@ export function presetPreview(preset: Preset) {
       (frame) =>
         makeLayer('panel', { ...frame, fill: '#dad7d9', stroke: '#363339', strokeWidth: 2 }),
     )
-  const layer = presetLayer(preset, 120, 70)
+  const layer =
+    preset.kind === 'sound' ? presetLayer(preset, 236, 115) : presetLayer(preset, 120, 70)
   if (preset.kind === 'balloon') {
     layer.text = preset.id === 'borderless' ? '心声' : ''
   }
@@ -125,8 +136,8 @@ export function createPreset(
       : frame.height * (preset.kind === 'sound' ? 0.35 : 1),
   )
   const layer = presetLayer(preset, width, height)
-  layer.x = hit ? hit.x - width / 2 : frame.x + (frame.width - width) / 2
-  layer.y = hit
+  layer.x += hit ? hit.x - width / 2 : frame.x + (frame.width - width) / 2
+  layer.y += hit
     ? hit.y - height / 2
     : frame.y + (preset.kind === 'sound' ? frame.height * 0.22 : (frame.height - height) / 2)
   layer.rotation = frame.rotation
@@ -147,7 +158,7 @@ export function creationOptions(kind: 'sound' | 'effect') {
   return presets
     .filter((preset) => preset.kind === kind)
     .map((preset) => ({
-      label: preset.label,
+      label: preset.kind === 'sound' ? preset.label + ' · ' + preset.text : preset.label,
       run: () => createPreset(preset as Extract<Preset, { kind: 'sound' | 'effect' }>),
     }))
 }

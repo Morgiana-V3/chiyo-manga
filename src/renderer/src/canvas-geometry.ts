@@ -92,6 +92,7 @@ export function moveShapeHandle(
     if (!layer.soundCurve) return {}
     const curve = soundCurveSchema.parse(layer.soundCurve)
     curve.points[handle.index] = bounded
+    if (curve.autoSpace) curve.autoSpace = false
     return soundCurveSchema.safeParse(curve).success ? { soundCurve: curve } : {}
   }
   if (handle.kind === 'motion') {

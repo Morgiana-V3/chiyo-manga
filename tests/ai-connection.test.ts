@@ -150,6 +150,24 @@ test('NovelAI 使用草稿 Token 读取订阅等级、余额、耗时，401 隐�
   )
   assert.ok(!failed.message.includes('mock-pst'))
 })
+test('NovelAI 的 V5 订阅额度与 Anlas 分开显示，取整为零时只按服务端标记提示额外扣费', async (t) => {
+  const dir = await temporarySettings(t)
+  const check = async (usage: unknown, tier = 3) => {
+    const result = await testAiConnection(dir, { service: 'nai', naiToken: 'mock-pst' }, async () =>
+      Response.json({ tier, trainingStepsLeft: { purchasedTrainingSteps: 30 }, usage }),
+    )
+    assert.equal(result.ok, true)
+    assert.match(result.message, /30 Anlas/)
+    return result.message
+  }
+  assert.match(await check({ isNegative: true, percent: 0 }), /订阅额度暂时用尽.*扣除 Anlas/)
+  assert.match(await check({ isNegative: false, percent: 12 }), /V5 订阅额度剩余 12%/)
+  for (const data of [null, {}, { percent: 0, isNegative: false }, { percent: 'unavailable' }]) {
+    assert.doesNotMatch(await check(data), /V5/)
+  }
+  assert.doesNotMatch(await check({ isNegative: true, percent: 0 }, 1), /V5/)
+})
+
 test('兼容服务认证、模型命中、非法地址及缺少 models 的中转', async (t) => {
   const dir = await temporarySettings(t)
   saveAiSettings(dir, {

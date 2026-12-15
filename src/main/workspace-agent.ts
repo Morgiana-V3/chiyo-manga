@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { surfaceCaption } from '../shared/surface-text'
+import { soundPresetIds, soundPresets } from '../shared/sound-presets'
 import { visiblePrintLayers } from '../shared/layers'
 import { guideById, guideReference } from '../shared/comic-guides'
 import { workflowReference } from '../shared/production-workflows'
@@ -454,7 +455,9 @@ const systemPrompt = [
   '整页编辑在同一 operations 内按顺序编排，最多 60 条。slotRefs 和 ref 是批内唯一的短名称（如 p1、wf1），后续命令可在相应 ID 字段使用。构图 ID 填画布卡 ID。以下 ? 表示可省略。',
   'layout.apply {id,templateId,gutterH?,gutterV?,slotRefs?}，模板为 four-grid/asymmetric-reveal/staggered-tiers/diagonal-clash/vertical-span/middle-banner/pacing-pause/inset-focus；slotRefs 按阅读顺序。',
   'shot.set {id,panelRefOrId,name?,prompt?,notes?,readingOrder?,strokeWidth?,fill?} 写入单格脚本。',
-  'lettering.place {id,panelRefOrId?,kind:balloon|text|effect,text?,speaker?,balloonStyle?,balloonInk?,voice?,fitText?,dialogueAlign?,tails?,vertical?,fontSize?,x?,y?,width?,height?,crossPanel?,lobes?,soundPreset?,effect?,toneDensity?,focusRadius?,ref?}。坐标为页面单位；lobes 为相对主泡的 {x,y,width,height,text} 数组。soundPreset 为 impact/slant/ambient；effect 为 tone/speed/focus/action，toneDensity 为 0..1。',
+  'lettering.place {id,panelRefOrId?,kind:balloon|text|effect,text?,speaker?,balloonStyle?,balloonInk?,voice?,fitText?,dialogueAlign?,tails?,vertical?,fontSize?,x?,y?,width?,height?,crossPanel?,lobes?,soundPreset?,effect?,toneDensity?,focusRadius?,ref?}。坐标为页面单位。lobes 为相对主泡的 {x,y,width,height,text} 数组。effect 为 tone/speed/focus/action，toneDensity 为 0..1。',
+  '拟声字用 kind:text，写单行 text，按声源选 soundPreset。靠近发声处，避开手、表情和关键接触点。' +
+    soundPresetIds.map((id) => id + ' ' + soundPresets[id].label).join('、'),
   'workflow.create {kind:nai-v5|gpt-image,title?,x?,y?,targetCompositionId?,targetPanelRefOrId?,recipe,ref?}。V5 配方含 prompt、negative、width、height、steps、scale、subjects:[{prompt,negative,center:[x,y]}]，坐标 0..1。GPT 配方含 prompt、model、size。',
   '嵌字可给 voice 选 speech 交谈、inner 心声、caption 旁白、shout 喊声、whisper 低语或 broadcast 播报。fitText=true 按排好版的字收紧独立气泡。竖排 dialogueAlign 可选 center 整段居中、columns 逐列居中、top 顶对齐。tails=[] 表示无尾；同一人连续说话先确认归属清楚再省尾。对照相邻格时，优先核对读序、动作因果、视线和物品去向，区分亲眼所见与角色的推断。',
   '画稿已有空白气泡时，lettering.place 选 balloonStyle=borderless 只排字。另加气泡可选 balloonInk，plain 轻声、round 常谈、long 讲述、press 追问、shake 发颤、cloud 心声、voice 广播、flame 呼喊、shock 惊叫、note 旁白、breath 耳语。V5 原图留白用 emptyBalloon={kind,side}，kind 选 oval/round/whisper/cloud/shout/shiver/double/broadcast/black/aside/flash/haze，side 选 left 或 right。平地站位可配 plane={horizon,eyeCm} 及角色 footing={footY,heightCm}，仍需 center。教学对照图仅供理解技法，不是当前作品中的画格。审阅时先核对相邻画格，再给出具体改法。',

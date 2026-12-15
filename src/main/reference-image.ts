@@ -57,7 +57,7 @@ export async function prepareV5Image(
   }
   const size = target ?? v5ReferenceSize(crop?.width ?? meta.width, crop?.height ?? meta.height)
   return image
-    .resize({ ...size, fit: target ? 'fill' : 'cover', position: 'centre' })
+    .resize({ ...size, fit: 'cover', position: 'centre' })
     .removeAlpha()
     .png()
     .toBuffer()

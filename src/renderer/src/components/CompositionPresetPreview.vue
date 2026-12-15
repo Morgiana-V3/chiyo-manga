@@ -7,7 +7,13 @@ const layers = computed(() => presetPreview(props.preset))
 </script>
 <template>
   <svg
-    :viewBox="preset.kind === 'template' ? '0 0 120 160' : '-12 -8 144 104'"
+    :viewBox="
+      preset.kind === 'template'
+        ? '0 0 120 160'
+        : preset.kind === 'sound'
+          ? '-4 -4 244 123'
+          : '-12 -8 144 104'
+    "
     :class="preset.kind"
     aria-hidden="true"
   >
@@ -28,5 +34,11 @@ svg {
 .effect {
   background: #d9d5d6;
   border-radius: 3px;
+}
+
+.sound {
+  background: #faf9f6;
+  border-radius: 4px;
+  height: 39px;
 }
 </style>

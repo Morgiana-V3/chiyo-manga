@@ -17,6 +17,8 @@ import {
   visiblePrintLayers,
 } from '../../../shared/layers'
 import type { Layer } from '../../../shared/model'
+import { soundEdit } from '../../../shared/sound-presets'
+import { validSoundText } from '../../../shared/sound-lettering'
 import { lineSettings } from '../../../shared/motion-lines'
 import { panelVertices } from '../../../shared/panel-geometry'
 import { storyboardTechniques } from '../../../shared/storyboard-techniques'
@@ -147,8 +149,10 @@ watch(
     composition.settingsPage = undefined
     folded.value = false
     await nextTick()
-    const field = sidebar.value?.querySelector<HTMLTextAreaElement>(
-      kind === 'text' ? '.composition-text-field textarea' : '.annotation-inspector textarea',
+    const field = sidebar.value?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      kind === 'text'
+        ? '.composition-text-field :is(input, textarea)'
+        : '.annotation-inspector textarea',
     )
     if (composition.inspectorFocus === request && field) {
       field.focus({ preventScroll: true })
@@ -330,6 +334,9 @@ function patch(patch: Partial<Layer>): void {
   if (!props.editing || !target || disabled.value || parentLocked.value) {
     return
   }
+  if (target.soundCurve && (patch.text !== undefined || patch.fontSize !== undefined)) {
+    patch = soundEdit(target, patch)
+  }
   void execute({ type: 'layer.update', pageId: props.editing.pageId, id: target.id, patch })
 }
 
@@ -341,6 +348,21 @@ function showTechniqueGuide(id: string) {
   }
 }
 
+function changeSound(event: Event) {
+  const field = event.target as HTMLInputElement
+  if (!validSoundText(field.value)) {
+    notice.value = '拟声字需要 1 至 96 个单行字符'
+    field.value = textLayer.value?.text ?? ''
+    return
+  }
+  patch({ text: field.value })
+}
+function finishSound(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  event.stopPropagation()
+  ;(event.currentTarget as HTMLInputElement).blur()
+}
 function changeFont(event: Event): void {
   const field = event.target as HTMLInputElement
   const size = field.valueAsNumber
@@ -482,8 +504,18 @@ function changeFont(event: Event): void {
         </div>
         <template v-if="textLayer">
           <label class="composition-text-field">
-            {{ textLayer.kind === 'balloon' ? '对白' : '文字' }}
+            {{ textLayer.soundCurve ? '拟声字' : textLayer.kind === 'balloon' ? '对白' : '文字' }}
+            <input
+              v-if="textLayer.soundCurve"
+              :key="textLayer.id"
+              type="text"
+              :value="textLayer.text"
+              :disabled="disabled || locked"
+              @change="changeSound"
+              @keydown.enter="finishSound"
+            />
             <textarea
+              v-else
               :key="textLayer.id"
               :value="textLayer.text"
               rows="2"
@@ -503,6 +535,7 @@ function changeFont(event: Event): void {
                 @change="changeFont"
             /></label>
             <div
+              v-if="!textLayer.soundCurve"
               class="composition-text-direction"
               role="group"
               aria-label="文字排版"
@@ -531,11 +564,11 @@ function changeFont(event: Event): void {
           :disabled="disabled || locked"
         >
           <FontInspector
-            v-if="textLayer"
+            v-if="textLayer && !textLayer.soundCurve"
             :layer="textLayer"
             :page-id="activePage.id"
           />
-          <label v-if="textLayer?.vertical"
+          <label v-if="textLayer?.vertical && !textLayer.soundCurve"
             ><input
               type="checkbox"
               :checked="textLayer.compactPunctuation"
@@ -964,8 +997,12 @@ function changeFont(event: Event): void {
   margin: 0 0 6px;
 }
 
-.composition-text-field textarea {
+.composition-text-field :is(textarea, input) {
   width: 100%;
+  min-width: 0;
+}
+
+.composition-text-field textarea {
   resize: vertical;
 }
 

@@ -1,9 +1,41 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import { paddedReference } from '../src/main/reference-image'
+import { paddedReference, prepareV5Image } from '../src/main/reference-image'
 import { createProject, type Asset, generationInputSchema } from '../src/shared/model'
 import { applyAction } from '../src/shared/actions'
+
+test('V5 底图按取景框居中等比裁切，横竖改幅均不挤压主体', async () => {
+  const source = Buffer.from(
+    '<svg width="330" height="200" xmlns="http://www.w3.org/2000/svg">' +
+      '<rect width="330" height="200" fill="black"/>' +
+      '<circle cx="200" cy="100" r="35" fill="white"/></svg>',
+  )
+  const crop = { left: 80, top: 20, width: 240, height: 160 }
+  for (const [width, height] of [
+    [1088, 960],
+    [512, 896],
+    [1024, 512],
+  ]) {
+    const output = await prepareV5Image(source, crop, { width, height })
+    const { data, info } = await sharp(output)
+      .greyscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    assert.deepEqual([info.width, info.height], [width, height])
+    const row = data.subarray((height / 2) * width, (height / 2 + 1) * width)
+    const col = Array.from({ length: height }, (_, y) => data[y * width + width / 2])
+    for (const pixels of [row, col]) {
+      const bright = Array.from(pixels, (v) => v > 127)
+      const start = bright.indexOf(true)
+      const end = bright.lastIndexOf(true)
+      assert.ok(Math.abs(start + end + 1 - pixels.length) <= 2)
+      const diameter = 70 * Math.max(width / crop.width, height / crop.height)
+      assert.ok(Math.abs(end - start + 1 - diameter) <= 2)
+    }
+  }
+})
+
 test('先按原图像素取景，再按区块比例补黑边，邻近设定不会进入发送图', async () => {
   const raw = Buffer.alloc(12 * 8 * 3)
   for (let y = 0; y < 8; y++)

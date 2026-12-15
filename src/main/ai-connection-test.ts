@@ -122,6 +122,15 @@ export async function testAiConnection(
       const subscription = z
         .object({
           tier: z.number().int().nonnegative(),
+          // V5 usage refills separately from the Anlas balance. Some endpoints
+          // omit it or return a rounded 0% while a generation is available.
+          usage: z
+            .object({
+              isNegative: z.boolean().optional(),
+              percent: z.number().min(0).max(100).optional(),
+            })
+            .optional()
+            .catch(undefined),
           trainingStepsLeft: z
             .object({
               fixedTrainingStepsLeft: z.number().optional(),
@@ -133,7 +142,7 @@ export async function testAiConnection(
       if (!subscription.success) {
         return finish(false, '服务返回了无效的订阅信息')
       }
-      const { tier, trainingStepsLeft } = subscription.data
+      const { tier, trainingStepsLeft, usage } = subscription.data
       const balance =
         trainingStepsLeft &&
         Object.values(trainingStepsLeft).some((value) => typeof value === 'number')
@@ -142,10 +151,12 @@ export async function testAiConnection(
               (trainingStepsLeft.purchasedTrainingSteps ?? 0)) +
             ' Anlas'
           : '余额未提供'
-      return finish(
-        true,
-        (['Free', 'Tablet', 'Scroll', 'Opus'][tier] ?? '等级 ' + tier) + ' · ' + balance,
-      )
+      const details = [['Free', 'Tablet', 'Scroll', 'Opus'][tier] ?? '等级 ' + tier, balance]
+      if (tier === 3) {
+        if (usage?.isNegative) details.push('V5 订阅额度暂时用尽，继续生成可能扣除 Anlas')
+        else if (usage?.percent) details.push('V5 订阅额度剩余 ' + usage.percent + '%')
+      }
+      return finish(true, details.join(' · '))
     }
     const models = z.object({ data: z.array(z.object({ id: z.string() })) }).safeParse(body)
     if (!models.success) {

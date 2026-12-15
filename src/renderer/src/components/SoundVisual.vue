@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { fontFamily, fontWeight } from '../../../shared/manga-fonts'
-import { computed } from 'vue'
-import { soundGlyphs, type SoundCurve } from '../../../shared/sound-lettering'
+import { computed, useId } from 'vue'
+import { soundGlyphs, soundMatrix, type SoundCurve } from '../../../shared/sound-lettering'
 import type { Layer } from '../../../shared/model'
 const props = defineProps<{ layer: Layer; curve: SoundCurve }>()
-const glyphs = computed(() => soundGlyphs(props.layer, props.curve))
+const maskPrefix = 'sound-' + useId() + '-'
+const glyphs = computed(() =>
+  soundGlyphs(props.layer, props.curve).map((g) => ({
+    ...g,
+    transform: 'matrix(' + soundMatrix(g, props.curve).join(' ') + ')',
+    ink: g.size * (props.curve.ink ?? 0),
+  })),
+)
 </script>
 <template>
   <g
@@ -19,18 +26,56 @@ const glyphs = computed(() => soundGlyphs(props.layer, props.curve))
     text-anchor="middle"
     dominant-baseline="central"
     :fill="layer.stroke"
-    :stroke="curve.border"
-    :stroke-width="curve.outline * 2"
     stroke-linejoin="round"
     paint-order="stroke fill"
   >
-    <text
+    <g
       v-for="(g, i) in glyphs"
       :key="i"
-      :transform="`translate(${g.x} ${g.y}) rotate(${g.angle})`"
+      :transform="g.transform"
       :font-size="g.size"
       :opacity="g.opacity"
-      >{{ g.char }}</text
     >
+      <text
+        v-if="g.ink >= 0 || curve.outline > 0"
+        :fill="g.ink < 0 ? curve.border : layer.stroke"
+        :stroke="curve.border"
+        :stroke-width="Math.max(0, curve.outline * 2 + g.ink)"
+        >{{ g.char }}</text
+      >
+      <text
+        v-if="g.ink > 0"
+        :stroke="layer.stroke"
+        :stroke-width="g.ink"
+        >{{ g.char }}</text
+      >
+      <template v-else-if="g.ink < 0">
+        <!-- Erode the letter itself. Overpainting white strokes would leave
+             a visible halo on screentones, even with outline set to zero. -->
+        <mask
+          :id="maskPrefix + i"
+          maskUnits="userSpaceOnUse"
+          :x="-g.size"
+          :y="-g.size"
+          :width="2 * g.size"
+          :height="2 * g.size"
+        >
+          <text
+            fill="white"
+            stroke="black"
+            :stroke-width="-g.ink"
+            paint-order="fill stroke"
+            >{{ g.char }}</text
+          >
+        </mask>
+        <rect
+          :x="-g.size"
+          :y="-g.size"
+          :width="2 * g.size"
+          :height="2 * g.size"
+          :mask="'url(#' + maskPrefix + i + ')'"
+        />
+      </template>
+    </g>
   </g>
 </template>

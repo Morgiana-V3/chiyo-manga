@@ -5,7 +5,7 @@ import { visiblePrintLayers } from './design-features'
 import { paperPolygon } from './breakout'
 import { area, panelVertices, type Point } from './panel-geometry'
 import { dialoguePolygons } from './lettering'
-import { soundGlyphs } from './sound-lettering'
+import { soundCorners, soundGlyphs } from './sound-lettering'
 import { balloonOverflows, layoutText } from './text-layout'
 import { anchoredLayer } from './tail-anchor'
 import { storyLinkIssue } from './story-links'
@@ -68,14 +68,10 @@ export function glyphFootprint(l: Layer, layout: typeof layoutText): MultiPolygo
     [x + w, y + h],
     [x, y + h],
   ]
-  if (l.soundCurve)
-    return soundGlyphs(l, l.soundCurve).map((g) => {
-      const half = g.size / 2 + l.soundCurve!.outline
-      const a = (g.angle * Math.PI) / 180
-      const ring = rect(-half, -half, 2 * half, 2 * half).map(([x, y]): Point => [
-        (g.x + x * Math.cos(a) - y * Math.sin(a)) / l.width,
-        (g.y + x * Math.sin(a) + y * Math.cos(a)) / l.height,
-      ])
+  const curve = l.soundCurve
+  if (curve)
+    return soundGlyphs(l, curve).map((g) => {
+      const ring = soundCorners(g, curve).map(([x, y]): Point => [x / l.width, y / l.height])
       return [paperPolygon(l, ring)]
     })
   const balloon = l.kind === 'balloon'

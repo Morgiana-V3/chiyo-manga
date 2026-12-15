@@ -40,6 +40,17 @@ const baseChoice = computed(() =>
     (choice) => choice.asset.id === base.value?.assetId && choice.view?.id === base.value?.viewId,
   ),
 )
+const cropNotice = computed(() => {
+  const source = baseChoice.value?.view ?? baseChoice.value?.asset
+  const { width, height } = props.recipe
+  if (!source || !(width > 0 && height > 0)) return ''
+  const ratio = (source.width * height) / (source.height * width)
+  const retained = Math.round(Math.min(ratio, 1 / ratio) * 100)
+  if (retained >= 99) return ''
+  return ratio > 1
+    ? `底图左右居中裁切，保留约 ${retained}% 宽度`
+    : `底图上下居中裁切，保留约 ${retained}% 高度`
+})
 function chooseBase(key: string) {
   const choice = baseChoices.value.find((item) => item.key === key)
   if (choice) {
@@ -115,6 +126,13 @@ function toggle(asset: Asset, viewId?: string) {
         :base="base"
         @change="base = { ...base, ...$event }"
       />
+    </div>
+    <div
+      v-if="cropNotice"
+      class="ref-position"
+    >
+      <span>{{ cropNotice }}</span>
+      <button @click="emit('positions')">查看取景</button>
     </div>
   </section>
   <section class="recipe-group">

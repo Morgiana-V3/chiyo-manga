@@ -76,7 +76,7 @@ function number(e: Event) {
   </div>
   <label
     >嵌字字体<AppSelect
-      :model-value="layer.fontFamily ?? ''"
+      :model-value="layer.fontFamily ?? (layer.soundCurve?.face === 'song' ? 'narration-song' : '')"
       :options="options"
       @update:model-value="patchSelected({ fontFamily: $event || 'Microsoft YaHei' })"
   /></label>
@@ -87,11 +87,15 @@ function number(e: Event) {
   <div class="field-grid">
     <label
       >字重<AppSelect
-        :model-value="String(fontWeight(layer))"
+        :model-value="
+          String(
+            layer.soundCurve && !layer.fontFamily && !layer.fontWeight ? 700 : fontWeight(layer),
+          )
+        "
         :options="['400', '500', '700', '900'].map((value) => ({ value, label: value }))"
         @update:model-value="patchSelected({ fontWeight: Number($event) as Layer['fontWeight'] })"
     /></label>
-    <label
+    <label v-if="!layer.soundCurve"
       >字距 · px<input
         type="number"
         min="-4"
@@ -100,7 +104,7 @@ function number(e: Event) {
         :value="layer.letterSpacing ?? 0"
         @change="patchSelected({ letterSpacing: number($event) })"
     /></label>
-    <label
+    <label v-if="!layer.soundCurve"
       >行距倍数<input
         type="number"
         min="1"
@@ -110,14 +114,14 @@ function number(e: Event) {
         @change="patchSelected({ lineHeight: number($event) })"
     /></label>
   </div>
-  <label v-if="layer.vertical"
+  <label v-if="!layer.soundCurve && layer.vertical"
     ><input
       type="checkbox"
       :checked="layer.tateChuYoko"
       @change="patchSelected({ tateChuYoko: !layer.tateChuYoko })"
     />纵中横 · 数字、短英文和双标点</label
   >
-  <label v-if="layer.vertical"
+  <label v-if="!layer.soundCurve && layer.vertical"
     >竖排禁则<AppSelect
       :model-value="layer.verticalLanguage ?? 'basic'"
       :options="[
@@ -129,7 +133,7 @@ function number(e: Event) {
         patchSelected({ verticalLanguage: $event as Layer['verticalLanguage'] })
       "
   /></label>
-  <label v-if="layer.vertical"
+  <label v-if="!layer.soundCurve && layer.vertical"
     ><input
       type="checkbox"
       :checked="layer.verticalRuby"
@@ -137,7 +141,7 @@ function number(e: Event) {
     />显示注音</label
   >
   <p
-    v-if="layer.vertical && layer.verticalRuby"
+    v-if="!layer.soundCurve && layer.vertical && layer.verticalRuby"
     class="muted"
   >
     注音写法：｜漢字《かんじ》

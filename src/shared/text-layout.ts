@@ -209,7 +209,11 @@ export function layoutText(
   const usableWidth = Math.max(1, width * (1 - 2 * inset) - 2 * padding)
   const usableHeight = Math.max(1, height * (1 - 2 * inset) - 2 * padding)
   const vertical = layer.vertical
-  const max = vertical ? usableHeight : usableWidth
+  // A 340 px oval at 15% inset can measure 237.99999999999997 px.
+  // Keep exact fits intact in both directions without changing the ink position.
+  const epsilon = 1e-8
+  const max = (vertical ? usableHeight : usableWidth) + epsilon
+  const cross = (vertical ? usableWidth : usableHeight) + epsilon
   const spacing = layer.letterSpacing ?? 0
   const language = layer.verticalLanguage ?? 'basic'
   const paragraphs = text.split('\n').map((p) => {
@@ -277,7 +281,7 @@ export function layoutText(
       extents.push(length)
       if (balance) balanceParagraph(lines, extents, first, groups, max, measureLine)
     }
-    overflow ||= !!text && lines.length * lineHeight > (vertical ? usableWidth : usableHeight)
+    overflow ||= !!text && lines.length * lineHeight > cross
     return {
       lines,
       extents,

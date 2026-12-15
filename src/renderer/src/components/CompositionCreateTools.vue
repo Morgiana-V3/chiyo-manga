@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { MessageCircle, AudioLines, Scan } from 'lucide-vue-next'
 import { balloonPreferences, saveBalloonPreferences, type Layer } from '../../../shared/model'
 import { mangaFonts } from '../../../shared/manga-fonts'
+import { soundPresets } from '../../../shared/sound-presets'
 import { state } from '../editor'
 import { composition } from '../board/composition-context'
 import BoardPopover from '../board/BoardPopover.vue'
@@ -178,6 +179,7 @@ onBeforeUnmount(cancel)
         class="preset-option"
       >
         <button
+          :title="preset.kind === 'sound' ? soundPresets[preset.id].hint : undefined"
           @pointerdown="start($event, preset)"
           @click="place(preset)"
         >

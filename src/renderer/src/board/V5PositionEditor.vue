@@ -276,6 +276,7 @@ function key(event: KeyboardEvent) {
               :asset="asset"
               :crop="crop"
               :label="asset.name"
+              preserveAspectRatio="xMidYMid slice"
             />
             <img
               v-else
@@ -711,8 +712,12 @@ small,
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: fill;
   pointer-events: none;
+}
+
+/* Match the centered crop sent to V5 so character positions follow the visible image. */
+.position-reference img {
+  object-fit: cover;
 }
 
 .subject-dot {

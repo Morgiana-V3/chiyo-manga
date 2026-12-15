@@ -16,6 +16,22 @@ export const soundCurveSchema = z.object({
   border: z.string().regex(/^#[a-fA-F0-9]{6}$/),
   tangent: z.boolean(),
   face: z.enum(['hei', 'song']),
+  // Optional so older books still use an untransformed font, including their original halo.
+  stretchX: z.number().min(0.35).max(3).optional(),
+  stretchY: z.number().min(0.35).max(3).optional(),
+  skew: z.number().min(-40).max(40).optional(),
+  // Amount added across a stroke, relative to the em. Negative values erode
+  // the ink inside a glyph, including when the outside halo is disabled.
+  ink: z.number().min(-0.025).max(0.1).optional(),
+  autoSpace: z.boolean().optional(),
+  // Preserve the chosen spacing when a user customizes the font or replaces the example text.
+  flow: z
+    .object({
+      rise: z.number().min(-0.5).max(0.5),
+      bow: z.number().min(-0.25).max(0.25),
+      spacing: z.number().min(0.5).max(2),
+    })
+    .optional(),
 })
 export type SoundCurve = z.infer<typeof soundCurveSchema>
 export function defaultSoundCurve(preset: 'impact' | 'slant' | 'ambient' = 'impact'): SoundCurve {
@@ -109,19 +125,47 @@ export function soundGlyphs(
   })
 }
 
+type Glyph = ReturnType<typeof soundGlyphs>[number]
+
+// The editor, print renderer and print checks must use the same local transform.
+// Apply the shear to each scaled letter, then turn it along its path.
+export function soundMatrix(g: Glyph, curve: SoundCurve) {
+  const radians = Math.PI / 180
+  const u = curve.stretchX ?? 1
+  const v = curve.stretchY ?? 1
+  const slant = Math.tan((curve.skew ?? 0) * radians)
+  const c = Math.cos(g.angle * radians)
+  const s = Math.sin(g.angle * radians)
+  return [c * u, s * u, (c * slant - s) * v, (s * slant + c) * v, g.x, g.y] as const
+}
+
+export function soundCorners(g: Glyph, curve: SoundCurve): SoundPoint[] {
+  const [a, b, c, d, x, y] = soundMatrix(g, curve)
+  // A thinner glyph never needs extra space. Keep the unmodified em as a
+  // conservative bound instead of shrinking the print checks past its corners.
+  const half = (g.size * (1 + Math.max(0, curve.ink ?? 0))) / 2 + curve.outline
+  return [
+    [-half, -half],
+    [half, -half],
+    [half, half],
+    [-half, half],
+  ].map(([dx, dy]): SoundPoint => [x + a * dx + c * dy, y + b * dx + d * dy])
+}
+
 // Keep a new sound's selection box near its letters after positioning them in a full panel.
 export function fitSoundBounds(layer: Layer): Layer {
   const curve = layer.soundCurve
   if (!curve) return layer
   const points = curve.points.map(([x, y]) => [x * layer.width, y * layer.height] as SoundPoint)
-  const pad = layer.fontSize * Math.max(1, curve.endSize) * 0.8 + curve.outline
-  const xs = points.map(([x]) => x)
-  const ys = points.map(([, y]) => y)
+  const bounds = [...points, ...soundGlyphs(layer, curve).flatMap((g) => soundCorners(g, curve))]
+  const pad = Math.max(2, layer.fontSize * 0.06)
+  const xs = bounds.map(([x]) => x)
+  const ys = bounds.map(([, y]) => y)
   const left = Math.min(...xs) - pad
   const top = Math.min(...ys) - pad
   const width = Math.max(...xs) + pad - left
   const height = Math.max(...ys) + pad - top
-  if (width > 10000 || height > 10000) return layer
+  if (width < 8 || height < 8 || width > 10000 || height > 10000) return layer
   const dx = left + width / 2 - layer.width / 2
   const dy = top + height / 2 - layer.height / 2
   const a = (layer.rotation * Math.PI) / 180

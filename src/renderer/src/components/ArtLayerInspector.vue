@@ -10,7 +10,9 @@ import { isLayerLocked, isLayerVisible, linkedOriginal } from '../../../shared/l
 import ForegroundCutoutDialog from './ForegroundCutoutDialog.vue'
 import RegionInspector from './RegionInspector.vue'
 import { composition, openCompositionEditor } from '../board/composition-context'
-import { defaultSoundCurve, type SoundCurve, validSoundText } from '../../../shared/sound-lettering'
+import SoundInspector from './SoundInspector.vue'
+import { validSoundText } from '../../../shared/sound-lettering'
+import { soundEdit, soundType, suggestSound } from '../../../shared/sound-presets'
 import { defaultMotion } from '../../../shared/motion-lines'
 import { makeLayer, type Layer, type Page } from '../../../shared/model'
 import { panelVertices, layerPaperPoint } from '../../../shared/panel-geometry'
@@ -27,9 +29,6 @@ const patchBase = computed(() => linkedOriginal(props.page.layers, props.layer))
 function patch(patch: Partial<Layer>) {
   void execute({ type: 'layer.update', id: props.layer.id, pageId: props.page.id, patch })
 }
-function curve(p: Partial<SoundCurve>) {
-  patch({ soundCurve: { ...defaultSoundCurve(), ...props.layer.soundCurve, ...p } })
-}
 function number(e: Event) {
   return (e.target as HTMLInputElement).valueAsNumber
 }
@@ -42,7 +41,16 @@ function toggleSound() {
     notice.value = '拟声字需要 1 至 96 个单行字符'
     return
   }
-  curve({ border: letteringHalo(props.layer.stroke) ?? '#ffffff' })
+  const style = soundType(suggestSound(props.layer.text))
+  patch(
+    soundEdit(props.layer, {
+      ...style,
+      soundCurve: {
+        ...style.soundCurve,
+        border: letteringHalo(props.layer.stroke) ?? '#ffffff',
+      },
+    }),
+  )
 }
 function bleed(side: 'left' | 'right' | 'top' | 'bottom') {
   const l = props.layer
@@ -201,11 +209,6 @@ function foreground(partial = false) {
     }
   }
 }
-const soundFields = [
-  { id: 'outline', label: '描边宽', min: 0, max: 16, step: 0.5 },
-  { id: 'endSize', label: '末端缩放', min: 0.25, max: 2.5, step: 0.05 },
-  { id: 'endOpacity', label: '末端不透明度', min: 0.1, max: 1, step: 0.05 },
-] as const
 </script>
 <template>
   <SurfaceTextDialog
@@ -432,55 +435,23 @@ const soundFields = [
       </details>
     </template>
   </template>
-  <template v-if="layer.kind === 'text'"
-    ><button @click="toggleSound">
-      {{ layer.soundCurve ? '转为普通文字' : '转为弧线拟声字' }}
-    </button>
+  <template v-if="layer.kind === 'text'">
     <LetteringInk
       v-if="!layer.soundCurve"
       :layer="layer"
       @patch="patch"
     />
-    <div
-      v-if="layer.soundCurve"
-      class="field-grid"
-    >
-      <label
-        >字体<AppSelect
-          :model-value="layer.soundCurve.face"
-          :options="
-            [
-              { value: 'hei', label: '黑体' },
-              { value: 'song', label: '宋体' },
-            ] as const
-          "
-          @update:model-value="curve({ face: $event })"
-      /></label>
-      <label
-        v-for="f in soundFields"
-        :key="f.id"
-        >{{ f.label
-        }}<input
-          type="number"
-          :value="layer.soundCurve[f.id]"
-          :min="f.min"
-          :max="f.max"
-          :step="f.step"
-          @change="curve({ [f.id]: number($event) })"
-      /></label>
-      <LetteringInk
-        :layer="layer"
-        @patch="patch"
-      />
-      <label
-        ><input
-          type="checkbox"
-          :checked="layer.soundCurve.tangent"
-          @change="curve({ tangent: !layer.soundCurve.tangent })"
-        />沿切线旋转</label
-      >
-    </div></template
-  >
+    <SoundInspector
+      v-else
+      :layer="layer"
+      :page-id="page.id"
+      :curve="layer.soundCurve"
+      @patch="patch"
+    />
+    <button @click="toggleSound">
+      {{ layer.soundCurve ? '转为普通文字' : '转为拟声字' }}
+    </button>
+  </template>
   <template v-if="layer.kind === 'effect'">
     <label
       >效果层<AppSelect

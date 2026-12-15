@@ -11,6 +11,7 @@ import {
   storyLinkIssue,
 } from './story-links'
 import { validSoundText } from './sound-lettering'
+import { soundEdit } from './sound-presets'
 
 // A manually linked excerpt can be shorter than a line, or outside the
 // dialogue entirely. Retain that exact range when confirming an adaptation.
@@ -49,7 +50,7 @@ function useLine(layer: Layer, entry: ScriptEntry, assets: Asset[]) {
   if (layer.lobes?.length) throw new Error('连体气泡请逐段校改，或保留成页文字')
   if (layer.soundCurve && !validSoundText(entry.text))
     throw new Error('拟声字只支持 1 至 96 个单行字符')
-  const updated = { ...layer, text: entry.text }
+  const updated = { ...layer, ...soundEdit(layer, { text: entry.text }) }
   const speaker = entry.speaker
   if (
     speaker &&

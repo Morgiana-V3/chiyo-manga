@@ -6,7 +6,8 @@ import { makeLayer, type Layer, type Page, type StoryLink } from '../../../share
 import { layerPaperPoint, panelVertices, type Point } from '../../../shared/panel-geometry'
 import { readingPanels, type Direction } from '../../../shared/panel-order'
 import type { ScriptEntry } from '../../../shared/script-lines'
-import { defaultSoundCurve, fitSoundBounds, validSoundText } from '../../../shared/sound-lettering'
+import { validSoundText } from '../../../shared/sound-lettering'
+import { arrangeSound, soundType, suggestSound } from '../../../shared/sound-presets'
 import { lineSnapshot, resolveStoryAnchor, storyAnchor } from '../../../shared/story-links'
 import { layoutBalloonText } from '../balloon-text'
 
@@ -134,7 +135,7 @@ function lineLayer(row: ScriptEntry, panel: Layer, direction: Direction, vertica
     balanceDialogue: !sound,
     textPadding: 10,
     ...(vertical !== undefined && !sound ? { vertical } : {}),
-    ...(sound ? { soundCurve: defaultSoundCurve(), fontFamily: 'sfx-impact', strokeWidth: 0 } : {}),
+    ...(sound ? { ...soundType(suggestSound(row.text)), strokeWidth: 0 } : {}),
   })
 }
 
@@ -142,11 +143,9 @@ function candidate(base: Layer, scale: number) {
   const units = Array.from(base.text).length
   const size = base.fontSize * scale
   if (base.soundCurve) {
-    const compact = fitSoundBounds({
+    const compact = arrangeSound({
       ...base,
       fontSize: Math.max(10, Math.round(size * 1.35)),
-      width: Math.max(74, units * size * 1.7),
-      height: Math.max(50, size * 3),
     })
     return { ...compact, x: 0, y: 0 }
   }

@@ -88,6 +88,30 @@ test('收框不偷改字级、原有断句和方向，手动尾尖在旋转后�
     }
   }
 })
+test('收框刚好容纳六个字时，浮点舍入不会让末尾问号和前一个字另起一列', () => {
+  for (const vertical of [true, false]) {
+    const layer = bubble({
+      text: '就是这个吧？',
+      vertical,
+      balloonInk: 'plain',
+      width: 1600,
+      height: 1600,
+      fontSize: 39,
+      textPadding: 2,
+      lineHeight: 1.24,
+    })
+    const fit = balloonFit(layer)
+    assert.ok(fit)
+    const fitted = { ...layer, ...fit }
+    assert.equal(vertical ? fitted.height : fitted.width, 340)
+    const layout = layoutText(fitted)
+    assert.equal(layout.lines.length, 1)
+    assert.equal(layout.size, 39)
+    assert.equal(layout.overflow, false)
+    const smaller = { ...fitted, [vertical ? 'height' : 'width']: 339.99, autoFit: false }
+    assert.equal(layoutText(smaller).overflow, true)
+  }
+})
 test('只对可独立调整的气泡贴合，不擅动连体、手绘、无字、超界的尾尖和溢出内容', () => {
   for (const l of [
     bubble({ text: '   ' }),
