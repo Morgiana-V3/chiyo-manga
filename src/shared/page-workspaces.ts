@@ -211,17 +211,20 @@ export function pageBoardPlan(project: Project, pageIds?: string[]) {
     }
   const related = (i: BoardElement) => {
     if (i.kind === 'page') return i.pageId
+    if (i.kind === 'text') return i.note?.target?.pageId
     return isGenerationCard(i) ? i.targetPanel?.pageId : undefined
   }
   for (const board of boards) {
     const cards = new Map(board.items.map((i) => [i.id, i]))
     const inBlock = new Set<string>()
     for (const item of board.items) {
-      if (!isGenerationCard(item) || !item.targetPanel) continue
-      const row = byPage.get(item.targetPanel.pageId)
+      const panel = isGenerationCard(item) ? item.targetPanel : undefined
+      const anchor = item.kind === 'text' ? item.note?.target : panel
+      if (!anchor) continue
+      const row = byPage.get(anchor.pageId)
       if (row && board !== row.home) {
         moves.set(item.id, row)
-        recipes++
+        if (isGenerationCard(item)) recipes++
       }
     }
     for (const group of board.groups ?? []) {

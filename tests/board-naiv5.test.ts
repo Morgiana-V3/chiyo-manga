@@ -7,7 +7,13 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { zipSync, unzipSync, strFromU8 } from 'fflate'
 import sharp from 'sharp'
-import { createProject, makeLayer, validateProject, projectSchema } from '../src/shared/model'
+import {
+  createProject,
+  makeLayer,
+  validateProject,
+  projectSchema,
+  maxProjectAssets,
+} from '../src/shared/model'
 import {
   boardAssetIds,
   boardRemovalPlan,
@@ -512,7 +518,10 @@ test('删除运行卡、切换工程、故障和重启恢复均不会追加旧�
   assert.throws(() => missingToken.runCard(id), /Token/)
   assert.throws(() => queue.runCard(randomUUID()), /不存在/)
   const asset = await store.importImage(await png(), 'artwork')
-  store.project.assets = Array.from({ length: 995 }, () => ({ ...asset, id: randomUUID() }))
+  store.project.assets = Array.from({ length: maxProjectAssets - 5 }, () => ({
+    ...asset,
+    id: randomUUID(),
+  }))
   assert.throws(() => queue.runCard(id), /清理未引用工作图/)
 })
 
@@ -889,14 +898,19 @@ test('元素分组使用书稿页序并保留各卡片的画布层级', () => {
     { kind: 'nai-v5', z: 3 },
     { kind: 'page', z: 1, pageIndex: 0 },
     { kind: 'portal', z: 4 },
+    { kind: 'blocking', z: 9 },
+    { kind: 'camera', z: 10 },
   ] as const
   const items = [...cards]
   const before = structuredClone(items)
   const groups = groupBoardElements(items)
   assert.deepEqual(
     groups.map((g) => g.kind),
-    ['page', 'image', 'nai-v5', 'gpt-image', 'text', 'portal'],
+    ['page', 'image', 'nai-v5', 'gpt-image', 'text', 'portal', 'blocking', 'camera'],
   )
+  assert.deepEqual(groups.find((group) => group.kind === 'portal')?.rows, [cards[6]])
+  assert.deepEqual(groups.find((group) => group.kind === 'blocking')?.rows, [cards[7]])
+  assert.equal(groups.at(-1)?.label, '3D 镜头')
   assert.deepEqual(groups.at(-1)?.rows, [cards.at(-1)])
   assert.deepEqual(
     groups[0].rows.map((r) => r.z),

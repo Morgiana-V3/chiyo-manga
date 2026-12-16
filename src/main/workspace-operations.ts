@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { initialLens } from '../shared/camera-stage'
+import { adjustLens, editLayout, sceneInputs } from './scene-operations'
 import { voiceTypes, voiceStyle } from '../shared/manga-fonts'
 import { balloonFit } from '../shared/balloon-fit'
 import {
   boardCoordinate,
+  blockingSize,
+  lensSize,
+  cameraScene,
+  type CameraCard,
   findCanvasBoard,
   isGenerationCard,
   outputAsset,
@@ -82,7 +88,16 @@ const shotFields = z.object({
   strokeWidth: layer.strokeWidth.unwrap().optional(),
   fill: layer.fill.unwrap().optional(),
 })
+const scene = sceneInputs(refOrId)
 export const operation = z.discriminatedUnion('type', [
+  scene['blocking.create'].extend({ type: z.literal('blocking.create'), ref: alias.optional() }),
+  scene['blocking.continue'].extend({
+    type: z.literal('blocking.continue'),
+    ref: alias.optional(),
+  }),
+  scene['blocking.update'].extend({ type: z.literal('blocking.update') }),
+  scene['camera.create'].extend({ type: z.literal('camera.create'), ref: alias.optional() }),
+  scene['camera.adjust'].extend({ type: z.literal('camera.adjust') }),
   z.strictObject({
     type: z.literal('layout.apply'),
     id: identifier,
@@ -139,7 +154,7 @@ export const operation = z.discriminatedUnion('type', [
     type: z.literal('reference.bind'),
     targetRefOrId: refOrId,
     sourceCardId: refOrId,
-    mode: z.enum(['reference', 'img2img']).optional(),
+    mode: z.enum(['reference', 'img2img', 'blocking']).optional(),
     role: z.enum(['character', 'outfit', 'style']).optional(),
     strength: z.number().min(0.01).max(5).optional(),
     keepOutfit: z.boolean().optional(),
@@ -164,6 +179,18 @@ export const operation = z.discriminatedUnion('type', [
     id: refOrId,
     x: boardCoordinate.optional(),
     y: boardCoordinate.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('note.add'),
+    id: identifier,
+    panelRefOrId: refOrId.optional(),
+    title: title.optional(),
+    text: text.trim().min(1),
+  }),
+  z.strictObject({
+    type: z.literal('note.status'),
+    id: identifier,
+    done: z.boolean(),
   }),
   z.strictObject({
     type: z.literal('text'),
@@ -195,14 +222,17 @@ export const operation = z.discriminatedUnion('type', [
 ])
 
 type Operation = z.infer<typeof operation>
-type Workflow = Extract<Operation, { type: 'workflow.create' }>
 type Lettering = Extract<Operation, { type: 'lettering.place' }>
 const naiPatch = z.strictObject(naiFields).partial()
 const gptPatch = z.strictObject(gptFields).partial()
 
-function workflowPosition(command: Workflow, items: BoardElement[], composition?: BoardElement) {
-  const width = 320
-  const height = 380
+function cardPosition(
+  command: { x?: number; y?: number },
+  items: BoardElement[],
+  composition?: BoardElement,
+  { width, height } = { width: 320, height: 380 },
+  rowGap = 24,
+) {
   let x = command.x ?? (composition ? composition.x + composition.width + 64 : 120)
   let y = command.y ?? composition?.y ?? 100
   if (command.x === undefined || command.y === undefined) {
@@ -211,12 +241,12 @@ function workflowPosition(command: Workflow, items: BoardElement[], composition?
         (item) =>
           x < item.x + item.width + 24 &&
           x + width + 24 > item.x &&
-          y < item.y + item.height + 24 &&
-          y + height + 24 > item.y,
+          y < item.y + item.height + rowGap &&
+          y + height + rowGap > item.y,
       )
       if (!collisions.length) break
       if (command.y === undefined)
-        y = Math.max(...collisions.map((item) => item.y + item.height + 24))
+        y = Math.max(...collisions.map((item) => item.y + item.height + rowGap))
       else x = Math.max(...collisions.map((item) => item.x + item.width + 24))
     }
   }
@@ -321,6 +351,11 @@ export function canvasActions(
     if (!item) throw new Error('AI 请求的元素不在当前画布，未应用修改')
     return item
   }
+  function plan(key: string) {
+    const item = card(key)
+    if (item.kind !== 'blocking') throw new Error('需要当前画布上的站位图')
+    return item
+  }
   function pageFor(key: string) {
     const item = card(key)
     const page = item.kind === 'page' && draft.pages.find((p) => p.id === item.pageId)
@@ -335,6 +370,85 @@ export function canvasActions(
   const nextZ = () => Math.min(100000, Math.max(0, ...items().map((i) => i.z)) + 1)
   for (const command of operations) {
     switch (command.type) {
+      case 'blocking.create':
+      case 'blocking.continue': {
+        const source = command.type === 'blocking.continue' ? plan(command.sourceCardId) : undefined
+        const id = randomUUID()
+        add({
+          type: 'board.item.add',
+          item: {
+            kind: 'blocking',
+            id,
+            z: nextZ(),
+            title: command.title ?? '站位图',
+            ...cardPosition(command, items(), source, blockingSize),
+            layout: editLayout(command, source?.layout),
+            previous: source && { sourceCardId: source.id },
+          },
+        })
+        bind(command.ref, id)
+        break
+      }
+      case 'blocking.update': {
+        const target = plan(command.id)
+        if (
+          !command.actors &&
+          !command.obstacles &&
+          !command.camera &&
+          !command.removeActors &&
+          !command.removeObstacles
+        )
+          throw new Error('请指定要修改的站位、人物或阻挡物')
+        add({
+          type: 'board.item.update',
+          id: target.id,
+          patch: { layout: editLayout(command, target.layout) },
+        })
+        break
+      }
+      case 'camera.create':
+      case 'camera.adjust': {
+        const source = command.sourceCardId ? plan(command.sourceCardId) : undefined
+        let camera: CameraCard
+        if (command.type === 'camera.create') {
+          camera = {
+            id: randomUUID(),
+            kind: 'camera',
+            z: nextZ(),
+            setup: command.setup ?? 'dialogue',
+            lens: initialLens(),
+            ...cardPosition(command, items(), source, lensSize),
+            title: command.title ?? '3D 镜头',
+          }
+        } else {
+          const existing = card(command.id)
+          if (existing.kind !== 'camera') throw new Error('需要当前画布上的 3D 镜头')
+          if (
+            !command.setup &&
+            command.sourceCardId === undefined &&
+            !command.preset &&
+            !Object.keys(command.lens ?? {}).length
+          )
+            throw new Error('请指定要调整的镜头参数或站位图来源')
+          camera = { ...existing, setup: command.setup ?? existing.setup }
+        }
+        if (source) camera.blocking = { sourceCardId: source.id }
+        if (command.sourceCardId === null) delete camera.blocking
+        if (command.setup && camera.blocking)
+          throw new Error('已有站位来源。使用独立布局时请同时传 sourceCardId 为 null')
+        camera.lens = adjustLens(cameraScene(draft, camera), command)
+        if (command.type === 'camera.create') {
+          add({ type: 'board.item.add', item: camera })
+          bind(command.ref, camera.id)
+        } else {
+          add({
+            type: 'board.item.update',
+            id: camera.id,
+            patch: { lens: camera.lens, setup: camera.setup, blocking: camera.blocking ?? null },
+          })
+        }
+        break
+      }
       case 'layout.apply': {
         const page = pageFor(command.id)
         const count = buildTemplatePanels(page, command.templateId, command).length
@@ -384,7 +498,7 @@ export function canvasActions(
         const common = {
           id: randomUUID(),
           z: nextZ(),
-          ...workflowPosition(command, items(), composition),
+          ...cardPosition(command, items(), composition),
           title: command.title ?? (command.kind === 'nai-v5' ? 'V5 生图' : 'GPT 生图'),
           targetPanel,
           status: 'idle' as const,
@@ -409,6 +523,23 @@ export function canvasActions(
       case 'reference.bind': {
         const target = card(command.targetRefOrId)
         const source = card(command.sourceCardId)
+        if (command.mode === 'blocking') {
+          if (
+            (source.kind !== 'blocking' && source.kind !== 'camera') ||
+            !isGenerationCard(target)
+          ) {
+            throw new Error('站位连线需要站位图或 3D 镜头和生图节点')
+          }
+          if (target.blocking) {
+            throw new Error('生图节点已设置站位图或镜头，请先确认原有站位')
+          }
+          add({
+            type: 'board.item.update',
+            id: target.id,
+            patch: { blocking: { sourceCardId: source.id } },
+          })
+          break
+        }
         const asset = draft.assets.find((a) => a.id === outputAsset(source))
         if (!asset || source.id === target.id || !isGenerationCard(target))
           throw new Error('参考连线需要有效来源素材与独立生图节点')
@@ -491,6 +622,35 @@ export function canvasActions(
             y: command.y ?? Math.min(50000, item.y + 40),
             z: nextZ(),
           },
+        })
+        break
+      }
+      case 'note.add': {
+        const page = pageFor(command.id)
+        const panel = command.panelRefOrId ? panelFor(page, command.panelRefOrId) : undefined
+        const target = { pageId: page.id, ...(panel && { panelId: panel.id }) }
+        const size = { width: 324, height: 196 }
+        add({
+          type: 'board.item.add',
+          item: {
+            id: randomUUID(),
+            kind: 'text',
+            title: command.title ?? '备注',
+            text: command.text,
+            note: { done: false, target },
+            ...cardPosition({}, items(), card(command.id), size, 64),
+            z: nextZ(),
+          },
+        })
+        break
+      }
+      case 'note.status': {
+        const item = card(command.id)
+        if (item.kind !== 'text' || !item.note) throw new Error('需要当前画布上的备注节点')
+        add({
+          type: 'board.item.update',
+          id: item.id,
+          patch: { note: { ...item.note, done: command.done } },
         })
         break
       }

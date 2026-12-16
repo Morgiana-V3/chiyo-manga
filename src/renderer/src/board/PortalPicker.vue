@@ -1,6 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { Check, ChevronRight, Frame, Image, PanelsTopLeft, Search, Type, X } from 'lucide-vue-next'
+import {
+  Check,
+  ChevronRight,
+  Frame,
+  Image,
+  MapPin,
+  Camera,
+  PanelsTopLeft,
+  Search,
+  Type,
+  X,
+} from 'lucide-vue-next'
 import type { PortalTarget } from '../../../shared/board-portals'
 import { state } from '../editor'
 import type { BoardBox } from './geometry'
@@ -23,6 +34,8 @@ const emit = defineEmits<{
   close: [restore?: boolean]
 }>()
 const icons = {
+  blocking: MapPin,
+  camera: Camera,
   board: Frame,
   image: Image,
   page: PanelsTopLeft,

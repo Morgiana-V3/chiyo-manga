@@ -1,3 +1,4 @@
+import { libraryOutput } from './library-output'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -169,7 +170,7 @@ async function main() {
   const result = template
     .replace('PROGRAM_HASH', createHash('sha256').update(source).digest('base64'))
     .replace('<!--cards-->', () => cards.join('\n') + practice())
-  const dir = resolve(process.argv[3] || 'release/制作笔记')
+  const dir = resolve(process.argv[3] || libraryOutput)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, '分镜参考筛选.html'), result)
   console.log('分镜取舍', notes.length, '例，制作指南', guideById.size, '条')

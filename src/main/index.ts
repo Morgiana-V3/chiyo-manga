@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, net } from 'electron'
+import { productionPath } from './production-paths'
 import { registerReprint } from './reprint-dialog'
 import { AnnotationQueue } from './annotation-queue'
 import { GptImageQueue } from './gpt-image'
@@ -95,7 +96,7 @@ async function saveProject(saveAs: boolean): Promise<boolean> {
   if (saveAs || !path) {
     const result = await dialog.showSaveDialog(window, {
       title: '保存漫画工程',
-      defaultPath: `${store.project.name.replace(/[<>:"/\\|?*]/g, '_')}.chiyo`,
+      defaultPath: productionPath(app.getPath('desktop'), store.project.name),
       filters: [{ name: 'Chiyo 漫画工程', extensions: ['chiyo'] }],
     })
     if (result.canceled || !result.filePath) {
@@ -161,7 +162,12 @@ async function boot(): Promise<void> {
     chooseExportPath: async (defaultPath) => {
       const result = await dialog.showSaveDialog(window, {
         title: '导出批注编辑包',
-        defaultPath,
+        defaultPath: productionPath(
+          app.getPath('desktop'),
+          store.project.name,
+          defaultPath,
+          '素材',
+        ),
         filters: [{ name: '编辑包', extensions: ['zip'] }],
       })
       return result.filePath ?? null
@@ -355,7 +361,12 @@ async function boot(): Promise<void> {
     )
     const result = await dialog.showSaveDialog(window, {
       title: '导出 PNG',
-      defaultPath: name.replace(/\.png$/i, '') + '.png',
+      defaultPath: productionPath(
+        app.getPath('desktop'),
+        store.project.name,
+        name.replace(/\.png$/i, '') + '.png',
+        '素材',
+      ),
       filters: [{ name: 'PNG', extensions: ['png'] }],
     })
     if (!result.filePath) return null
@@ -651,7 +662,12 @@ async function boot(): Promise<void> {
     try {
       const result = await dialog.showSaveDialog(window, {
         title: '导出原图尺寸蒙版',
-        defaultPath: `${region.name.replace(/[<>:"/\\|?*]/g, '_')}-mask.png`,
+        defaultPath: productionPath(
+          app.getPath('desktop'),
+          store.project.name,
+          `${region.name.replace(/[<>:"/\\|?*]/g, '_')}-mask.png`,
+          '素材',
+        ),
         filters: [{ name: 'PNG 蒙版', extensions: ['png'] }],
       })
       if (result.canceled || !result.filePath) return null
@@ -700,7 +716,12 @@ async function boot(): Promise<void> {
       )
       const result = await dialog.showSaveDialog(window, {
         title,
-        defaultPath: name + (edition ? '-灰度' : '') + (page ? '.png' : '.cbz'),
+        defaultPath: productionPath(
+          app.getPath('desktop'),
+          project.name,
+          name + (edition ? '-灰度' : '') + (page ? '.png' : '.cbz'),
+          page ? '漫画原页' : undefined,
+        ),
         filters: page
           ? [{ name: '灰度 PNG', extensions: ['png'] }]
           : [{ name: '漫画书归档', extensions: ['cbz'] }],
@@ -735,7 +756,12 @@ async function boot(): Promise<void> {
         .parse(dataUrl)
       const result = await dialog.showSaveDialog(window, {
         title: '导出漫画页',
-        defaultPath: `${store.project.name}.png`,
+        defaultPath: productionPath(
+          app.getPath('desktop'),
+          store.project.name,
+          store.project.name + '.png',
+          '素材',
+        ),
         filters: [{ name: 'PNG 图片', extensions: ['png'] }],
       })
       if (result.canceled || !result.filePath) {

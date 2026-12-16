@@ -1,0 +1,134 @@
+import { cameraComposition } from './camera-composition'
+import { cameraAngle, worldPoint, type CameraScene, type Vec3 } from './camera-stage'
+import { actorHeading } from './scene-orientation'
+import { compareBlocking } from './scene-motion'
+
+type Shot = ReturnType<typeof cameraComposition>
+
+// The line of action lives in the floor plane. A change in projected screen
+// order alone can be caused by a roll, a crop, or the actors exchanging places.
+function line(scene: CameraScene, pair: number[]) {
+  const [a, b] = pair.map((slot) => scene.actors.find((actor) => actor.slot === slot))
+  if (!a || !b) return
+  const [ax, , az] = worldPoint(a)
+  const [bx, , bz] = worldPoint(b)
+  const dx = bx - ax
+  const dz = bz - az
+  const length = Math.hypot(dx, dz)
+  if (length < 0.001) return
+  return ([x, , z]: Vec3) => {
+    const distance = (dx * (z - az) - dz * (x - ax)) / length
+    return Math.abs(distance) < 0.01 ? 0 : Math.sign(distance)
+  }
+}
+
+function screenOrder(shot: Shot, pair: number[]) {
+  const [a, b] = pair.map((slot) => shot.visible.find(({ actor }) => actor.slot === slot))
+  if (!a || !b || a.center[0] === b.center[0]) return
+  return a.center[0] < b.center[0] ? pair : [...pair].reverse()
+}
+
+function compareAxis(
+  scene: CameraScene,
+  shot: Shot,
+  before?: CameraScene,
+  previous?: Shot,
+  slots?: number[],
+) {
+  const common = scene.actors.filter((a) => !before || before.actors.some((b) => b.slot === a.slot))
+  const pair =
+    slots ??
+    common
+      .map((a) => a.slot)
+      .sort((a, b) => a - b)
+      .slice(0, 2)
+  if (slots && (pair[0] === pair[1] || pair.some((id) => !scene.actors.some((a) => a.slot === id))))
+    throw new Error('请选择本镜头中两位不同人物的编号')
+  const order = screenOrder(shot, pair)
+  const oldOrder = previous && screenOrder(previous, pair)
+  const result = (status: string, reason: string, crossed: boolean | null = null) => ({
+    pair,
+    status,
+    crossed,
+    reason,
+    leftToRight: order,
+    previousLeftToRight: oldOrder,
+    screenReversed: order && oldOrder ? order[0] !== oldOrder[0] : null,
+  })
+  const currentLine = line(scene, pair)
+  if (!currentLine) return result('indeterminate', '缺少两位可对应且落点不同的人物，无法建立轴线。')
+  if (!before || !previous)
+    return result('no_reference', '请用 compareTo 指定上一镜头，或传入试拍参数与当前取景对比。')
+  const oldLine = line(before, pair)
+  if (!oldLine) return result('indeterminate', '上一镜头缺少对应人物或两人落点重合。')
+  if (Math.max(scene.lens.pitch, before.lens.pitch) >= 89)
+    return result('indeterminate', '顶拍缺少明确的水平拍摄方向。')
+  const now = currentLine(shot.view.eye)
+  const old = oldLine(previous.view.eye)
+  if (!now || !old) return result('on_axis', '至少一个机位落在人物轴线上。')
+  if (now === old) return result('same_side', '两个机位在对应人物轴线的同一侧。', false)
+  // Test both camera positions against both lines. If moving the people alone
+  // can explain the side change, do not assert a camera crossing.
+  if (currentLine(previous.view.eye) !== old || oldLine(shot.view.eye) !== now)
+    return result('axis_changed', '人物走位改变了轴线方向，无法单独归因为机位越轴。')
+  return result('crossed', '两个机位分处人物连线两侧，有越轴风险。请核对画面左右关系。', true)
+}
+
+export function analyzeCamera(scene: CameraScene, before?: CameraScene, pair?: number[]) {
+  const shot = cameraComposition(scene)
+  const previous = before && cameraComposition(before)
+  const axis = compareAxis(scene, shot, before, previous, pair)
+  const warnings: string[] = []
+  if (axis.crossed || axis.status === 'axis_changed') warnings.push(axis.reason)
+  if (shot.view.limited) warnings.push('镜头高度受到地面限制。')
+  if (!shot.visible.length) warnings.push('当前画面没有可见人物。')
+  const subjects = shot.roles.map((role) => {
+    const { actor, visible, occluded, blocker, blocked, crop } = role
+    const label = actor.slot + ' 号 ' + actor.name
+    if (occluded)
+      warnings.push(label + (visible ? '部分' : '完全') + '被' + (blocker ?? '前景') + '遮挡。')
+    else if (!visible) warnings.push(label + '在画外。')
+    if (blocked) warnings.push(label + '的视线被' + blocked.item.name + '挡住。')
+    return {
+      slot: actor.slot,
+      name: actor.name,
+      position: [actor.x, actor.y],
+      heading: actorHeading(actor, scene.actors),
+      facingSlot: role.target?.slot,
+      sightBlockedBy: blocked?.item.id,
+      visible,
+      occluded,
+      blocker,
+      occludedBy: role.occludedBy,
+      crop,
+      center: visible ? role.center : undefined,
+      horizontal: visible ? role.horizontal : undefined,
+      layer: visible ? role.layer : undefined,
+      direction: visible ? role.orientation : undefined,
+    }
+  })
+  const movement = before && compareBlocking(before, scene)
+  return {
+    camera: scene.camera,
+    lens: scene.lens,
+    angle: cameraAngle(scene.lens.pitch),
+    yaw: shot.view.yaw,
+    framing: shot.framing,
+    description: shot.description,
+    subjects,
+    obstacles: scene.obstacles ?? [],
+    axis,
+    warnings,
+    changes: movement && {
+      people: movement.changed.map(({ slot, label, position, turn }) => ({
+        slot,
+        label,
+        position,
+        turn,
+      })),
+      propsChanged: movement.propsChanged,
+      previousYaw: previous?.view.yaw,
+      previousLens: before?.lens,
+    },
+  }
+}

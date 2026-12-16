@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
-import { findGptImageCard, type GptImageCard } from '../shared/board'
+import { findGptImageCard, resolveBlocking, type GptImageCard } from '../shared/board'
+import { blockingDescription } from '../shared/scene-blocking'
 import { cleanCredential, parseBaseUrl } from './ai-settings'
 import { BoardImageQueue, readBoundedResponse, type QueueOptions } from './nai-v5'
 import type { ProjectStore } from './project-store'
@@ -239,10 +240,14 @@ export class GptImageQueue extends BoardImageQueue<GptImageCard> {
         if (!token) {
           throw new Error('请先设置 GPT 生图 API Key')
         }
-        const { model, prompt, size, references } = card.recipe
-        if (!prompt.trim()) {
+        const { model, size, references } = card.recipe
+        if (!card.recipe.prompt.trim()) {
           throw new Error('请填写生图提示词')
         }
+        const layout = resolveBlocking(project, card.blocking)
+        const prompt = layout
+          ? card.recipe.prompt + '\n\n' + blockingDescription(layout)
+          : card.recipe.prompt
         const base = parseBaseUrl(settings.gptImageBaseUrl).href.replace(/\/+$/, '')
         const sources = references.map((ref) => {
           const asset = project.assets.find((asset) => asset.id === ref.assetId)

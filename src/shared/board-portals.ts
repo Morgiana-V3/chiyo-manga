@@ -5,6 +5,8 @@ export type PortalTarget = Portal['target']
 export type PortalSource = Exclude<BoardElement, Portal>
 export function nodeName(project: Project, item: PortalSource) {
   if (item.title) return item.title
+  if (item.kind === 'blocking') return '站位图'
+  if (item.kind === 'camera') return '3D 镜头'
   if (item.kind === 'page') return project.pages.find((p) => p.id === item.pageId)?.name ?? '漫画页'
   if (item.kind === 'text') return item.text.trim().slice(0, 42) || '文字'
   if (item.kind === 'image')
@@ -57,6 +59,8 @@ const edges = 2 * (1 + portalInset)
 export const portalFrame = { width: edges, height: edges + portalCaption }
 
 export function portalMedia(source: PortalSourceInfo) {
+  if (source?.item?.kind === 'blocking') return source.item
+  if (source?.item?.kind === 'camera') return source.item
   const { page, asset, viewId } = source ?? {}
   const crop = viewId ? asset?.referenceViews?.find((view) => view.id === viewId) : undefined
   return page ?? crop ?? asset

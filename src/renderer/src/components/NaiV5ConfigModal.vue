@@ -6,6 +6,7 @@ import {
   allBoardItems,
   findCanvasBoard,
   findTargetPanel,
+  resolveBlocking,
   naiV5RecipeSchema,
   needsPanelDescription,
   type NaiV5Card,
@@ -15,6 +16,8 @@ import { emptyBalloonTypes, type EmptyBalloon } from '../../../shared/empty-ball
 import AppSelect from './AppSelect.vue'
 import ShotCameraPanel from '../board/ShotCameraPanel.vue'
 import V5PositionEditor from '../board/V5PositionEditor.vue'
+import BlockingLinkPanel from '../board/BlockingLinkPanel.vue'
+import { blockingSubjects, type BlockingLink } from '../../../shared/scene-blocking'
 import { outputAsset, configTabs, type V5ConfigTab } from '../board/nai-v5'
 import V5ReferencesPanel from '../board/V5ReferencesPanel.vue'
 import { linkedPanelShot, panelPositionGuide } from '../board/panel-shots'
@@ -35,6 +38,10 @@ const saving = ref(false)
 const validationError = ref('')
 const titleDraft = ref(props.card.title ?? 'NovelAI V5 生图')
 const form = reactive<NaiV5Recipe>(JSON.parse(JSON.stringify(props.card.recipe)))
+const blocking = ref<BlockingLink | null | undefined>(props.card.blocking)
+const layout = computed(
+  () => state.value && resolveBlocking(state.value.project, blocking.value ?? undefined),
+)
 const bubbleOptions = [
   { value: '', label: '不指定' },
   ...Object.entries(emptyBalloonTypes).map(([value, [label]]) => ({ value, label })),
@@ -80,7 +87,8 @@ function randomSeed() {
   seedText.value = String(crypto.getRandomValues(new Uint32Array(1))[0])
 }
 const positionIndex = ref(0)
-const placed = computed(() => form.subjects.filter((role) => role.center).length)
+const roles = computed(() => (layout.value ? blockingSubjects(form, layout.value) : form.subjects))
+const placed = computed(() => roles.value.filter((role) => role.center).length)
 const characterRefs = computed(
   () => form.references.filter((ref) => ref.role === 'character').length,
 )
@@ -164,7 +172,7 @@ async function persistRecipe(): Promise<boolean> {
       type: 'board.item.update',
       boardId: props.boardId,
       id: props.card.id,
-      patch: { title, recipe },
+      patch: { title, recipe, blocking: blocking.value },
     })
   }
   validationError.value = error.value
@@ -274,6 +282,11 @@ onMounted(() => dialog.value?.showModal())
       :key="tab"
       class="recipe-content"
     >
+      <BlockingLinkPanel
+        v-if="blocking && (tab === 'prompt' || tab === 'positions')"
+        v-model="blocking"
+        :recipe="form"
+      />
       <template v-if="tab === 'prompt'">
         <section class="recipe-group">
           <label
@@ -369,12 +382,12 @@ onMounted(() => dialog.value?.showModal())
           </label>
         </section>
         <button
-          v-if="characterRefs || form.subjects.length"
+          v-if="characterRefs || form.subjects.length || layout"
           class="position-link"
           @click="showPosition()"
         >
           <span>{{
-            characterRefs ? '人物参考 × ' + characterRefs : form.subjects.length + ' 个角色'
+            characterRefs ? '人物参考 × ' + characterRefs : roles.length + ' 个角色'
           }}</span>
           <span>{{ placed ? placed + ' 个角色已指定站位' : '自动构图' }} · 调整站位 ›</span>
         </button>
@@ -382,7 +395,8 @@ onMounted(() => dialog.value?.showModal())
       <ShotCameraPanel
         v-else-if="tab === 'camera'"
         v-model="form.camera"
-        :recipe="form"
+        :scene="layout"
+        :recipe="{ ...form, subjects: roles }"
         :target="target"
         :board-id="boardId"
         :image-id="outputAsset(card)"
@@ -394,6 +408,7 @@ onMounted(() => dialog.value?.showModal())
         v-model="form.subjects"
         v-model:index="positionIndex"
         v-model:plane="form.plane"
+        :layout="layout"
         :width="form.width"
         :height="form.height"
         :image-id="form.img2img?.assetId ?? outputAsset(card)"
@@ -586,6 +601,15 @@ onMounted(() => dialog.value?.showModal())
   padding: 16px 18px;
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+.recipe-content > .blocking-link {
+  margin-bottom: 10px;
+}
+
+.preset-note {
+  margin: 0 0 10px;
+  color: var(--text-muted);
 }
 
 .bubble-direction {

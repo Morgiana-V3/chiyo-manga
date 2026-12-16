@@ -559,6 +559,7 @@ export const projectFontSchema = z
   .refine((f) => f.path === `fonts/${f.id}.${f.format}`, '字体归档路径无效')
 export type ProjectFont = z.infer<typeof projectFontSchema>
 export const maxPageVersions = 300
+export const maxProjectAssets = 2000
 export const maxBookPages = 100
 export const projectSchema = z.object({
   board: boardSchema.optional(),
@@ -572,7 +573,7 @@ export const projectSchema = z.object({
   pages: z.array(pageSchema).min(1).max(maxPageVersions),
   binding: z.union([bindingSchema, legacyBindingSchema]).optional(),
   fonts: z.array(projectFontSchema).max(64).optional(),
-  assets: z.array(assetSchema).max(1000),
+  assets: z.array(assetSchema).max(maxProjectAssets),
   generations: z.array(generationSchema).max(500).default([]),
   updatedAt: z.string(),
 })

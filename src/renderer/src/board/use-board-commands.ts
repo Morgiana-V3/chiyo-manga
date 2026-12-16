@@ -1,7 +1,13 @@
 import { emptyShotPanels, planPanelShots } from './panel-shots'
 import { selectionLayout, type LayoutAxis, type LayoutMode } from './selection-layout'
 import { toRaw } from 'vue'
+import { cameraOutput, initialLens } from '../../../shared/camera-stage'
 import { defaultBinding } from '../../../shared/book-spreads'
+import {
+  initialBlocking,
+  type BlockingLayout,
+  type BlockingLink,
+} from '../../../shared/scene-blocking'
 import { duplicateVariant } from '../../../shared/page-variants'
 import { boardSlot, initialSheet, pageSlot } from '../../../shared/page-workspaces'
 import {
@@ -11,6 +17,7 @@ import {
   type GptImageCard,
   naiV5RecipeSchema,
   nextShotRecipe,
+  resolveBlocking,
   type NaiV5Card,
 } from '../../../shared/board'
 import { nodeSize, defaultReference, outputAsset } from './nai-v5'
@@ -27,6 +34,8 @@ import {
 } from './geometry'
 import {
   defaultCompositionSize,
+  blockingSize,
+  lensSize,
   emptyImageSize,
   textSize,
   type CanvasItem,
@@ -44,7 +53,7 @@ export function exceedsEditLimit(count: number) {
   return false
 }
 
-type ClipboardItem = CanvasItem & { pageSnapshot?: Page }
+type ClipboardItem = CanvasItem & { pageSnapshot?: Page; blockingSnapshot?: BlockingLayout }
 export function useBoardCommands(
   model: BoardItems,
   selection: BoardSelection,
@@ -150,6 +159,126 @@ export function useBoardCommands(
     }
   }
 
+  async function addCamera(point?: Point, source?: CanvasItem) {
+    if (state.value?.busy || (source && source.kind !== 'blocking')) return
+    if (items.value.length >= 300) {
+      notice.value = '当前画布空间不足，请先清理一些节点'
+      return
+    }
+    const position = source ? beside(source, lensSize, point) : (point ?? insertionPoint())
+    const id = crypto.randomUUID()
+    const item = {
+      id,
+      kind: 'camera' as const,
+      setup: 'dialogue' as const,
+      lens: initialLens(),
+      blocking: source ? { sourceCardId: source.id } : undefined,
+      x: limitCoordinate(position[0]),
+      y: limitCoordinate(position[1]),
+      ...lensSize,
+      z: nextZ(),
+    }
+    await execute({ type: 'board.item.add', boardId, item })
+    if (items.value.some((entry) => entry.id === id)) {
+      setSelection([id])
+      if (source) focusPair(source, item)
+    }
+  }
+
+  async function addBlocking(
+    point = insertionPoint(),
+    source?: Extract<CanvasItem, { kind: 'blocking' }>,
+  ) {
+    const id = crypto.randomUUID()
+    const { width, height } = source ?? blockingSize
+    await execute({
+      type: 'board.item.add',
+      boardId,
+      item: {
+        id,
+        kind: 'blocking',
+        layout: source ? structuredClone(toRaw(source.layout)) : initialBlocking(),
+        previous: source ? { sourceCardId: source.id } : undefined,
+        x: limitCoordinate(point[0]),
+        y: limitCoordinate(point[1]),
+        width,
+        height,
+        z: nextZ(),
+      },
+    })
+    if (items.value.some((item) => item.id === id)) {
+      setSelection([id])
+    }
+  }
+
+  async function continueBlocking(source: CanvasItem, point?: Point) {
+    if (source.kind !== 'blocking' || state.value?.busy) return
+    if (items.value.length >= 300) {
+      notice.value = '当前画布空间不足，请先清理一些节点'
+      return
+    }
+    const { width, height } = source
+    const position = beside(source, { width, height }, point)
+    await addBlocking(position, source)
+    if (error.value) return
+    focusPair(source, { x: position[0], y: position[1], width, height })
+  }
+  function focusPair(source: CanvasItem, next: BoardBox) {
+    const preview = camera.projectBounds(next)
+    const view = visibleSize()
+    if (
+      view &&
+      (preview.x < view.left ||
+        preview.x + preview.width > view.left + view.width ||
+        preview.y < 28 ||
+        preview.y + preview.height > view.height)
+    ) {
+      const pair = enclosingBox([displayBounds(source), next])
+      if (pair) camera.focusBox(pair, 0, zoom.value)
+    }
+  }
+
+  async function addNote(source?: CanvasItem, point?: Point) {
+    if (state.value?.busy) return
+    const pageId = source?.kind === 'page' ? source.pageId : undefined
+    const pageTarget = pageId ? { pageId } : undefined
+    const target = source && 'recipe' in source ? source.targetPanel : pageTarget
+    const size = { width: 324, height: 196 }
+    const near = source && displayBounds(source)
+    const [x, y] = point ?? (near ? [near.x + near.width + 56, near.y] : insertionPoint())
+    const { offsetX, offsetY } = pasteOffset(
+      [{ x: 0, y: 0, ...size }],
+      items.value.map((i) => {
+        const box = displayBounds(i)
+        return { x: box.x - 32, y: box.y - 58, width: box.width + 64, height: box.height + 116 }
+      }),
+      x,
+      y,
+    )
+    const id = crypto.randomUUID()
+    await execute({
+      type: 'board.item.add',
+      boardId,
+      item: {
+        kind: 'text',
+        id,
+        title: '备注',
+        text: '',
+        note: { done: false, target },
+        x: limitCoordinate(offsetX),
+        y: limitCoordinate(offsetY),
+        ...size,
+        z: nextZ(),
+      },
+    })
+    const item = items.value.find((entry) => entry.id === id)
+    if (item?.kind !== 'text') return
+    setSelection([id])
+    if (near) camera.focusBox(enclosingBox([near, item])!, 56, 1.25)
+    else if (!point) camera.focusBox(item, 56, 1.25)
+    beginText(item)
+  }
+
   async function addText(point = insertionPoint()): Promise<void> {
     const id = crypto.randomUUID()
     await execute({
@@ -175,7 +304,17 @@ export function useBoardCommands(
   function clipboardItems(entries = selectedItems.value): ClipboardItem[] {
     return entries.map((item) => {
       const page = item.kind === 'page' ? model.pageById(item.pageId) : undefined
-      return { ...item, pageSnapshot: page ? structuredClone(toRaw(page)) : undefined }
+      let blockingSnapshot: BlockingLayout | undefined
+      if (project.value && item.kind === 'blocking') {
+        blockingSnapshot = resolveBlocking(project.value, item.previous)
+      } else if (project.value && ('recipe' in item || item.kind === 'camera')) {
+        blockingSnapshot = resolveBlocking(project.value, item.blocking)
+      }
+      return {
+        ...item,
+        pageSnapshot: page ? structuredClone(toRaw(page)) : undefined,
+        blockingSnapshot,
+      }
     })
   }
 
@@ -270,6 +409,31 @@ export function useBoardCommands(
       y: item.y + offsetY,
       z: Math.min(z + index, 100000),
     }))
+    const planIds = new Map(entries.map((item, index) => [item.id, copies[index].id]))
+    for (const copy of copies) {
+      if (copy.kind === 'blocking' || copy.kind === 'camera' || 'recipe' in copy) {
+        const link = copy.kind === 'blocking' ? copy.previous : copy.blocking
+        if (link && 'sourceCardId' in link) {
+          const newSource = planIds.get(link.sourceCardId)
+          let next: BlockingLink = link
+          if (newSource) {
+            next = { sourceCardId: newSource }
+          } else if (
+            copy.blockingSnapshot &&
+            project.value &&
+            !resolveBlocking(project.value, link)
+          ) {
+            next = { snapshot: copy.blockingSnapshot }
+          }
+          if (copy.kind === 'blocking') {
+            copy.previous = next
+          } else {
+            copy.blocking = next
+          }
+        }
+      }
+      delete copy.blockingSnapshot
+    }
     const elements = copies.filter((item) => item.kind !== 'page')
     if (exceedsEditLimit(elements.length)) {
       return
@@ -355,6 +519,10 @@ export function useBoardCommands(
   ): Promise<void> {
     if (kind === 'text') {
       await addText(point)
+    } else if (kind === 'blocking') {
+      await addBlocking(point)
+    } else if (kind === 'camera') {
+      await addCamera(point)
     } else if (kind === 'composition') {
       await addComposition(point, undefined, false)
     } else if (kind === 'gpt-image') {
@@ -375,6 +543,10 @@ export function useBoardCommands(
     const card: GptImageCard = {
       id: crypto.randomUUID(),
       kind: 'gpt-image',
+      blocking:
+        source?.kind === 'blocking' || source?.kind === 'camera'
+          ? { sourceCardId: source.id }
+          : undefined,
       title: 'GPT 生图',
       x: limitCoordinate(position[0]),
       y: limitCoordinate(position[1]),
@@ -384,6 +556,7 @@ export function useBoardCommands(
       runAssetIds: [],
       recipe: gptImageRecipeSchema.parse({
         model: settings.gptImageModel,
+        size: source?.kind === 'camera' ? cameraOutput(source.lens.ratio).gpt : undefined,
         references: assetId
           ? [
               {
@@ -398,14 +571,30 @@ export function useBoardCommands(
     await execute({ type: 'board.item.add', boardId, item: card })
     if (items.value.some((item) => item.id === card.id)) {
       setSelection([card.id])
-      if (source && card.recipe.references[0]) {
+      if (source && (card.blocking || card.recipe.references[0])) {
         camera.focusBox(enclosingBox([displayBounds(source), card])!, 0, zoom.value)
       }
     }
   }
-  function beside(source: CanvasItem): Point {
+  function beside(source: CanvasItem, size = nodeSize, point?: Point): Point {
     const bounds = displayBounds(source)
-    return [bounds.x + bounds.width + 100, bounds.y]
+    const x = bounds.x + bounds.width + 100
+    if (source.kind !== 'blocking' && source.kind !== 'camera') {
+      return [x, bounds.y]
+    }
+    // A single floor plan often feeds several shots. Keep the title and both
+    // wire ports accessible when adding another node from the same toolbar.
+    const occupied = items.value.map((item) => {
+      const box = displayBounds(item)
+      return { x: box.x - 72, y: box.y - 44, width: box.width + 144, height: box.height + 88 }
+    })
+    const { offsetX, offsetY } = pasteOffset(
+      [{ x: 0, y: 0, ...size }],
+      occupied,
+      point?.[0] ?? x,
+      point?.[1] ?? bounds.y,
+    )
+    return [offsetX, offsetY]
   }
 
   async function addV5(point?: Point, source?: CanvasItem, libraryAssetId?: string): Promise<void> {
@@ -431,11 +620,16 @@ export function useBoardCommands(
       id: crypto.randomUUID(),
       kind: 'nai-v5',
       title: 'V5 生图',
+      blocking:
+        source?.kind === 'blocking' || source?.kind === 'camera'
+          ? { sourceCardId: source.id }
+          : undefined,
       x: limitCoordinate(position[0]),
       y: limitCoordinate(position[1]),
       ...nodeSize,
       z: Math.min(100000, nextZ() + Number(includeImage)),
       recipe: naiV5RecipeSchema.parse({
+        ...(source?.kind === 'camera' ? cameraOutput(source.lens.ratio).resolution : {}),
         prompt: '',
         references: asset
           ? [
@@ -457,10 +651,15 @@ export function useBoardCommands(
     })
     if (items.value.some((item) => item.id === card.id)) {
       setSelection([card.id])
-      if (image && card.recipe.references[0]) {
+      if (image && (card.blocking || card.recipe.references[0])) {
         const preview = camera.projectBounds(card)
         const view = visibleSize()
-        if (view && (preview.x + preview.width > view.left + view.width || preview.x < view.left)) {
+        if (
+          view &&
+          (preview.x + preview.width > view.left + view.width ||
+            preview.x < view.left ||
+            (card.blocking && (preview.y < 28 || preview.y + preview.height > view.height)))
+        ) {
           camera.focusBox(enclosingBox([displayBounds(image), card])!, 0, zoom.value)
         }
       }
@@ -523,6 +722,7 @@ export function useBoardCommands(
       status: 'idle',
       runAssetIds: [],
       recipe: nextShotRecipe(source.recipe, keepPositions),
+      blocking: keepPositions ? source.blocking : undefined,
     }
     await execute({ type: 'board.item.add', boardId, item: card })
     const created = items.value.find((item) => item.id === card.id)
@@ -747,6 +947,9 @@ export function useBoardCommands(
 
   return {
     addEmptyImage,
+    addBlocking,
+    addCamera,
+    continueBlocking,
     fillImage,
     fillFromAsset,
     addAsset,
@@ -758,6 +961,7 @@ export function useBoardCommands(
     reorder,
     addComposition,
     addText,
+    addNote,
     placeElement,
     importImages,
     copyItems,

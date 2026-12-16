@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { portRadius, wireTarget, type WirePort } from './wire-target'
+import {
+  hasWireOutput,
+  portRadius,
+  wireTarget as findWireTarget,
+  type WirePort,
+} from './wire-target'
+import { allBoardItems, resolveBlocking } from '../../../shared/board'
 import type {
   BoardElement,
   GptImageReference,
@@ -37,12 +43,32 @@ const props = defineProps<{
 const emit = defineEmits<{
   dragging: [active: boolean]
   create: [kind: 'nai-v5' | 'gpt-image', source: BoardElement, point?: Point]
+  continueShot: [source: BoardElement, point?: Point]
+  addCamera: [source: BoardElement, point?: Point]
 }>()
 type Origin = { id: string; port: WirePort }
 const drag = ref<
   Origin & { pointer: number; start: Point; moved: boolean; end: Point; target?: string }
 >()
 const picker = ref<Origin & { x: number; y: number; point?: Point }>()
+const pickerSource = computed(() =>
+  props.model.items.value.find((item) => item.id === picker.value?.id),
+)
+const pickerTitle = computed(() => {
+  if (pickerSource.value?.kind === 'camera' && picker.value?.port === 'input') return '选择站位图'
+  if (pickerSource.value?.kind === 'blocking') {
+    return picker.value?.port === 'input' ? '选择上一格站位图' : '连接下一格、3D 镜头或生图节点'
+  }
+  return picker.value?.port === 'output' ? '连接到生图节点' : '选择参考图、站位图或 3D 镜头'
+})
+const plans = computed(() => {
+  const project = props.model.project.value
+  const all = project ? allBoardItems(project) : []
+  return new Map(all.filter((item) => item.kind === 'blocking').map((item) => [item.id, item]))
+})
+function wireTarget(origin: BoardElement, other: BoardElement, side: WirePort) {
+  return findWireTarget(origin, other, side, plans.value)
+}
 const sourceKey =
   'chiyo.wireSources.' + props.model.project.value?.id + '.' + (props.model.boardId ?? 'default')
 const chosenSources = new Map<string, string>()
@@ -72,8 +98,15 @@ function openEditor(event: MouseEvent, key: string) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   editor.value = { key, x: rect.left, y: rect.bottom }
 }
-type Link = GptImageReference | NaiV5Reference | NonNullable<NaiV5Recipe['img2img']>
+type Link =
+  | GptImageReference
+  | NaiV5Reference
+  | NonNullable<NaiV5Recipe['img2img']>
+  | { sourceCardId: string }
 function wireKey(id: string, reference: Link) {
+  if (!('assetId' in reference)) {
+    return id + '/blocking/' + reference.sourceCardId
+  }
   const key = [id, reference.assetId, reference.viewId].join('/')
   return 'noise' in reference ? key + '/base' : key
 }
@@ -82,17 +115,30 @@ const wires = computed(() => {
   const items = props.model.items.value
   const occupied = [...cardBounds.value]
   return items.flatMap((target) => {
-    if (!('recipe' in target)) {
+    if (!('recipe' in target) && target.kind !== 'blocking' && target.kind !== 'camera') {
       return []
     }
-    const links: Link[] = [...target.recipe.references]
+    const links: Link[] = 'recipe' in target ? [...target.recipe.references] : []
     if (target.kind === 'nai-v5' && target.recipe.img2img) {
       links.push(target.recipe.img2img)
+    }
+    const plan = target.kind === 'blocking' ? target.previous : target.blocking
+    if (plan && 'sourceCardId' in plan) {
+      links.push(plan)
     }
     const connected = links.flatMap((reference, index) => {
       const sourceKey = wireKey(target.id, reference)
       const key = sourceKey + ':' + index
-      const source = referenceSource(items, target, reference, chosenSources.get(sourceKey))
+      let source: BoardElement | undefined
+      if (!('assetId' in reference)) {
+        source = items.find(
+          (item) =>
+            (item.kind === 'blocking' || item.kind === 'camera') &&
+            item.id === reference.sourceCardId,
+        )
+      } else if ('recipe' in target) {
+        source = referenceSource(items, target, reference, chosenSources.get(sourceKey))
+      }
       if (!source) {
         return []
       }
@@ -113,6 +159,12 @@ const wires = computed(() => {
   })
 })
 const editing = computed(() => wires.value.find((wire) => wire.key === editor.value?.key))
+const editorTitle = computed(() => {
+  if (editing.value?.source.kind === 'camera') return '3D 镜头连线'
+  if (editing.value?.target.kind === 'camera') return '取景站位'
+  if (editing.value?.target.kind === 'blocking') return '前后格对照'
+  return editing.value?.source.kind === 'blocking' ? '站位连线' : '参考连线'
+})
 watch(
   () => props.visible,
   (visible) => {
@@ -186,7 +238,9 @@ function saveGpt(target: GptImageCard, references: GptImageReference[]) {
 }
 type Wire = (typeof wires.value)[number]
 function wireName(wire: Wire) {
+  if (wire.target.kind === 'blocking') return '前后格'
   const ref = wire.reference
+  if (!('assetId' in ref)) return wire.source.kind === 'camera' ? '3D 镜头' : '站位图'
   if ('role' in ref) return roleLabels[ref.role] + ' · ' + ref.strength.toFixed(2)
   if ('noise' in ref) return '图生图 · ' + ref.strength.toFixed(2)
   return '参考图'
@@ -215,11 +269,36 @@ function releaseWire(event: PointerEvent, wire: Wire) {
   }
   pressed = undefined
 }
-function disconnect(wire: Wire) {
-  if (state.value?.busy || isGenerating(wire.target)) {
+function disconnect(wire: Wire, freeze = false) {
+  if (
+    state.value?.busy ||
+    wire.target.locked ||
+    ('recipe' in wire.target && isGenerating(wire.target))
+  ) {
     return
   }
   editor.value = undefined
+  if (wire.target.kind === 'blocking' && wire.source.kind === 'blocking') {
+    void execute({
+      type: 'board.item.update',
+      boardId: props.model.boardId,
+      id: wire.target.id,
+      patch: { previous: freeze ? { snapshot: wire.source.layout } : null },
+    })
+    return
+  }
+  if (!('assetId' in wire.reference) && state.value) {
+    const layout = resolveBlocking(state.value.project, wire.reference)
+    if (freeze && !layout) return
+    void execute({
+      type: 'board.item.update',
+      boardId: props.model.boardId,
+      id: wire.target.id,
+      patch: { blocking: freeze && layout ? { snapshot: layout } : null },
+    })
+    return
+  }
+  if (!('recipe' in wire.target)) return
   if (wire.target.kind === 'gpt-image') {
     void saveGpt(
       wire.target,
@@ -266,6 +345,7 @@ async function switchPurpose(base: boolean) {
   if (
     !wire ||
     wire.target.kind !== 'nai-v5' ||
+    !('assetId' in wire.reference) ||
     !editor.value ||
     isGenerating(wire.target) ||
     state.value?.busy ||
@@ -309,8 +389,9 @@ async function switchPurpose(base: boolean) {
   }
 }
 function canStart(item: BoardElement, side: WirePort) {
+  if (item.kind === 'blocking' || item.kind === 'camera') return side === 'output' || !item.locked
   return side === 'output'
-    ? !!outputAsset(item)
+    ? hasWireOutput(item)
     : 'recipe' in item && !item.locked && !isGenerating(item)
 }
 function choose(event: MouseEvent, item: BoardElement, side: WirePort) {
@@ -319,12 +400,18 @@ function choose(event: MouseEvent, item: BoardElement, side: WirePort) {
   editor.value = undefined
   picker.value = { id: item.id, port: side, x: rect.left, y: rect.bottom }
 }
-function create(kind: 'gpt-image' | 'nai-v5') {
+function create(kind: 'gpt-image' | 'nai-v5' | 'blocking' | 'camera') {
   const choice = picker.value
   const source = props.model.items.value.find((item) => item.id === choice?.id)
   picker.value = undefined
-  if (choice?.port === 'output' && source && outputAsset(source) && !state.value?.busy)
+  if (choice?.port !== 'output' || !source || !hasWireOutput(source) || state.value?.busy) return
+  if (kind === 'blocking') {
+    emit('continueShot', source, choice.point)
+  } else if (kind === 'camera') {
+    emit('addCamera', source, choice.point)
+  } else {
     emit('create', kind, source, choice.point)
+  }
 }
 function start(event: PointerEvent, item: BoardElement, side: WirePort) {
   if (drag.value || state.value?.busy || !event.isPrimary || !canStart(item, side)) return
@@ -441,10 +528,28 @@ async function connect(origin: BoardElement, other: BoardElement, side: WirePort
   if (state.value?.busy) return
   const pair = wireTarget(origin, other, side)
   if (!pair || pair.issue) {
-    notice.value = pair?.issue ?? (side === 'output' ? '请选择生图节点' : '请选择有图片的节点')
+    notice.value = pair?.issue ?? (side === 'output' ? '请选择生图节点' : '请选择参考图或站位图')
     return
   }
   const { source, target } = pair
+  if (target.kind === 'blocking') {
+    await execute({
+      type: 'board.item.update',
+      boardId: props.model.boardId,
+      id: target.id,
+      patch: { previous: { sourceCardId: source.id } },
+    })
+    return
+  }
+  if (source.kind === 'blocking' || source.kind === 'camera' || target.kind === 'camera') {
+    await execute({
+      type: 'board.item.update',
+      boardId: props.model.boardId,
+      id: target.id,
+      patch: { blocking: { sourceCardId: source.id } },
+    })
+    return
+  }
   const assetId = outputAsset(source)
   const asset = assetId && props.model.assetById(assetId)
   if (!asset) {
@@ -601,12 +706,26 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
     focus-first
     :x="picker.x"
     :y="picker.y"
-    :label="picker.port === 'output' ? '连接到生图节点' : '选择参考图片'"
+    :label="pickerTitle"
     @close="picker = undefined"
   >
-    <strong>{{ picker.port === 'output' ? '连接到生图节点' : '选择参考图片' }}</strong>
+    <strong>{{ pickerTitle }}</strong>
     <div class="wire-choices">
       <template v-if="picker.port === 'output'">
+        <button
+          v-if="pickerSource?.kind === 'blocking'"
+          type="button"
+          @click="create('blocking')"
+        >
+          ＋ 接下一格
+        </button>
+        <button
+          v-if="pickerSource?.kind === 'blocking'"
+          type="button"
+          @click="create('camera')"
+        >
+          ＋ 新建 3D 镜头
+        </button>
         <button
           type="button"
           @click="create('nai-v5')"
@@ -632,7 +751,11 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
           <small>{{ choice.issue || model.itemMeta(choice.other) }}</small>
         </button>
         <p v-if="!choices.length && picker.port === 'input'">
-          先在画布添加一张图片，或使用已出图的生图节点。
+          {{
+            pickerSource?.kind === 'blocking' || pickerSource?.kind === 'camera'
+              ? '从另一张站位图的右端拖线到这里。'
+              : '先在画布添加图片或站位图，也可使用已出图的生图节点。'
+          }}
         </p>
       </template>
     </div>
@@ -640,16 +763,60 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
   <BoardPopover
     v-if="editing && editor"
     v-bind="editor"
-    label="参考连线"
+    :label="editorTitle"
     @close="editor = undefined"
   >
     <div class="wire-heading">
-      <strong>参考连线</strong>
+      <strong>{{ editorTitle }}</strong>
       <p>{{ model.itemTitle(editing.source) }} → {{ model.itemTitle(editing.target) }}</p>
     </div>
-    <fieldset :disabled="state?.busy || editing.target.locked || isGenerating(editing.target)">
+    <fieldset
+      :disabled="
+        state?.busy ||
+        editing.target.locked ||
+        ('recipe' in editing.target && isGenerating(editing.target))
+      "
+    >
+      <template v-if="editing.target.kind === 'blocking'">
+        <p class="blocking-note">
+          按角色编号比较两格。修改上一格只更新对照起点，本格站位保持独立。
+        </p>
+        <button
+          class="wire-freeze"
+          @click="disconnect(editing, true)"
+        >
+          固定上一格
+        </button>
+      </template>
+      <template v-else-if="editing.source.kind === 'camera'">
+        <p class="blocking-note">生图时跟随镜头的取景和人物关系。固定后保留此刻的镜头和场景。</p>
+        <button
+          class="wire-freeze"
+          @click="disconnect(editing, true)"
+        >
+          固定当前镜头
+        </button>
+      </template>
+      <template v-else-if="editing.target.kind === 'camera'">
+        <p class="blocking-note">跟随站位图中的人物和阻挡物。固定后可独立调整镜头。</p>
+        <button
+          class="wire-freeze"
+          @click="disconnect(editing, true)"
+        >
+          固定当前站位
+        </button>
+      </template>
+      <template v-else-if="editing.source.kind === 'blocking'">
+        <p class="blocking-note">生成时跟随最新站位。固定后，这一格会保留当前布局并断开连线。</p>
+        <button
+          class="wire-freeze"
+          @click="disconnect(editing, true)"
+        >
+          固定当前站位
+        </button>
+      </template>
       <div
-        v-if="editing.target.kind === 'nai-v5'"
+        v-else-if="editing.target.kind === 'nai-v5'"
         class="wire-purpose"
       >
         <button
@@ -796,6 +963,16 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
 .wire-purpose button[aria-pressed='true'] {
   background: var(--surface-raised);
   color: var(--accent);
+}
+
+.blocking-note {
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.wire-freeze {
+  width: 100%;
+  margin-top: 10px;
 }
 
 .wire-disconnect {

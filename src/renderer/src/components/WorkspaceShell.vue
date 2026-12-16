@@ -7,6 +7,8 @@ import {
   Group,
   PanelsTopLeft,
   ImagePlus,
+  MapPin,
+  Camera,
   Type,
 } from 'lucide-vue-next'
 import GptBlossom from '../board/GptBlossom.vue'
@@ -51,6 +53,8 @@ const creationTools = [
   { kind: 'composition', label: '添加构图', icon: PanelsTopLeft },
   { kind: 'text', label: '添加文字', icon: Type },
   { kind: 'image', label: '添加图片', icon: ImagePlus },
+  { kind: 'blocking', label: '添加站位图', icon: MapPin },
+  { kind: 'camera', label: '添加 3D 镜头', icon: Camera },
   { kind: 'gpt-image', label: 'GPT 生图', icon: GptBlossom },
   { kind: 'nai-v5', label: 'V5 生图', icon: NovelAiQuill },
   { kind: 'portal', label: '联动', icon: SquareArrowOutUpRight },

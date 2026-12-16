@@ -77,10 +77,7 @@ export function referenceSource(
   return source
 }
 
-const subjectColors = ['#e9a6bd', '#91bcea', '#8ac6a9', '#dfbc81', '#b8a2dc', '#e9a890']
-export function subjectColor(index: number) {
-  return subjectColors[index % subjectColors.length]
-}
+export { subjectColor } from '../../../shared/scene-orientation'
 export function subjectPosition(center?: [number, number]) {
   return center
     ? center.map((v, i) => (i ? 'Y ' : 'X ') + Math.round(v * 100) + '%').join('  ·  ')

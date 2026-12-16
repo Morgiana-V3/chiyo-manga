@@ -2,7 +2,6 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   BookOpen,
-  Clapperboard,
   Command,
   Frame,
   Keyboard,
@@ -24,8 +23,7 @@ import {
 } from '../../../shared/model'
 import { productionWorkflows } from '../../../shared/production-workflows'
 import { folioLabel } from '../../../shared/book-spreads'
-import { comicGuides } from '../../../shared/comic-guides'
-import { storyboardTechniques } from '../../../shared/storyboard-techniques'
+import { comicSkills, skillKeywords } from '../../../shared/comic-skills'
 import { useAnimatedDialog } from '../backdrop-close'
 import { elementTypeLabels, useBoardItems } from '../board/board-items'
 import { state } from '../editor'
@@ -55,9 +53,8 @@ const groupIcons = {
   画布: Frame,
   书稿页: BookOpen,
   画布元素: Layers,
-  制作指南: LibraryBig,
+  漫画技巧: LibraryBig,
   'AI 制作流程': LibraryBig,
-  分镜技法: Clapperboard,
 }
 type Entry = {
   id: string
@@ -102,7 +99,7 @@ const entries = computed<Entry[]>(() => {
       icon: LibraryBig,
       group: '命令',
       label: '打开漫画资料库',
-      keywords: '分镜资料库 制作指南 修改前 修改后',
+      keywords: '分镜资料库 漫画技巧 制作指南 修改前 修改后',
       run: () => openBoardsOverview('library'),
     },
     {
@@ -162,19 +159,12 @@ const entries = computed<Entry[]>(() => {
         run: () => emit('technique', 'tool' in s ? flow.id + '/' + s.id : flow.id),
       })),
     ),
-    ...comicGuides.map((guide) => ({
-      id: 'technique:' + guide.id,
-      group: '制作指南' as const,
-      label: guide.name,
-      keywords: [guide.group, guide.id, guide.symptom, guide.keywords].join(' '),
-      run: () => emit('technique', guide.id),
-    })),
-    ...storyboardTechniques.map((technique) => ({
-      id: 'technique:' + technique.id,
-      group: '分镜技法' as const,
-      label: technique.name,
-      keywords: [technique.group, technique.id, ...technique.aliases, technique.use].join(' '),
-      run: () => emit('technique', technique.id),
+    ...comicSkills.map((skill) => ({
+      id: 'technique:' + skill.id,
+      group: '漫画技巧' as const,
+      label: skill.name,
+      keywords: skillKeywords(skill),
+      run: () => emit('technique', skill.id),
     })),
   ]
 })

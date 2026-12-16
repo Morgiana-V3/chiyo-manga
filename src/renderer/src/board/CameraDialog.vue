@@ -1,0 +1,292 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, shallowRef } from 'vue'
+import { Camera, Check, Copy, Download, Grid3X3, RotateCcw, X } from 'lucide-vue-next'
+import { cameraScene, type CameraCard } from '../../../shared/board'
+import {
+  cameraAngle,
+  cameraRatios,
+  initialLens,
+  lensSchema,
+  type CameraSetup,
+  type Lens,
+} from '../../../shared/camera-stage'
+import { cameraComposition } from '../../../shared/camera-composition'
+import type { BlockingLink } from '../../../shared/scene-blocking'
+import { useAnimatedDialog } from '../backdrop-close'
+import { error, execute, state } from '../editor'
+import AppSelect from '../components/AppSelect.vue'
+import CameraPreview from './CameraPreview.vue'
+import CameraControls from './CameraControls.vue'
+import { drawStudio } from './camera-render'
+import { subjectColor } from './nai-v5'
+
+const props = defineProps<{ card: CameraCard; boardId?: string }>()
+const emit = defineEmits<{ close: [] }>()
+const dialog = ref<HTMLDialogElement>()
+const close = useAnimatedDialog(dialog, () => emit('close'))
+const source = () => JSON.stringify([props.card.lens, props.card.setup, props.card.blocking])
+const original = source()
+const stale = computed(() => props.card.locked || original !== source())
+const setup = ref(props.card.setup)
+const blocking = shallowRef<BlockingLink | undefined>(props.card.blocking)
+const lens = shallowRef(props.card.lens)
+const preview = shallowRef<Lens>()
+const scene = computed(() =>
+  cameraScene(state.value!.project, {
+    ...props.card,
+    setup: setup.value,
+    blocking: blocking.value,
+    lens: preview.value ?? lens.value,
+  }),
+)
+const shot = computed(() => cameraComposition(scene.value))
+const ratios = Object.keys(cameraRatios).map((value) => ({
+  value: value as Lens['ratio'],
+  label: value,
+}))
+const grid = ref(false)
+const labels = ref(true)
+const saving = ref(false)
+const message = ref('')
+const details = ref(false)
+const warning = computed(() => {
+  if (stale.value) return '镜头已修改或锁定，请重新打开'
+  if (message.value) return message.value
+  if (!shot.value.visible.length) return '没有人物入镜，可重置镜头或调整角度'
+  if (shot.value.view.limited) return '已贴近地面，继续仰拍会推近镜头'
+  return ''
+})
+function adjust(value: Lens) {
+  message.value = ''
+  lens.value = value
+  preview.value = undefined
+}
+function reset() {
+  adjust({ ...initialLens(), ratio: lens.value.ratio })
+}
+function switchScene(value: CameraSetup) {
+  setup.value = value
+  adjust({ ...lens.value, focus: undefined, panX: 0, panY: 0, zoom: 0.8 })
+}
+function freeze() {
+  const { actors, camera, obstacles } = scene.value
+  blocking.value = { snapshot: { actors, camera, obstacles } }
+}
+function disconnect() {
+  blocking.value = undefined
+  switchScene(setup.value)
+}
+async function copy() {
+  try {
+    await navigator.clipboard.writeText(shot.value.description)
+    message.value = '已复制镜头描述'
+  } catch {
+    details.value = true
+    message.value = '请选中镜头描述复制'
+  }
+}
+async function exportPng() {
+  if (saving.value || state.value?.busy) return
+  saving.value = true
+  try {
+    const canvas = document.createElement('canvas')
+    drawStudio(canvas, scene.value, 1920, undefined, labels.value)
+    const path = await window.chiyo.exportPanelPng(
+      canvas.toDataURL('image/png'),
+      props.card.title || '3D 镜头',
+    )
+    if (path) message.value = '已导出取景图'
+  } catch {
+    message.value = '导出失败，请检查保存路径'
+  } finally {
+    saving.value = false
+  }
+}
+async function save() {
+  if (saving.value || state.value?.busy || stale.value) return
+  if (original === JSON.stringify([lens.value, setup.value, blocking.value])) {
+    close()
+    return
+  }
+  saving.value = true
+  await execute(
+    {
+      type: 'board.item.update',
+      boardId: props.boardId,
+      id: props.card.id,
+      patch: {
+        setup: setup.value,
+        lens: lensSchema.parse(lens.value),
+        blocking: blocking.value ?? null,
+      },
+    },
+    state.value?.project.revision,
+  )
+  if (error.value) {
+    message.value = error.value
+    saving.value = false
+  } else {
+    close()
+  }
+}
+onMounted(() => dialog.value?.showModal())
+</script>
+
+<template>
+  <dialog
+    ref="dialog"
+    class="camera-dialog"
+    aria-label="3D 镜头取景器"
+    @keydown.stop
+    @cancel.prevent="!saving && close()"
+  >
+    <header>
+      <Camera :size="17" />
+      <h2>{{ card.title || '3D 镜头' }}</h2>
+      <button
+        class="subtle"
+        :disabled="saving"
+        @click="reset"
+      >
+        <RotateCcw :size="14" />重置镜头
+      </button>
+      <button
+        class="icon-button"
+        aria-label="关闭取景器"
+        :disabled="saving"
+        @click="close()"
+      >
+        <X :size="17" />
+      </button>
+    </header>
+    <div class="camera-body">
+      <main>
+        <div class="monitor-bar">
+          <strong>{{ cameraAngle(scene.lens.pitch) }} · {{ shot.framing }}</strong>
+          <span class="monitor-data">{{ scene.lens.focalMm }} mm</span>
+          <button
+            class="subtle"
+            :aria-pressed="labels"
+            title="显示人物编号与阻挡物字母"
+            @click="labels = !labels"
+          >
+            编号
+          </button>
+          <button
+            class="subtle"
+            :aria-pressed="grid"
+            aria-label="三分线"
+            title="三分线"
+            @click="grid = !grid"
+          >
+            <Grid3X3 :size="15" />
+          </button>
+          <div class="ratio-select">
+            <AppSelect
+              :model-value="lens.ratio"
+              :options="ratios"
+              aria-label="镜头画幅"
+              @update:model-value="adjust({ ...lens, ratio: $event })"
+            />
+          </div>
+        </div>
+        <div class="monitor">
+          <div
+            class="frame"
+            :style="{ '--ratio': cameraRatios[lens.ratio] }"
+            :class="{ thirds: grid }"
+          >
+            <CameraPreview
+              large
+              :scene="scene"
+              :interactive="!saving"
+              :hide-labels="!labels"
+              @adjust="preview = $event"
+              @cancel="preview = undefined"
+              @commit="adjust"
+            />
+          </div>
+        </div>
+        <div class="guide">
+          <span>拖动旋转　滚轮推拉　Shift + 拖动平移</span>
+          <span>{{ Math.round(scene.lens.zoom * 100) }}%</span>
+        </div>
+        <div class="cast">
+          <button
+            v-for="role in shot.roles"
+            :key="role.actor.slot"
+            :aria-pressed="lens.focus === role.actor.slot"
+            :title="'以' + role.actor.name + '为主体'"
+            @click="
+              adjust({
+                ...lens,
+                focus: lens.focus === role.actor.slot ? undefined : role.actor.slot,
+                panX: 0,
+                panY: 0,
+                zoom: 1,
+              })
+            "
+          >
+            <i :style="{ background: subjectColor(role.actor.slot - 1) }">{{ role.actor.slot }}</i>
+            <b>{{ role.actor.name }}</b>
+            <span v-if="!role.visible">{{ role.occluded ? '被挡住' : '画外' }}</span>
+            <span v-else
+              >{{ role.horizontal.replace('画面', '')
+              }}<template v-if="shot.visible.length > 1"> · {{ role.layer }}</template>
+              <template v-if="role.occluded"> · 部分遮挡</template>
+            </span>
+          </button>
+        </div>
+        <small>按 6 米见方的场地、1.72 米高的人物估算。预览用于判断构图。</small>
+      </main>
+      <CameraControls
+        :scene="scene"
+        :setup="setup"
+        :blocking="blocking"
+        @change="adjust"
+        @setup="switchScene"
+        @freeze="freeze"
+        @disconnect="disconnect"
+      />
+    </div>
+    <p
+      v-if="details"
+      class="camera-description"
+    >
+      {{ shot.description }}
+    </p>
+    <footer>
+      <button @click="copy"><Copy :size="14" />复制镜头描述</button>
+      <button
+        :aria-expanded="details"
+        class="subtle"
+        @click="details = !details"
+      >
+        {{ details ? '收起' : '查看' }}
+      </button>
+      <button
+        :disabled="saving"
+        title="按当前画幅导出 PNG，不含三分线"
+        @click="exportPng"
+      >
+        <Download :size="14" />导出 PNG
+      </button>
+      <span role="status">{{ warning }}</span>
+      <button
+        :disabled="saving"
+        @click="close()"
+      >
+        取消
+      </button>
+      <button
+        class="primary"
+        :disabled="saving || stale || state?.busy"
+        @click="save"
+      >
+        <Check :size="14" />应用镜头
+      </button>
+    </footer>
+  </dialog>
+</template>
+
+<style scoped lang="less" src="./camera-dialog.less"></style>

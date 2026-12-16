@@ -1,10 +1,21 @@
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
-import { findCanvasBoard, type BoardElement } from '../../../shared/board'
+import {
+  findCanvasBoard,
+  resolveBlocking,
+  lensSize,
+  blockingSize,
+  type BoardElement,
+} from '../../../shared/board'
+import { compareBlocking } from '../../../shared/scene-motion'
 import type { Asset, Page } from '../../../shared/model'
 import { outputAsset, statusLabel } from './nai-v5'
 import { assetUrl, state } from '../editor'
 import { portalMedia, resolvePortal } from '../../../shared/board-portals'
+import { cameraAngle } from '../../../shared/camera-stage'
+import { cameraEdges } from '../../../shared/scene-blocking'
 export const elementTypeLabels = {
+  blocking: '站位图',
+  camera: '3D 镜头',
   portal: '联动',
   image: '图片',
   page: '构图',
@@ -14,8 +25,7 @@ export const elementTypeLabels = {
 } as const
 export type CanvasItem = BoardElement
 export type Point = [number, number]
-export type PlacementKind =
-  'text' | 'image' | 'composition' | 'nai-v5' | 'gpt-image' | 'group' | 'portal'
+export type PlacementKind = Exclude<BoardElement['kind'], 'page'> | 'composition' | 'group'
 export const defaultGroupSize = { width: 320, height: 200 }
 export type Placement = { kind: PlacementKind; assetId?: string }
 export interface OutlineEntry {
@@ -30,6 +40,7 @@ export interface OutlineEntry {
 export type EditingComposition = { itemId: string; pageId: string; title: string }
 export const emptyImageSize = { width: 320, height: 240 }
 export const textSize = { width: 240, height: 102 }
+export { lensSize, blockingSize }
 export const defaultCompositionSize = { width: 1200, height: 1800 }
 export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   const project = computed(() => state.value?.project)
@@ -74,13 +85,17 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
     if (item.title) {
       return item.title
     }
+    if (item.kind === 'camera') return '3D 镜头'
+    if (item.kind === 'blocking') {
+      return '站位图'
+    }
     if (item.kind === 'portal')
       return (project.value && resolvePortal(project.value, item.target)?.name) || '联动目标已移除'
     if (item.kind === 'image') {
       return assetById(item.assetId)?.name ?? '图片'
     }
     if (item.kind === 'text') {
-      return '文字'
+      return item.note ? '备注' : '文字'
     }
     if (item.kind === 'nai-v5') {
       return 'V5 生图'
@@ -92,6 +107,9 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   }
 
   function mediaSource(item: CanvasItem) {
+    if (item.kind === 'blocking') {
+      return blockingSize
+    }
     if (item.kind === 'portal' && project.value) {
       return portalMedia(resolvePortal(project.value, item.target))
     }
@@ -113,6 +131,25 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   }
 
   function itemMeta(item: CanvasItem) {
+    if (item.kind === 'text' && item.note) return item.note.done ? '已处理' : '待修改'
+    if (item.kind === 'camera') {
+      return [cameraAngle(item.lens.pitch), item.lens.focalMm + ' mm', item.lens.ratio].join(' · ')
+    }
+    if (item.kind === 'blocking') {
+      const previous =
+        item.previous && project.value && resolveBlocking(project.value, item.previous)
+      if (previous) {
+        return compareBlocking(previous, item.layout).summary
+      }
+      const objects = item.layout.obstacles?.length
+      return (
+        item.layout.actors.length +
+        ' 人 · ' +
+        (objects ? objects + ' 个阻挡物 · ' : '') +
+        '机位在' +
+        cameraEdges[item.layout.camera].label
+      )
+    }
     if (item.kind === 'portal') return ''
     if (item.kind === 'nai-v5') {
       return `${item.recipe.width}×${item.recipe.height} · ${statusLabel(item)}`

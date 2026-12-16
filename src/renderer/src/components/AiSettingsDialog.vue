@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { maxProjectAssets } from '../../../shared/model'
 import { useAnimatedDialog } from '../backdrop-close'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { aiSettingsSchema, type AiSettingsPublic } from '../../../shared/annotations'
@@ -306,7 +307,7 @@ onMounted(async () => {
         <template v-if="aiSettingsTab === 'storage'">
           <div class="capacity-card">
             <div class="section-heading">
-              <strong>工程素材</strong><span>{{ assetCount }} / 1000</span>
+              <strong>工程素材</strong><span>{{ assetCount }} / {{ maxProjectAssets }}</span>
             </div>
             <div
               class="capacity-track"

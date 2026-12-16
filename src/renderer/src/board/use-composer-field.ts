@@ -1,6 +1,8 @@
 import { h, render, ref, toRaw, onMounted, watch, inject, type InjectionKey, type Ref } from 'vue'
 import {
   Image,
+  MapPin,
+  Camera,
   Frame,
   Type,
   X,
@@ -12,6 +14,8 @@ import {
 import type { WorkspaceAgentSegment, WorkspaceAgentChip } from '../../../shared/workspace-agent'
 export const boardPromptQuote: InjectionKey<Ref<string>> = Symbol('boardPromptQuote')
 export const elementKinds = {
+  blocking: MapPin,
+  camera: Camera,
   portal: SquareArrowOutUpRight,
   image: Image,
   page: Frame,
@@ -20,6 +24,8 @@ export const elementKinds = {
   'gpt-image': Sparkles,
 }
 export const elementLabels = {
+  blocking: '站位图',
+  camera: '3D 镜头',
   portal: '联动',
   image: '图片',
   page: '构图',

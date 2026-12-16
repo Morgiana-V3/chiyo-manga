@@ -1,6 +1,13 @@
 import { emptyBalloonSchema, emptyBalloonInstruction } from './empty-balloon'
 import { footingSchema, groundPlaneSchema } from './standing-guide'
 import { cameraInstruction, cameraSchema } from './shot-camera'
+import {
+  blockingLayoutSchema,
+  blockingLinkSchema,
+  type BlockingLayout,
+  type BlockingLink,
+} from './scene-blocking'
+import { cameraSetup, cameraSetupSchema, lensSchema, type CameraScene } from './camera-stage'
 import { pageAnnotationSchema } from './annotations'
 import { z } from 'zod'
 import type { Project } from './model'
@@ -120,6 +127,8 @@ export const gptImageRecipeSchema = z.object({
 export type GptImageRecipe = z.infer<typeof gptImageRecipeSchema>
 export type GptImageReference = z.infer<typeof gptImageReferenceSchema>
 
+export const lensSize = { width: 384, height: 264 }
+export const blockingSize = { width: 360, height: 360 }
 export const boardCoordinate = z.number().min(-50000).max(50000)
 const size = z.number().min(80).max(8000)
 const editable = {
@@ -133,10 +142,18 @@ const editable = {
 }
 const common = { ...editable, id, z: editable.z.default(0), title: editable.title.optional() }
 const boardText = z.string().max(4000)
+// Notes retain a text body for selection, editing, undo and archival. Anchor by
+// version and layer ID so changing the winning version never moves feedback.
+export const boardNoteSchema = z.strictObject({
+  done: z.boolean().default(false),
+  target: z.strictObject({ pageId: id, panelId: id.optional() }).optional(),
+})
+export type BoardNote = z.infer<typeof boardNoteSchema>
 export const boardPlacementSchema = z.object({ ...common, boardId: id.optional() })
 const annotations = z.array(pageAnnotationSchema).max(200).optional()
 const targetPanel = z.object({ pageId: id, panelId: id })
 const runFields = {
+  blocking: blockingLinkSchema.optional(),
   targetPanel: targetPanel.optional(),
   annotations,
   runAssetIds: z.array(id).max(50).default([]),
@@ -146,6 +163,19 @@ const runFields = {
 }
 const portalTarget = z.object({ boardId: id.optional(), itemId: id.optional() })
 export const boardItemSchema = z.discriminatedUnion('kind', [
+  z.object({
+    ...common,
+    kind: z.literal('camera'),
+    setup: cameraSetupSchema,
+    lens: lensSchema,
+    blocking: blockingLinkSchema.optional(),
+  }),
+  z.object({
+    ...common,
+    kind: z.literal('blocking'),
+    layout: blockingLayoutSchema,
+    previous: blockingLinkSchema.optional(),
+  }),
   z.object({ ...common, kind: z.literal('portal'), target: portalTarget }),
   z.object({ ...common, kind: z.literal('page'), pageId: id }),
   z.object({
@@ -155,7 +185,12 @@ export const boardItemSchema = z.discriminatedUnion('kind', [
     assetId: id.optional(),
     viewId: id.optional(),
   }),
-  z.object({ ...common, kind: z.literal('text'), text: boardText }),
+  z.object({
+    ...common,
+    kind: z.literal('text'),
+    text: boardText,
+    note: boardNoteSchema.optional(),
+  }),
   z.object({
     ...common,
     kind: z.literal('nai-v5'),
@@ -168,6 +203,11 @@ export const boardItemPatchSchema = z
   .strictObject({
     ...editable,
     target: portalTarget,
+    setup: cameraSetupSchema,
+    lens: lensSchema,
+    layout: blockingLayoutSchema,
+    previous: blockingLinkSchema.nullable(),
+    blocking: blockingLinkSchema.nullable(),
     recipe: naiV5RecipeSchema,
     gptRecipe: z.strictObject(gptRecipeFields).partial(),
     targetPanel,
@@ -175,6 +215,7 @@ export const boardItemPatchSchema = z
     assetId: id,
     viewId: id,
     text: boardText,
+    note: boardNoteSchema,
   })
   .partial()
 export const boardNameSchema = z.string().trim().min(1).max(100)
@@ -216,6 +257,8 @@ const groupNames = {
   'gpt-image': 'GPT 生图',
   text: '文字',
   portal: '联动画布',
+  blocking: '站位图',
+  camera: '3D 镜头',
 } as const
 
 export function groupBoardElements<T extends { kind: BoardElement['kind']; pageIndex?: number }>(
@@ -228,6 +271,8 @@ export function groupBoardElements<T extends { kind: BoardElement['kind']; pageI
   })
 }
 export type NaiV5Card = Extract<BoardElement, { kind: 'nai-v5' }>
+export type BlockingCard = Extract<BoardElement, { kind: 'blocking' }>
+export type CameraCard = Extract<BoardElement, { kind: 'camera' }>
 
 export type GptImageCard = Extract<BoardElement, { kind: 'gpt-image' }>
 export type GenerationCard = NaiV5Card | GptImageCard
@@ -285,7 +330,11 @@ type LegacyItem =
 type LegacyBoard = Omit<Board, 'items'> & { items: LegacyItem[] }
 function isLegacyItem(item: BoardElement): item is LegacyItem {
   return (
-    item.kind !== 'portal' && item.kind !== 'gpt-image' && (item.kind !== 'image' || !!item.assetId)
+    item.kind !== 'blocking' &&
+    item.kind !== 'camera' &&
+    item.kind !== 'portal' &&
+    item.kind !== 'gpt-image' &&
+    (item.kind !== 'image' || !!item.assetId)
   )
 }
 function supportsOriginalItems(board: Board): board is LegacyBoard {
@@ -308,6 +357,98 @@ export function allBoards(project: Project): Board[] {
 
 export function allBoardItems(project: Project): BoardElement[] {
   return allBoards(project).flatMap((board) => board.items)
+}
+
+export function cameraScene(
+  project: Project,
+  card: CameraCard,
+  preview?: BlockingLayout,
+): CameraScene {
+  const link = card.blocking
+  let layout = preview
+  if (!layout && link) {
+    if ('snapshot' in link) {
+      layout = link.snapshot
+    } else {
+      const plan = allBoardItems(project).find((item) => item.id === link.sourceCardId)
+      if (plan?.kind === 'blocking') {
+        layout = plan.layout
+      }
+    }
+  }
+  return { ...(layout ?? cameraSetup(card.setup)), lens: card.lens }
+}
+
+export function resolveBlocking(project: Project, link?: BlockingLink): BlockingLayout | undefined {
+  if (!link) {
+    return
+  }
+  if ('snapshot' in link) {
+    return link.snapshot
+  }
+  const source = allBoardItems(project).find((item) => item.id === link.sourceCardId)
+  if (source?.kind === 'blocking') {
+    return source.layout
+  }
+  if (source?.kind === 'camera') {
+    return cameraScene(project, source)
+  }
+}
+
+// Each plan owns its current layout. A link points back one shot and never
+// rewrites the destination, even when several continuations share a source.
+export function blockingCycle(
+  plans: ReadonlyMap<string, BlockingCard>,
+  id: string,
+  sourceId: string,
+) {
+  const seen = new Set([id])
+  let current: string | undefined = sourceId
+  while (current) {
+    if (seen.has(current)) {
+      return true
+    }
+    seen.add(current)
+    const link: BlockingLink | undefined = plans.get(current)?.previous
+    current = link && 'sourceCardId' in link ? link.sourceCardId : undefined
+  }
+  return false
+}
+
+// Removing the floor plan must not silently change the next render of a shot.
+export function freezeRemovedBlocking(project: Project, removed: BoardElement[]) {
+  const layouts = new Map<string, BlockingLayout>(
+    removed.filter((item) => item.kind === 'blocking').map((item) => [item.id, item.layout]),
+  )
+  // A board deletion can remove the camera and its input in a single action.
+  for (const card of removed) {
+    if (card.kind === 'camera') {
+      const link = card.blocking
+      const plan = link && 'sourceCardId' in link ? layouts.get(link.sourceCardId) : undefined
+      layouts.set(card.id, cameraScene(project, card, plan))
+    }
+  }
+  if (!layouts.size) {
+    return
+  }
+  for (const item of allBoardItems(project)) {
+    if (item.kind === 'blocking' && item.previous && 'sourceCardId' in item.previous) {
+      const layout = layouts.get(item.previous.sourceCardId)
+      if (layout) {
+        item.previous = { snapshot: structuredClone(layout) }
+      }
+    }
+    if (
+      (isGenerationCard(item) || item.kind === 'camera') &&
+      item.blocking &&
+      'sourceCardId' in item.blocking
+    ) {
+      const layout = layouts.get(item.blocking.sourceCardId)
+      if (layout) {
+        item.blocking = { snapshot: structuredClone(layout) }
+      }
+    }
+  }
 }
 
 export function findNaiV5Card(project: Project, id: string) {
@@ -407,6 +548,10 @@ export function validateBoard(project: Project) {
   if (!items.length) {
     return
   }
+  const plans = new Map(
+    items.filter((item) => item.kind === 'blocking').map((item) => [item.id, item]),
+  )
+  const cameras = new Set(items.filter((item) => item.kind === 'camera').map((item) => item.id))
   const ids = new Set<string>()
   const assets = new Map(project.assets.map((asset) => [asset.id, asset]))
   function checkAsset(id: string, viewId?: string) {
@@ -420,6 +565,28 @@ export function validateBoard(project: Project) {
       throw new Error('工作板卡片编号重复')
     }
     ids.add(item.id)
+    const plan = item.kind === 'blocking' ? item.previous : undefined
+    const input = item.kind === 'camera' ? item.blocking : plan
+    if (input && 'snapshot' in input && input.snapshot.lens) {
+      throw new Error('站位图输入不能包含 3D 镜头')
+    }
+    if (
+      item.kind === 'camera' &&
+      item.blocking &&
+      'sourceCardId' in item.blocking &&
+      !plans.has(item.blocking.sourceCardId)
+    ) {
+      throw new Error('3D 镜头需要连接已有的站位图')
+    }
+    if (item.kind === 'blocking' && item.previous && 'sourceCardId' in item.previous) {
+      const source = item.previous.sourceCardId
+      if (!plans.has(source)) {
+        throw new Error('上一格站位图不存在')
+      }
+      if (blockingCycle(plans, item.id, source)) {
+        throw new Error('站位图不能循环连接')
+      }
+    }
     if (isAnnotationCard(item) && item.annotations?.length) {
       if (
         project.pages.some((p) => p.id === item.id) ||
@@ -445,6 +612,14 @@ export function validateBoard(project: Project) {
       }
     }
     if (isGenerationCard(item)) {
+      if (
+        item.blocking &&
+        'sourceCardId' in item.blocking &&
+        !plans.has(item.blocking.sourceCardId) &&
+        !cameras.has(item.blocking.sourceCardId)
+      ) {
+        throw new Error('生图节点引用的站位图不存在')
+      }
       if (item.kind === 'nai-v5' && item.recipe.img2img) {
         checkAsset(item.recipe.img2img.assetId, item.recipe.img2img.viewId)
       }

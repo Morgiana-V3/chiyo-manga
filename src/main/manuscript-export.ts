@@ -1,4 +1,5 @@
-import { dialog, ipcMain, type BrowserWindow } from 'electron'
+import { productionPath } from './production-paths'
+import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import { extname } from 'node:path'
 import { adoptedPages, publicationPages } from '../shared/model'
 import { planSocial, socialPreset } from '../shared/social-edition'
@@ -65,7 +66,11 @@ export function registerManuscriptExport(window: () => BrowserWindow, store: Pro
             cbz: '保存漫画 CBZ',
             social: '保存社交长图与图集 ZIP',
           }[settings.format],
-          defaultPath: editionFilename(settings, project.name),
+          defaultPath: productionPath(
+            app.getPath('desktop'),
+            project.name,
+            editionFilename(settings, project.name),
+          ),
           filters: [{ name: type.toUpperCase(), extensions: [type] }],
         })
         if (save.canceled || !save.filePath) {

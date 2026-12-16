@@ -1,12 +1,19 @@
 <script setup lang="ts">
+import BoardNoteBar from './BoardNoteBar.vue'
 import BoardToolIcons from './BoardToolIcons.vue'
 import PortalPreview from './PortalPreview.vue'
 import { pageNumbers } from '../session'
 import BoardV5Artwork from './BoardV5Artwork.vue'
-import { isGenerating, outputAsset } from './nai-v5'
+import BlockingMap from './BlockingMap.vue'
+import CameraCardView from './CameraCardView.vue'
+import type { BlockingLayout } from '../../../shared/scene-blocking'
+import { isGenerating } from './nai-v5'
 import { computed, ref, nextTick } from 'vue'
 import {
   LockKeyhole,
+  StickyNote,
+  MapPin,
+  Camera,
   UnlockKeyhole,
   ImageUp,
   Image as ImageIcon,
@@ -15,10 +22,10 @@ import {
   SquareArrowOutUpRight,
 } from 'lucide-vue-next'
 import type { CanvasItem } from './board-items'
-import { magneticOffset, portRadius, type WirePort } from './wire-target'
+import { hasWireOutput, magneticOffset, portRadius, type WirePort } from './wire-target'
 import { boxStyle, type BoardBox } from './geometry'
 import type { Asset, Page } from '../../../shared/model'
-import { findTargetPanel, isGenerationCard } from '../../../shared/board'
+import { findTargetPanel, isGenerationCard, resolveBlocking } from '../../../shared/board'
 import { portalInset, portalCaption, resolvePortal } from '../../../shared/board-portals'
 import { isLayerVisible, resolvedArtwork } from '../../../shared/layers'
 import { composition } from './composition-context'
@@ -37,10 +44,13 @@ const props = defineProps<{
   crop?: NonNullable<Asset['referenceViews']>[number]
   asset?: Asset
   page?: Page
+  notePanel?: string
   selected: boolean
   flashing: boolean
   editing: boolean
   resizable: boolean
+  blockingPreviews: ReadonlyMap<string, BlockingLayout>
+  obstacleTool?: { id?: number }
   compositionToolbar?: HTMLElement
   layersOpen?: boolean
 }>()
@@ -49,16 +59,23 @@ const emit = defineEmits<{
   menu: [event: MouseEvent]
   open: [focus: boolean]
   select: []
+  locateNote: []
   close: []
   toggleLock: []
   wire: [event: PointerEvent, port: WirePort]
   chooseWire: [event: MouseEvent, port: WirePort]
+  previewBlocking: [layout?: BlockingLayout]
+  obstacle: [id?: number]
   focusMode: []
   frame: [actual?: boolean]
   toggleLayers: []
 }>()
 const inspected = computed(() => {
   const p = props.page
+  if (p && !props.editing && props.notePanel)
+    return p.layers.find(
+      (l) => l.kind === 'panel' && l.id === props.notePanel && isLayerVisible(p.layers, l),
+    )
   if (!props.layersOpen || !p || props.editing || composition.inspectPage !== p.id) return
   const layer = p.layers.find((l) => l.id === state.value?.project.selectedId)
   return layer && isLayerVisible(p.layers, layer) ? layer : undefined
@@ -66,8 +83,9 @@ const inspected = computed(() => {
 const editor = ref<InstanceType<typeof BoardCompositionEditor>>()
 const ports = computed(() => {
   const sides: WirePort[] = []
-  if ('recipe' in props.item) sides.push('input')
-  if (outputAsset(props.item)) sides.push('output')
+  if ('recipe' in props.item || props.item.kind === 'blocking' || props.item.kind === 'camera')
+    sides.push('input')
+  if (hasWireOutput(props.item)) sides.push('output')
   return sides
 })
 const hoverPort = ref<{ side: WirePort; x: number; y: number }>()
@@ -84,7 +102,63 @@ const target = computed(() =>
     ? findTargetPanel(state.value.project, props.item.targetPanel)
     : undefined,
 )
-const icons = { image: ImageIcon, text: Type, page: PanelsTopLeft }
+const icons = {
+  image: ImageIcon,
+  text: Type,
+  page: PanelsTopLeft,
+  blocking: MapPin,
+  camera: Camera,
+}
+const activeActor = ref<number>()
+const previous = computed(() => {
+  const card = props.item
+  if (card.kind !== 'blocking' || !card.previous || !state.value) return undefined
+  if ('sourceCardId' in card.previous) {
+    const preview = props.blockingPreviews.get(card.previous.sourceCardId)
+    if (preview) return preview
+  }
+  return resolveBlocking(state.value.project, card.previous)
+})
+function portLabel(side: WirePort) {
+  if (props.item.kind === 'camera') return side === 'input' ? '选择站位图' : '连接到生图节点'
+  if (props.item.kind === 'blocking') {
+    return side === 'input' ? '选择上一格站位图' : '连接下一格或生图节点'
+  }
+  return side === 'input' ? '选择参考图或站位图' : '连接到生图节点'
+}
+function moveCard(event: PointerEvent) {
+  if (props.obstacleTool) {
+    emit('obstacle')
+  }
+  emit('capture', event, 'move')
+}
+function selectActor(slot: number) {
+  emit('obstacle')
+  emit('select')
+  activeActor.value = slot
+}
+function selectObstacle(id: number) {
+  activeActor.value = undefined
+  emit('select')
+  emit('obstacle', id)
+}
+const pendingLayout = ref<BlockingLayout>()
+async function updateBlocking(layout: BlockingLayout) {
+  if (props.item.kind !== 'blocking' || props.item.locked || state.value?.busy) {
+    return
+  }
+  pendingLayout.value = layout
+  emit('previewBlocking', layout)
+  try {
+    await execute(
+      { type: 'board.item.update', boardId: props.boardId, id: props.item.id, patch: { layout } },
+      state.value?.project.revision,
+    )
+  } finally {
+    pendingLayout.value = undefined
+    emit('previewBlocking')
+  }
+}
 const portalStyle = {
   '--portal-inset': portalInset + 'px',
   '--portal-caption': portalCaption + 'px',
@@ -114,6 +188,11 @@ const pageMark = computed(() => {
 const field = ref<'text' | 'title'>()
 const draft = ref('')
 const input = ref<HTMLInputElement | HTMLTextAreaElement>()
+function scrollNote(event: WheelEvent) {
+  if (props.item.kind !== 'text' || !props.item.note || event.ctrlKey || event.metaKey) return
+  const field = event.currentTarget as HTMLElement
+  if (field.scrollHeight > field.clientHeight) event.stopPropagation()
+}
 async function startEditing(kind: 'text' | 'title') {
   if (props.item.locked || state.value?.busy) {
     return
@@ -160,7 +239,7 @@ function hoverAsset(x?: number, y?: number) {
 function placeAsset(id: string, x: number, y: number, viewId?: string) {
   return editor.value?.placeAsset(id, x, y, viewId)
 }
-defineExpose({ startEditing, placeAsset, hoverAsset })
+defineExpose({ startEditing, placeAsset, hoverAsset, activeActor, updateBlocking })
 </script>
 <template>
   <article
@@ -168,6 +247,8 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
     :class="{
       'is-editing': editing,
       'is-page': item.kind === 'page',
+      'is-note': item.kind === 'text' && !!item.note,
+      'is-resolved': item.kind === 'text' && item.note?.done,
       'is-portal': item.kind === 'portal',
       'is-selected': selected,
       'is-flashing': flashing,
@@ -179,7 +260,7 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
       { zIndex: editing ? 100001 : item.z },
       item.kind === 'portal' && portalStyle,
     ]"
-    @pointerdown.left="emit('capture', $event, 'move')"
+    @pointerdown.left="moveCard"
     @dragstart.prevent
     @dblclick.stop="emit('open', true)"
     @contextmenu.stop="emit('menu', $event)"
@@ -201,7 +282,7 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         />
       </button>
       <component
-        :is="icons[item.kind]"
+        :is="item.kind === 'text' && item.note ? StickyNote : icons[item.kind]"
         v-else-if="!('recipe' in item)"
         :size="14"
         aria-hidden="true"
@@ -268,7 +349,13 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         >{{ pageMark }}</span
       >
       <span
-        v-else-if="!('recipe' in item) && field !== 'title' && bounds.width * zoom >= 150 && meta"
+        v-else-if="
+          !(item.kind === 'text' && item.note) &&
+          !('recipe' in item) &&
+          field !== 'title' &&
+          bounds.width * zoom >= 150 &&
+          meta
+        "
         class="board-item-meta"
         >{{ meta }}</span
       >
@@ -311,15 +398,54 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
           <small>或拖入本地文件 / 素材</small>
         </div>
       </template>
+      <CameraCardView
+        v-else-if="item.kind === 'camera'"
+        :card="item"
+        :board-id="boardId"
+        :selected="selected"
+        :interactive="resizable && !item.locked && !state?.busy"
+        :zoom="zoom"
+        :preview="
+          item.blocking && 'sourceCardId' in item.blocking
+            ? blockingPreviews.get(item.blocking.sourceCardId)
+            : undefined
+        "
+        @preview="emit('previewBlocking', $event)"
+        @open="emit('open', true)"
+      />
+      <BlockingMap
+        v-else-if="item.kind === 'blocking'"
+        :layout="pendingLayout ?? item.layout"
+        :previous="previous"
+        :interactive="resizable && !item.locked && !state?.busy"
+        :active="selected && !obstacleTool ? activeActor : undefined"
+        :drawing="!!obstacleTool && !obstacleTool.id"
+        :active-obstacle="obstacleTool?.id"
+        @select="selectActor"
+        @obstacle="selectObstacle"
+        @cancel-draw="emit('obstacle')"
+        @preview="emit('previewBlocking', $event)"
+        @change="updateBlocking"
+      />
       <template v-else-if="item.kind === 'text'">
+        <BoardNoteBar
+          v-if="item.note"
+          :id="item.id"
+          :board-id="boardId"
+          :note="item.note"
+          :locked="item.locked"
+          :editing="field === 'text'"
+          @locate="emit('locateNote')"
+        />
         <textarea
           v-if="field === 'text'"
           ref="input"
           v-model="draft"
           spellcheck="false"
           class="board-text-editor"
-          aria-label="文字内容"
+          :aria-label="item.note ? '备注内容' : '文字内容'"
           maxlength="4000"
+          @wheel="scrollNote"
           @blur="finish(true)"
           @keydown.ctrl.enter.stop="finishOnKey($event, true)"
           @keydown.esc.stop="finishOnKey($event, false)"
@@ -328,13 +454,19 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         <p
           v-else
           class="board-text"
+          @wheel="scrollNote"
         >
-          {{ item.text || '点击输入文字' }}
+          {{ item.text || (item.note ? '双击写下要改的地方' : '点击输入文字') }}
         </p>
       </template>
       <BoardV5Artwork
         v-else-if="'recipe' in item"
         :card="item"
+        :preview="
+          item.blocking && 'sourceCardId' in item.blocking
+            ? blockingPreviews.get(item.blocking.sourceCardId)
+            : undefined
+        "
       />
       <BoardCompositionEditor
         v-else-if="item.kind === 'page' && editing && page"
@@ -383,10 +515,11 @@ defineExpose({ startEditing, placeAsset, hoverAsset })
         '--port-y': (hoverPort?.side === side ? hoverPort.y : 0) + 'px',
       }"
       :disabled="
-        state?.busy || (side === 'input' && 'recipe' in item && (item.locked || isGenerating(item)))
+        state?.busy ||
+        (side === 'input' && (item.locked || ('recipe' in item && isGenerating(item))))
       "
-      :aria-label="title + (side === 'input' ? '：选择参考图片' : '：连接到生图节点')"
-      :title="side === 'input' ? '选择参考图片，或拖到图片节点' : '连接到生图节点，或拖出连线'"
+      :aria-label="title + '：' + portLabel(side)"
+      :title="portLabel(side)"
       @pointermove="trackPort($event, side)"
       @pointerleave="hoverPort = undefined"
       @pointerdown.left.stop.prevent="emit('wire', $event, side)"

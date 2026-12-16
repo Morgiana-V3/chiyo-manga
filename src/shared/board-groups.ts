@@ -73,7 +73,8 @@ export function editGroup(board: Board, edit: GroupEdit) {
 }
 
 function cardBounds(project: Project, item: BoardElement): Bounds {
-  if (item.kind === 'text') return item
+  if (item.kind === 'text' || item.kind === 'camera') return item
+  if (item.kind === 'blocking') return fitAspect(item, 1)
   if (item.kind === 'portal')
     return fitPortalBounds(item, portalMedia(resolvePortal(project, item.target)))
   if (item.kind === 'page') {

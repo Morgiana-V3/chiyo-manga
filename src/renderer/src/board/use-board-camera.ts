@@ -15,6 +15,7 @@ export function useBoardCamera(
   getBoxes: () => Bounds[],
   rightInset = () => 0,
   pixelScale = () => 1,
+  initialBoxes?: () => Bounds[] | undefined,
 ) {
   let stageObserver: ResizeObserver | undefined
   const stageSize = ref({ width: 0, height: 0 })
@@ -144,10 +145,10 @@ export function useBoardCamera(
     })
   }
 
-  function fit(animate = true): void {
+  function fit(animate = true, boxes = getBoxes()): void {
     const view = visibleSize()
     if (!view) return
-    const fitted = fitBoardViewport(getBoxes(), view, controlBounds())
+    const fitted = fitBoardViewport(boxes, view, controlBounds())
     if (!fitted) {
       applyCamera(0.85, { x: 90, y: 78 }, animate)
       return
@@ -224,7 +225,7 @@ export function useBoardCamera(
     } else if (getBoxes().length) {
       // The minimap mounts once the stage has been measured.
       void nextTick(() => {
-        if (stage.value && !cameraFrame && !getViewport(viewportKey)) fit(false)
+        if (stage.value && !cameraFrame && !getViewport(viewportKey)) fit(false, initialBoxes?.())
       })
     }
   })

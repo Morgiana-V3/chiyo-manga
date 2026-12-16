@@ -1,5 +1,8 @@
 import { outputAsset } from './nai-v5'
-import { ref } from 'vue'
+import { h, ref, render } from 'vue'
+import BlockingMap from './BlockingMap.vue'
+import { drawStudio } from './camera-render'
+import { cameraScene, resolveBlocking } from '../../../shared/board'
 import { assetUrl, notice, run, state } from '../editor'
 import { inlineAsset, renderPrintPage } from '../print-page'
 import type { BoardItems, CanvasItem } from './board-items'
@@ -12,6 +15,28 @@ export function useBoardExport(
   const { items, pageById, itemTitle, itemCrop } = model
   const exporting = ref(false)
   async function itemImageUrl(item: CanvasItem): Promise<string> {
+    if (item.kind === 'camera' && state.value) {
+      const canvas = document.createElement('canvas')
+      drawStudio(canvas, cameraScene(state.value.project, item), 1920)
+      return canvas.toDataURL('image/png')
+    }
+    if (item.kind === 'blocking') {
+      const host = document.createElement('div')
+      const previous = state.value && resolveBlocking(state.value.project, item.previous)
+      render(h(BlockingMap, { layout: item.layout, previous }), host)
+      const root = host.querySelector('svg')!
+      const size = Math.max(1260, Math.ceil(displayBounds(item).width))
+      root.setAttribute('width', String(size))
+      root.setAttribute('height', String(size))
+      const source = new XMLSerializer().serializeToString(root)
+      render(null, host)
+      const canvas = makeCanvas(size, size)
+      const image = await loadImage(
+        'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(source),
+      )
+      canvas.getContext('2d')!.drawImage(image, 0, 0)
+      return canvas.toDataURL('image/png')
+    }
     if (item.kind === 'page') {
       const page = pageById(item.pageId)
       if (!page) {
@@ -114,7 +139,14 @@ export function useBoardExport(
   async function exportArea(bounds: Bounds): Promise<void> {
     await runExport(async () => {
       const matches = items.value
-        .filter((item) => item.kind === 'page' || item.kind === 'text' || outputAsset(item))
+        .filter(
+          (item) =>
+            item.kind === 'page' ||
+            item.kind === 'text' ||
+            item.kind === 'blocking' ||
+            item.kind === 'camera' ||
+            outputAsset(item),
+        )
         .map((item) => ({ item, box: displayBounds(item) }))
         .filter(({ box }) => intersects(box, bounds))
       if (!matches.length) {
@@ -126,6 +158,19 @@ export function useBoardExport(
       for (const { item, box } of matches) {
         const image = await loadImage(await itemImageUrl(item))
         const crop = itemCrop(item)
+        if (item.kind === 'camera') {
+          const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight)
+          const width = image.naturalWidth * scale
+          const height = image.naturalHeight * scale
+          ctx.drawImage(
+            image,
+            box.x + (box.width - width) / 2,
+            box.y + (box.height - height) / 2,
+            width,
+            height,
+          )
+          continue
+        }
         ctx.drawImage(
           image,
           crop?.left ?? 0,

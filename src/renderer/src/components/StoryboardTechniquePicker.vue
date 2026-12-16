@@ -8,11 +8,11 @@ import { panelPoints } from '../../../shared/panel-geometry'
 import { techniqueArt, type TechniqueTrial } from '../../../shared/technique-art'
 import TechniqueExample from './TechniqueExample.vue'
 import {
-  browseTechniques,
   commonTechniques,
+  featuredTechniques,
   libraryGroup,
-  techniqueFilters as groups,
 } from '../../../shared/library-curation'
+import { comicCategories, findComicSkills, skillById } from '../../../shared/comic-skills'
 import {
   buildTechniqueLayers,
   canCreateTechniquePanels,
@@ -20,6 +20,7 @@ import {
 } from '../../../shared/storyboard-application'
 import {
   storyboardTechniques,
+  techniqueById,
   techniqueSources,
   type StoryboardTechnique,
   type TechniqueLayout,
@@ -69,6 +70,7 @@ const search = ref<HTMLInputElement>()
 const isOpen = ref(false)
 const query = ref('')
 const selectedGroup = ref<string>()
+const groups = [commonTechniques, ...comicCategories.map(({ name }) => name)]
 const group = computed({
   get: () => libraryGroup(selectedGroup.value, query.value, commonTechniques),
   set: (name: string) => {
@@ -256,7 +258,13 @@ const startId = ref('')
 const openedRevision = ref(0)
 const canCreate = computed(() => canCreateTechniquePanels(props.page))
 const panels = computed(() => techniquePanels(props.page, props.direction))
-const matches = computed(() => browseTechniques(query.value, group.value))
+const matches = computed(() => {
+  const featured = group.value === commonTechniques
+  const entries = findComicSkills(query.value, featured ? '' : group.value)
+  const ids = new Set(entries.map(({ id }) => id))
+  const ordered = featured ? featuredTechniques.filter((id) => ids.has(id)) : [...ids]
+  return ordered.flatMap((id) => techniqueById.get(id) ?? [])
+})
 const current = computed(
   () => matches.value.find((entry) => entry.id === selectedId.value) ?? matches.value[0],
 )
@@ -596,7 +604,7 @@ function previewNumber(layer: Layer) {
               @click="choose(entry.id)"
             >
               <span>{{ entry.name }}</span>
-              <small>{{ entry.group }}</small>
+              <small>{{ skillById.get(entry.id)?.topic }}</small>
             </button>
             <p
               v-if="!matches.length"

@@ -1,0 +1,480 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ArrowRight, Check, ChevronLeft, ChevronRight, Copy } from 'lucide-vue-next'
+import { cameraEdges } from '../../../shared/scene-blocking'
+import { compareBlocking, motionDescription, screenChanges } from '../../../shared/scene-motion'
+import AppSelect from '../components/AppSelect.vue'
+import type { BlockingSequence } from './blocking-sequence'
+import BlockingMap from './BlockingMap.vue'
+import BlockingPreview from './BlockingPreview.vue'
+import { subjectColor } from './nai-v5'
+
+const props = defineProps<{ sequences: BlockingSequence[] }>()
+const emit = defineEmits<{ back: [] }>()
+// Prefer a complete page over a single linked pair on that page.
+const chosen = ref(
+  props.sequences.find((s) => s.id !== 'chain' && s.steps.length > props.sequences[0].steps.length)
+    ?.id ?? props.sequences[0].id,
+)
+const sequence = computed(
+  () => props.sequences.find((s) => s.id === chosen.value) ?? props.sequences[0],
+)
+const index = ref(sequence.value.index)
+const sequencesList = computed(() => props.sequences.map((s) => ({ value: s.id, label: s.name })))
+const pairs = computed(() =>
+  sequence.value.steps.slice(1).map((step, i) => ({
+    value: String(i + 1),
+    label:
+      '第 ' +
+      (i + 1) +
+      ' 格 → 第 ' +
+      (i + 2) +
+      ' 格' +
+      (step.layout && sequence.value.steps[i].layout ? '' : ' · 缺站位'),
+  })),
+)
+const previous = computed(() => sequence.value.steps[index.value - 1])
+const current = computed(() => sequence.value.steps[index.value])
+const title = computed(() => previous.value?.title + ' → ' + current.value?.title)
+const imageChanges = computed(() => {
+  const before = previous.value?.layout
+  const after = current.value?.layout
+  return before && after ? screenChanges(before, after) : new Map<number, string>()
+})
+const motion = computed(() => {
+  const from = previous.value?.layout
+  const to = current.value?.layout
+  return from && to ? compareBlocking(from, to) : undefined
+})
+const angles = { before: '上一格', both: '叠加', after: '本格' } as const
+const mode = ref<keyof typeof angles>('both')
+const layout = computed(() =>
+  mode.value === 'before' ? previous.value?.layout : current.value?.layout,
+)
+const active = ref<number>()
+const copied = ref(false)
+const textFallback = ref('')
+const details = computed(() => {
+  const result = motion.value
+  if (!result) return []
+  return [...result.actors].sort((a, b) => Number(b.changed) - Number(a.changed))
+})
+const hint = computed(() => {
+  if (!motion.value) return '两格都有关联站位时才能比较。'
+  if (mode.value !== 'both') return '切换到「叠加」查看两格之间的变化。'
+  if (!motion.value.changed.length && motion.value.cameraChanged)
+    return '人物位置和朝向没变，画面变化来自机位。'
+  return '虚线圆代表上一格，直箭头表示位移，弧线表示转身。'
+})
+watch(
+  sequence,
+  (value, old) => {
+    if (value.id !== old.id || index.value >= value.steps.length) index.value = value.index
+  },
+  { flush: 'sync' },
+)
+watch([previous, current], () => {
+  active.value = undefined
+  copied.value = false
+  textFallback.value = ''
+  mode.value = 'both'
+})
+function step(delta: number) {
+  index.value = Math.max(1, Math.min(sequence.value.steps.length - 1, index.value + delta))
+}
+function key(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
+    return
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault()
+    step(event.key === 'ArrowLeft' ? -1 : 1)
+  }
+}
+async function copy() {
+  const a = previous.value.layout
+  const b = current.value.layout
+  if (!a || !b) return
+  const text = [
+    sequence.value.name + ' · ' + pairs.value[index.value - 1].label,
+    motionDescription(a, b),
+  ].join('\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    copied.value = true
+  } catch {
+    textFallback.value = text
+  }
+}
+defineExpose({ key, title })
+</script>
+<template>
+  <div class="motion-body">
+    <section class="plan">
+      <div class="tools">
+        <AppSelect
+          v-if="sequences.length > 1"
+          v-model="chosen"
+          aria-label="对照范围"
+          :options="sequencesList"
+        />
+        <strong
+          v-else
+          :title="sequence.name"
+          >{{ sequence.name }}</strong
+        >
+        <div
+          class="segmented"
+          role="group"
+          aria-label="俯视图显示"
+        >
+          <button
+            v-for="(label, value) in angles"
+            :key="value"
+            :aria-pressed="mode === value"
+            @click="mode = value"
+          >
+            {{ label }}
+          </button>
+        </div>
+      </div>
+      <div class="map-window">
+        <BlockingMap
+          v-if="layout"
+          :layout="layout"
+          :previous="mode === 'both' ? previous.layout : undefined"
+          :active="active"
+        />
+        <p v-else>{{ mode === 'before' ? previous.unavailable : current.unavailable }}</p>
+      </div>
+      <p class="map-hint">{{ hint }}</p>
+    </section>
+    <section class="changes">
+      <div
+        v-if="pairs.length > 1"
+        class="navigation"
+      >
+        <button
+          class="icon-button"
+          aria-label="往前一格"
+          :disabled="index <= 1"
+          title="往前一格（←）"
+          @click="step(-1)"
+        >
+          <ChevronLeft :size="16" />
+        </button>
+        <AppSelect
+          aria-label="对照画格"
+          :model-value="String(index)"
+          :options="pairs"
+          @update:model-value="index = Number($event)"
+        />
+        <button
+          class="icon-button"
+          aria-label="往后一格"
+          :disabled="index >= sequence.steps.length - 1"
+          title="往后一格（→）"
+          @click="step(1)"
+        >
+          <ChevronRight :size="16" />
+        </button>
+      </div>
+      <strong
+        v-else
+        class="pair-label"
+        >上一格 <ArrowRight :size="15" /> 本格</strong
+      >
+      <div class="shots">
+        <template
+          v-for="(shot, i) in [previous, current]"
+          :key="i"
+        >
+          <ArrowRight
+            v-if="i"
+            :size="14"
+          />
+          <button
+            :class="{ showing: mode === (i ? 'after' : 'before') }"
+            type="button"
+            :title="shot.title"
+            :aria-label="(i ? '查看本格' : '查看上一格') + ' · ' + shot.title"
+            @click="mode = i ? 'after' : 'before'"
+          >
+            <BlockingPreview
+              v-if="shot.layout"
+              :layout="shot.layout"
+              :active="active"
+            />
+            <span
+              v-else
+              class="missing"
+              >{{ shot.unavailable }}</span
+            >
+            <span>{{ shot.title }}</span>
+            <small v-if="shot.layout">{{ cameraEdges[shot.layout.camera].label }}机位</small>
+          </button>
+        </template>
+      </div>
+      <p
+        class="summary"
+        aria-live="polite"
+      >
+        {{ motion?.summary || '缺少站位，无法对照这两格' }}
+      </p>
+      <template v-if="motion">
+        <div class="list-head"><strong>人物走位</strong><span>按编号对照 · 俯视图坐标 %</span></div>
+        <div
+          :key="index"
+          class="movement-list"
+        >
+          <button
+            v-for="actor in details"
+            :key="actor.slot"
+            :data-person="actor.slot"
+            :aria-pressed="actor.slot === active"
+            @click="active = actor.slot === active ? undefined : actor.slot"
+          >
+            <b :style="{ background: subjectColor(actor.slot - 1) }">{{ actor.slot }}</b>
+            <span
+              class="person"
+              :title="actor.name"
+              >{{ actor.name }}</span
+            >
+            <span
+              class="delta"
+              :class="{ unchanged: !actor.changed }"
+              >{{ actor.label }}</span
+            >
+            <small
+              >{{ actor.position
+              }}<template v-if="actor.from && actor.to">
+                · {{ actor.oldHeading }}°<template v-if="actor.turn">
+                  → {{ actor.heading }}°</template
+                ></template
+              ></small
+            >
+            <small
+              v-if="imageChanges.has(actor.slot)"
+              class="screen-change"
+              >画面 · {{ imageChanges.get(actor.slot) }}</small
+            >
+          </button>
+        </div>
+      </template>
+      <p
+        v-else
+        class="info"
+      >
+        请将站位图连接到对应画格的生图节点。未记录站位的格子会保留在读序中。
+      </p>
+      <textarea
+        v-if="textFallback"
+        aria-label="走位变化"
+        readonly
+        :value="textFallback"
+        @focus="($event.target as HTMLTextAreaElement).select()"
+      />
+    </section>
+  </div>
+  <footer>
+    <button
+      :disabled="!motion"
+      @click="copy"
+    >
+      <component
+        :is="copied ? Check : Copy"
+        :size="14"
+      />{{ copied ? '已复制' : '复制走位变化' }}
+    </button>
+    <span class="review-tip">{{
+      pairs.length > 1 ? '← → 切换相邻两格' : '点击人物可突出显示'
+    }}</span>
+    <button
+      class="primary"
+      @click="emit('back')"
+    >
+      返回编辑
+    </button>
+  </footer>
+</template>
+<style scoped lang="less">
+.motion-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 378px;
+  min-height: 0;
+}
+
+.plan {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  gap: 10px;
+  padding: 14px 18px;
+  border-right: 1px solid var(--line);
+}
+
+.tools,
+.navigation,
+.list-head,
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pair-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.tools > strong,
+.tools > :first-child,
+.navigation > :nth-child(2) {
+  min-width: 0;
+  flex: 1;
+}
+
+.tools > strong,
+.person,
+.shots span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-window {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  container-type: size;
+}
+
+.map-window .blocking-map {
+  width: min(100cqw, 100cqh);
+  height: min(100cqw, 100cqh);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.map-hint,
+.info,
+.map-window p {
+  margin: 0;
+  text-align: center;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.changes {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-height: 0;
+  padding: 14px 18px;
+  overflow: auto;
+}
+
+.shots {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.shots button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 5px;
+  height: 100%;
+  text-align: center;
+}
+
+.shots .showing,
+.movement-list button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: #392d36;
+}
+
+.shots .missing {
+  display: grid;
+  place-items: center;
+  min-height: 72px;
+  color: var(--text-muted);
+  white-space: normal;
+  line-height: 1.6;
+}
+
+.summary {
+  padding: 9px 11px;
+  margin: 0;
+  color: #a7dcca;
+  background: #233331;
+  border: 1px solid #34514b;
+  border-radius: 8px;
+  line-height: 1.5;
+}
+
+.list-head span,
+small,
+.review-tip,
+.unchanged {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.movement-list {
+  min-height: 96px;
+  overflow: auto;
+}
+
+.movement-list button {
+  display: grid;
+  grid-template-columns: 21px minmax(0, 1fr) auto;
+  gap: 4px 9px;
+  width: 100%;
+  border: 1px solid transparent;
+  padding: 8px;
+  text-align: left;
+  background: transparent;
+}
+
+.movement-list button:hover {
+  background: #303139;
+}
+
+.movement-list b {
+  width: 21px;
+  line-height: 21px;
+  text-align: center;
+  color: #15171c;
+  border-radius: 50%;
+}
+
+.movement-list small {
+  grid-column: 2/-1;
+}
+
+.movement-list .screen-change {
+  white-space: normal;
+  color: #a7dcca;
+  line-height: 1.45;
+}
+
+.delta {
+  max-width: 158px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: right;
+}
+
+footer {
+  padding: 12px 18px;
+  background: #24252b;
+  border-top: 1px solid var(--line);
+}
+</style>

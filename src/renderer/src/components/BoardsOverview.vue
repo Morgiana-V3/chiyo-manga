@@ -13,6 +13,9 @@ import {
   PanelsTopLeft,
 } from 'lucide-vue-next'
 import ManuscriptThumbnail from './ManuscriptThumbnail.vue'
+import BlockingMap from '../board/BlockingMap.vue'
+import CameraPreview from '../board/CameraPreview.vue'
+import { cameraScene } from '../../../shared/board'
 import { computed, ref, watch } from 'vue'
 import { findCanvasBoard, type BoardElement } from '../../../shared/board'
 import { assetUrl, execute, importAssets, referenceLibrary, state } from '../editor'
@@ -41,6 +44,8 @@ const overview = ref<HTMLElement>()
 watch(overviewMode, () => overview.value?.scrollTo(0, 0))
 const selectedGroup = ref<string | null>()
 const labels = {
+  blocking: '站位图',
+  camera: '3D 镜头',
   portal: '联动',
   page: '构图',
   'nai-v5': 'V5 生图',
@@ -49,11 +54,21 @@ const labels = {
   text: '文字',
 } as const
 function summarize(items: BoardElement[]) {
+  let pending = 0
+  let done = 0
   const counts = new Map<BoardElement['kind'], number>()
   for (const item of items) {
+    if (item.kind === 'text' && item.note) {
+      if (item.note.done) done++
+      else pending++
+      continue
+    }
     counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1)
   }
-  return [...counts].map(([kind, count]) => count + ' ' + labels[kind]).join(' · ') || '空画布'
+  const summary = [...counts].map(([kind, count]) => count + ' ' + labels[kind])
+  if (done) summary.push(done + ' 已处理')
+  if (pending) summary.unshift(pending + ' 待修改')
+  return summary.join(' · ') || '空画布'
 }
 const boards = computed(() =>
   tabs.value
@@ -68,19 +83,25 @@ const boards = computed(() =>
         .map((item) => ({
           id: item.id,
           asset: outputAsset(item),
+          layout: item.kind === 'blocking' ? item.layout : undefined,
+          shot: item.kind === 'camera' ? cameraScene(project, item) : undefined,
           excerpt: item.kind === 'text' ? item.text.trim().slice(0, 100) : undefined,
           page:
             item.kind === 'page'
               ? project.pages.find((page) => page.id === item.pageId)
               : undefined,
         }))
-        .filter((preview) => preview.asset || preview.page || preview.excerpt)
+        .filter(
+          (preview) =>
+            preview.asset || preview.page || preview.excerpt || preview.layout || preview.shot,
+        )
         .slice(0, 4)
       return {
         ...tab,
         position: home ? pageNumbers.value.get(home)?.start : undefined,
         group: board?.group,
         summary: summarize(items),
+        notes: items.flatMap((i) => (i.kind === 'text' && i.note ? [i.title, i.text] : [])),
         previews,
       }
     })
@@ -97,7 +118,9 @@ const filtered = computed(() => {
       selectedGroup.value === undefined || (board.group ?? null) === selectedGroup.value
     return (
       inGroup &&
-      [board.name, board.group, board.folio].some((text) => text?.toLowerCase().includes(query))
+      [board.name, board.group, board.folio, board.summary, ...board.notes].some((text) =>
+        text?.toLowerCase().includes(query),
+      )
     )
   })
 })
@@ -291,6 +314,14 @@ async function add() {
                   :src="assetUrl(preview.asset)"
                   alt=""
                   loading="lazy"
+                />
+                <CameraPreview
+                  v-else-if="preview.shot"
+                  :scene="preview.shot"
+                />
+                <BlockingMap
+                  v-else-if="preview.layout"
+                  :layout="preview.layout"
                 />
                 <ManuscriptThumbnail
                   v-else-if="preview.page && state"

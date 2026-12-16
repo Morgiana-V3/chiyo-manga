@@ -5,6 +5,9 @@ import { resolvePortal, type PortalTarget } from '../../../shared/board-portals'
 import { state, assetUrl } from '../editor'
 import ManuscriptThumbnail from '../components/ManuscriptThumbnail.vue'
 import ReferenceCropPreview from '../components/ReferenceCropPreview.vue'
+import BlockingMap from './BlockingMap.vue'
+import CameraPreview from './CameraPreview.vue'
+import { cameraScene } from '../../../shared/board'
 const props = defineProps<{ target: PortalTarget; compact?: boolean }>()
 const source = computed(() => state.value && resolvePortal(state.value.project, props.target))
 const view = computed(() =>
@@ -34,6 +37,14 @@ const view = computed(() =>
         :src="assetUrl(source.asset.id)"
         :alt="source.name"
         draggable="false"
+      />
+      <CameraPreview
+        v-else-if="source.item?.kind === 'camera'"
+        :scene="cameraScene(state.project, source.item)"
+      />
+      <BlockingMap
+        v-else-if="source.item?.kind === 'blocking'"
+        :layout="source.item.layout"
       />
       <p v-else-if="source.item?.kind === 'text'">{{ source.item.text || '空文字节点' }}</p>
       <p v-else-if="source.item && 'recipe' in source.item">

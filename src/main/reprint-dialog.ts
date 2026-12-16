@@ -1,4 +1,5 @@
-import { dialog, ipcMain, type BrowserWindow } from 'electron'
+import { productionPath } from './production-paths'
+import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import type { ProjectStore } from './project-store'
 import { readProjectArchive } from './project-archive'
 import { differentFromSource } from './published-book'
@@ -29,7 +30,11 @@ export function registerReprint(window: () => BrowserWindow, store: ProjectStore
       if (!source) return null
       const target = await dialog.showSaveDialog(window(), {
         title: '保存续版漫画',
-        defaultPath: current.name.replace(/[<>:"/\\|?*]/g, '_') + '-续版.cbz',
+        defaultPath: productionPath(
+          app.getPath('desktop'),
+          current.name,
+          current.name.replace(/[<>:"/\\|?*]/g, '_') + '-续版.cbz',
+        ),
         filters: [{ name: '漫画书归档', extensions: ['cbz'] }],
       })
       if (target.canceled || !target.filePath) return null

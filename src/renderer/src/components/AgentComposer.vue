@@ -13,10 +13,8 @@ import {
   elementKinds as icons,
   elementLabels as labels,
 } from '../board/use-composer-field'
-import { comicGuides, guideFile } from '../../../shared/comic-guides'
+import { comicSkills, skillKeywords } from '../../../shared/comic-skills'
 import { productionWorkflows } from '../../../shared/production-workflows'
-import { storyboardTechniques } from '../../../shared/storyboard-techniques'
-import { techniqueArt } from '../../../shared/technique-art'
 import AgentPicker, { type PickerGroup, type PickerItem } from './AgentPicker.vue'
 import {
   libraryReferenceName,
@@ -129,22 +127,15 @@ const referenceGroups = computed<PickerGroup[]>(() => {
   })
   groups.push(
     {
-      label: '制作指南',
+      label: '漫画技巧',
       icon: LibraryBig,
-      items: comicGuides.map((g) =>
-        libraryItem(g.id, g.name, g.symptom, g.group + ' ' + g.keywords, guideFile(g, 'after')),
-      ),
-    },
-    {
-      label: '分镜技法',
-      icon: LibraryBig,
-      items: storyboardTechniques.map((t) =>
+      items: comicSkills.map((skill) =>
         libraryItem(
-          t.id,
-          t.name,
-          t.use,
-          [t.group, ...t.aliases].join(' '),
-          techniqueArt[t.id]?.file,
+          skill.id,
+          skill.name,
+          skill.category + ' · ' + skill.topic,
+          skillKeywords(skill),
+          skill.thumbnail,
         ),
       ),
     },

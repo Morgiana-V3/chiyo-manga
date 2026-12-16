@@ -16,6 +16,7 @@ import { techniqueById } from '../src/shared/storyboard-techniques'
 import { makeLayer, actionSchema } from '../src/shared/model'
 import { imagePoint } from '../src/shared/regions'
 import { referenceSource } from '../src/renderer/src/board/nai-v5'
+import { blockingPositions, initialBlocking } from '../src/shared/scene-blocking'
 import type { WorkspaceAgentRequest } from '../src/shared/workspace-agent'
 
 const bounds = { x: 0, y: 0, width: 200, height: 200 }
@@ -58,6 +59,187 @@ function completion(answer: unknown) {
 function sseDelta(content: string) {
   return 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\r\n\r\n'
 }
+
+test('画布 AI 可读站位图的投影与朝向，在同一批创建连线，不把俯视图当图片发送', async (t) => {
+  const store = await workspace(t)
+  const layout = initialBlocking()
+  const sourceCardId = randomUUID()
+  execute(store, {
+    type: 'board.item.add',
+    item: { ...bounds, id: sourceCardId, kind: 'blocking', layout },
+  })
+  let targetRefOrId = 'shot'
+  const agent = new WorkspaceAgent(store, {
+    settings,
+    fetchImpl: async (_url, init) => {
+      const messages = JSON.parse(String(init?.body)).messages
+      assert.doesNotMatch(JSON.stringify(messages), /data:image/)
+      const context = JSON.parse(messages[1].content.slice('当前画布清单：'.length))
+      const source = context.items[0]
+      assert.equal(source.kind, 'blocking')
+      assert.equal(context.context[0], sourceCardId)
+      assert.deepEqual(source.subjects[0].center, blockingPositions(layout)[0].center)
+      assert.match(source.subjects[0].direction, /screen right/)
+      const operations = []
+      if (targetRefOrId === 'shot') {
+        operations.push({
+          type: 'workflow.create',
+          kind: 'nai-v5',
+          recipe: { prompt: 'two actors' },
+          ref: 'shot',
+        })
+      }
+      operations.push({ type: 'reference.bind', sourceCardId, targetRefOrId, mode: 'blocking' })
+      return completion({ reply: '已连接站位图', operations })
+    },
+  })
+  const send = () =>
+    agent.send(
+      message(store, {
+        mode: 'edit',
+        contextIds: [sourceCardId],
+        messages: [{ role: 'user', text: '让生图节点跟随站位图' }],
+      }),
+    )
+  assert.equal((await send()).applied, 2)
+  const card = store.project.board?.items[1]
+  assert.ok(card?.kind === 'nai-v5')
+  assert.deepEqual(card.blocking, { sourceCardId })
+  assert.deepEqual(card.recipe.references, [])
+  targetRefOrId = card.id
+  await assert.rejects(send(), /已设置站位图/)
+  execute(store, { type: 'history.undo' })
+  assert.equal(store.project.board?.items.length, 1)
+})
+
+test('画布 AI 一批完成站位、续格、镜头与生图连线，能看试拍图再分析越轴并整组撤销', async (t) => {
+  const store = await workspace(t)
+  let turn = 0
+  let id = ''
+  const agent = new WorkspaceAgent(store, {
+    settings,
+    fetchImpl: async (_url, init) => {
+      const { messages } = JSON.parse(String(init?.body))
+      assert.match(messages[0].content, /blocking.continue/)
+      assert.match(messages[0].content, /camera.preview/)
+      if (++turn === 1)
+        return completion({
+          reply: '已布置',
+          operations: [
+            {
+              type: 'blocking.create',
+              ref: 'a',
+              obstacles: [{ id: 1, kind: 'crate', x: 0.35, y: 0.2, width: 0.3, height: 0.1 }],
+            },
+            { type: 'blocking.update', id: 'a', actors: [{ slot: 1, name: '千夏' }] },
+            {
+              type: 'blocking.continue',
+              sourceCardId: 'a',
+              ref: 'b',
+              actors: [{ slot: 1, x: 0.1 }],
+            },
+            { type: 'camera.create', sourceCardId: 'b', ref: 'cam', preset: 'high' },
+            { type: 'camera.adjust', id: 'cam', lens: { focalMm: 55 } },
+            { type: 'workflow.create', kind: 'nai-v5', ref: 'out', recipe: { prompt: '站台' } },
+            { type: 'reference.bind', sourceCardId: 'cam', targetRefOrId: 'out', mode: 'blocking' },
+          ],
+        })
+      if (turn === 2) {
+        const context = JSON.parse(messages[1].content.slice('当前画布清单：'.length))
+        const [first, next, shot] = context.items
+        assert.equal(first.layout.obstacles[0].id, 1)
+        assert.equal(next.layout.actors[0].x, 0.1)
+        assert.equal(next.previous, first.id)
+        assert.equal(shot.blockingSource, next.id)
+        assert.match(messages[2].content[2].image_url.url, /^data:image\/png;base64,/)
+        return completion({
+          reply: '',
+          inspect: [
+            { type: 'camera.preview', id, preset: 'low' },
+            { type: 'camera.analyze', id, preset: 'opposite', pair: [1, 2] },
+          ],
+        })
+      }
+      const parts = messages.at(-2).content
+      assert.equal(JSON.parse(parts[1].text).report.angle, '仰拍')
+      assert.match(parts[2].image_url.url, /^data:image\/png;base64,/)
+      assert.equal(JSON.parse(parts[3].text).report.axis.crossed, true)
+      assert.equal(parts.length, 4)
+      return completion({
+        reply: '有越轴风险',
+        operations: [{ type: 'camera.adjust', id, preset: 'opposite' }],
+      })
+    },
+  })
+  const reply = await agent.send(
+    message(store, {
+      mode: 'edit',
+      messages: [{ role: 'user', text: '创建站位，续一格，再接俯拍镜头和 V5' }],
+    }),
+  )
+  assert.equal(reply.applied, 7)
+  const [first, next, shot, out] = store.project.board!.items
+  assert.ok(
+    first.kind === 'blocking' &&
+      next.kind === 'blocking' &&
+      shot.kind === 'camera' &&
+      out.kind === 'nai-v5',
+  )
+  assert.equal(first.layout.actors[0].name, '千夏')
+  assert.notEqual(first.layout.actors[0].x, next.layout.actors[0].x)
+  assert.deepEqual(shot.blocking, { sourceCardId: next.id })
+  assert.equal(shot.lens.pitch, 35)
+  assert.equal(shot.lens.focalMm, 55)
+  assert.deepEqual(out.blocking, { sourceCardId: shot.id })
+  assert.equal(out.status, 'idle')
+  id = shot.id
+  const before = structuredClone(store.project)
+  const check = await agent.send(
+    message(store, {
+      mode: 'ask',
+      contextIds: [id],
+      messages: [{ role: 'user', text: '仰拍是什么效果，换到对面会越轴吗？' }],
+    }),
+  )
+  assert.equal(check.text, '有越轴风险')
+  assert.equal(check.applied, 0)
+  assert.equal(turn, 3)
+  assert.deepEqual(store.project, before)
+  execute(store, { type: 'history.undo' })
+  assert.equal(store.project.board?.items.length ?? 0, 0)
+})
+
+test('画布 AI 取景检查禁止跨画布、混合写入，末项无效也不能留下新站位图', async (t) => {
+  const store = await workspace(t)
+  const id = randomUUID()
+  const boardId = randomUUID()
+  execute(store, {
+    type: 'board.item.add',
+    item: { ...bounds, id, kind: 'blocking', layout: initialBlocking() },
+  })
+  execute(store, { type: 'board.add', id: boardId, name: '第二页' })
+  const before = structuredClone(store.project)
+  const send = (answer: object) =>
+    new WorkspaceAgent(store, {
+      settings,
+      fetchImpl: async () => completion({ reply: '', ...answer }),
+    }).send(message(store, { mode: 'edit', boardId }))
+  await assert.rejects(send({ inspect: [{ type: 'camera.analyze', id }] }), /不在当前画布/)
+  await assert.rejects(
+    send({ inspect: [{ type: 'camera.preview', id }], operations: [{ type: 'blocking.create' }] }),
+    /同时/,
+  )
+  await assert.rejects(
+    send({
+      operations: [
+        { type: 'blocking.create', ref: 'new' },
+        { type: 'camera.create', sourceCardId: 'new', lens: { focus: 10 } },
+      ],
+    }),
+    /对焦/,
+  )
+  assert.deepEqual(store.project, before)
+})
 
 test('流式正文按分片解码，画布修改只在完整回复验证后执行', async (t) => {
   const store = await workspace(t)
@@ -1008,6 +1190,34 @@ test('引用 AI 流程或单步时只发送对应的操作与验收条件，示�
       ],
     }),
   )
+})
+
+test('引用纯文字漫画技巧只附一份 Markdown，不读图也不改漫画', async (t) => {
+  const store = await workspace(t)
+  const before = structuredClone(store.project)
+  const agent = new WorkspaceAgent(store, {
+    settings,
+    referenceDirectory: join(process.cwd(), 'tests', 'no-images-here'),
+    fetchImpl: async (_url, options) => {
+      const parts = JSON.parse(String(options?.body)).messages.at(-1).content
+      assert.equal(parts.length, 2)
+      assert.equal(parts[0].type, 'text')
+      const article = JSON.parse(parts[0].text)
+      assert.equal(article.category, '分镜连续性')
+      assert.equal(article.topic, '连读与补格')
+      assert.ok(article.markdown.startsWith('# ' + article.reference))
+      assert.match(article.markdown, /## 试读/)
+      assert.equal(parts[1].text, '这一格有必要吗')
+      return completion({ reply: '可以把接触和反应留在同一格。' })
+    },
+  })
+  const id = 'note-one-moment'
+  await agent.send(
+    message(store, {
+      messages: [{ role: 'user', text: '这一格有必要吗', techniqueIds: [id, id] }],
+    }),
+  )
+  assert.deepEqual(store.project, before)
 })
 
 test('引用画风预设会保留正负向原文，并且不修改生图设置', async (t) => {

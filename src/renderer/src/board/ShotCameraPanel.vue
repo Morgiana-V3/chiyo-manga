@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue'
 import { MoveRight, MoveLeft, RotateCcw, ScanEye } from 'lucide-vue-next'
 import type { NaiV5Recipe } from '../../../shared/board'
+import type { BlockingLayout } from '../../../shared/scene-blocking'
+import { cameraComposition } from '../../../shared/camera-composition'
 import type { Page, Layer } from '../../../shared/model'
 import {
   actionBeats,
@@ -21,6 +23,7 @@ import ReaderFrame from '../components/ReaderFrame.vue'
 const camera = defineModel<ShotCamera>()
 const props = defineProps<{
   recipe: NaiV5Recipe
+  scene?: BlockingLayout
   target?: { page: Page; panel: Layer }
   boardId?: string
   imageId?: string
@@ -57,7 +60,14 @@ const crop = computed(
 const note = computed(() => continuityNote(prior.value, props.recipe, context.value?.next?.recipe))
 const continuation = computed(() => continueAction(prior.value?.camera))
 const actionOpen = ref(Boolean(camera.value?.beat || camera.value?.travel || continuation.value))
-const instruction = computed(() => cameraInstruction(camera.value))
+const shot = computed(
+  () => props.scene?.lens && cameraComposition({ ...props.scene, lens: props.scene.lens }),
+)
+const instruction = computed(() => {
+  if (!shot.value) return cameraInstruction(camera.value)
+  const action = cameraInstruction({ beat: camera.value?.beat, travel: camera.value?.travel })
+  return [shot.value.instruction, action].filter(Boolean).join(', ')
+})
 function copyPrior() {
   const c = prior.value?.camera
   if (!c) return
@@ -66,6 +76,10 @@ function copyPrior() {
 }
 function choose(change: ShotCamera) {
   const update = { ...camera.value, ...change }
+  if (shot.value) {
+    update.view = camera.value?.view
+    update.framing = camera.value?.framing
+  }
   camera.value = Object.values(update).some(Boolean) ? update : undefined
   if (camera.value?.beat || camera.value?.travel) actionOpen.value = true
 }
@@ -103,7 +117,7 @@ function choose(change: ShotCamera) {
         </button>
       </div>
       <button
-        v-if="prior?.camera && cameraName(prior.camera)"
+        v-if="!shot && prior?.camera && cameraName(prior.camera)"
         type="button"
         @click="copyPrior"
       >
@@ -214,7 +228,14 @@ function choose(change: ShotCamera) {
         </template>
       </div>
     </details>
+    <p
+      v-if="shot"
+      class="camera-note"
+    >
+      景别与机位跟随 3D 镜头。断开连线后恢复原来的镜头设置。
+    </p>
     <div
+      v-else
       class="shot-line"
       role="group"
       aria-label="景别"
@@ -239,6 +260,7 @@ function choose(change: ShotCamera) {
       </button>
     </div>
     <div
+      v-if="!shot"
       class="shot-line"
       role="group"
       aria-label="机位"
@@ -340,7 +362,7 @@ function choose(change: ShotCamera) {
     <div class="send-preview">
       <p>{{ instruction || '沿用提示词中的构图。选好镜头后，可在这里核对附加的英文描述。' }}</p>
       <button
-        v-if="instruction"
+        v-if="instruction && !shot"
         type="button"
         title="清除本格的镜头与动作设置"
         aria-label="清除镜头设置"

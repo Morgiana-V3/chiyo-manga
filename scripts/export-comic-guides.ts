@@ -1,3 +1,4 @@
+import { libraryOutput } from './library-output'
 import { createHash } from 'node:crypto'
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,7 +8,7 @@ import { commonGuides, guideStages } from '../src/shared/library-curation'
 
 // Use the same records and image files as the library. The exported file travels
 // on its own. It never reads the user's current manuscript or contacts the AI.
-const output = join('release', '制作笔记')
+const output = libraryOutput
 const destination = join(output, '漫画制作指南.html')
 const template = readFileSync(join('scripts', 'comic-guides.html'), 'utf8').replaceAll('\r\n', '\n')
 const program = template.match(/<script>([\s\S]+?)<\/script>/u)?.[1]

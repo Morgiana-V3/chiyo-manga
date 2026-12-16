@@ -38,8 +38,10 @@ export function releaseFeet<T extends Placed>(actor: T) {
   delete next.footing
   return next
 }
-export function standingInstruction(plane?: GroundPlane, feet?: Footing) {
+export function standingInstruction(plane?: GroundPlane, feet?: Footing, occluded = false) {
   if (!plane || !feet) return ''
+  // Keep calibrated scale without asking for a full figure or visible feet behind a prop.
+  if (occluded) return feet.heightCm + ' cm tall'
   const { top, height } = standingProjection(plane, feet)
   return [
     'standing on level ground',
@@ -50,12 +52,17 @@ export function standingInstruction(plane?: GroundPlane, feet?: Footing) {
     'feet at ' + Math.round(groundFoot(plane, feet.footY) * 100) + '% from the top',
   ].join(', ')
 }
-export function stagedSubjects<T extends Placed>(subjects: T[], plane?: GroundPlane) {
+export function stagedSubjects<T extends Placed & { action?: string; occluded?: boolean }>(
+  subjects: T[],
+  plane?: GroundPlane,
+) {
   return subjects.map((actor) =>
     actor.footing && actor.center && plane
       ? {
           ...standAt(actor, plane, actor.center[0], actor.footing),
-          action: standingInstruction(plane, actor.footing),
+          action: [actor.action, standingInstruction(plane, actor.footing, actor.occluded)]
+            .filter(Boolean)
+            .join(', '),
         }
       : actor,
   )

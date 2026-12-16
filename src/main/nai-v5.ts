@@ -7,14 +7,18 @@ import {
   generatedCardHeight,
   shotPrompt,
   needsPanelDescription,
+  resolveBlocking,
   findNaiV5Card,
   naiV5RecipeSchema,
   type NaiV5Recipe,
   type GenerationCard,
   type NaiV5Reference,
 } from '../shared/board'
-import type { AiSettings, Project } from '../shared/model'
+import { maxProjectAssets, type AiSettings, type Project } from '../shared/model'
 import { stagedSubjects } from '../shared/standing-guide'
+import { blockingSubjects, type BlockingLayout } from '../shared/scene-blocking'
+import { cameraComposition } from '../shared/camera-composition'
+import { obstaclePrompt } from '../shared/scene-obstacles'
 import { draftCaptions } from '../shared/novel-draft'
 import { mainFetch } from './http'
 import { serviceError } from './ai-connection-test'
@@ -63,6 +67,7 @@ export async function preparePayload(
     references: { path: string | Buffer; view?: import('../shared/model').PixelRect }[]
     base?: { path: string | Buffer; view?: import('../shared/model').PixelRect }
   },
+  blocking?: BlockingLayout,
 ) {
   const { model, negative, subjects, references, width, height, steps, scale, seed } = recipe
   const images = await Promise.all(
@@ -73,10 +78,22 @@ export async function preparePayload(
   const base =
     sources.base && (await prepareV5Image(sources.base.path, sources.base.view, { width, height }))
   const effectiveSeed = seed ?? randomInt(0x100000000)
+  const shot = blocking?.lens ? cameraComposition({ ...blocking, lens: blocking.lens }) : undefined
+  const scenery = shot?.instruction ?? (blocking && obstaclePrompt(blocking))
+  // A connected 3D camera supplies framing and angle. Preserve the
+  // original recipe, including manual camera settings for disconnect.
+  const camera = recipe.camera
+  const prompt =
+    shot && camera
+      ? shotPrompt({ ...recipe, camera: { beat: camera.beat, travel: camera.travel } })
+      : shotPrompt(recipe)
   const { input, ...captions } = draftCaptions({
-    prompt: shotPrompt(recipe),
+    prompt: scenery ? [scenery, prompt].filter(Boolean).join('\n\n') : prompt,
     negative: balloonNegative(negative, recipe.emptyBalloon),
-    subjects: stagedSubjects(subjects, recipe.plane),
+    subjects: stagedSubjects(
+      blocking ? blockingSubjects(recipe, blocking, shot) : subjects,
+      recipe.plane,
+    ),
   })
   return {
     model,
@@ -284,7 +301,7 @@ export class BoardImageQueue<Card extends GenerationCard> {
   }
 
   private checkCapacity() {
-    if (this.store.project.assets.length >= 995) {
+    if (this.store.project.assets.length >= maxProjectAssets - 5) {
       throw new Error('素材槽位不足，请先清理未引用工作图')
     }
   }
@@ -482,12 +499,13 @@ export class NaiV5Queue extends BoardImageQueue<NonNullable<ReturnType<typeof fi
           throw new Error('请先设置 NovelAI Token')
         }
         const sources = referenceSources(project, card.recipe, path)
+        const layout = resolveBlocking(project, card.blocking)
         return {
           token,
           name: 'NovelAI V5 工作稿',
           provenance: card.recipe.img2img ? 'NovelAI V5 图生图' : 'NovelAI V5 生图',
           async generate(fetchImpl, signal) {
-            const payload = await preparePayload(card.recipe, sources)
+            const payload = await preparePayload(card.recipe, sources, layout)
             return requestNaiV5(payload, token, fetchImpl, signal)
           },
         }

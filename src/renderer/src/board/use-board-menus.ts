@@ -1,5 +1,10 @@
 import {
   AtSign,
+  MapPin,
+  StickyNote,
+  Camera,
+  StepForward,
+  Unlink,
   Group,
   Ungroup,
   LockKeyhole,
@@ -100,7 +105,15 @@ export function useBoardMenus(
         icon: PanelsTopLeft,
         children: [
           { label: '文字', icon: Type, disabled, run: () => addText(point) },
+          {
+            label: '备注',
+            icon: StickyNote,
+            disabled,
+            run: () => commands.addNote(undefined, point),
+          },
           { label: '图片', icon: ImageIcon, disabled, run: () => commands.addEmptyImage(point) },
+          { label: '站位图', icon: MapPin, disabled, run: () => commands.addBlocking(point) },
+          { label: '3D 镜头', icon: Camera, disabled, run: () => commands.addCamera(point) },
           {
             label: '构图',
             icon: PanelsTopLeft,
@@ -239,7 +252,10 @@ export function useBoardMenus(
             disabled: disabled || items.value.length >= 300,
             run: () => commands.continueShot(item),
           })
-        if (item.kind === 'nai-v5' && item.recipe.subjects.some((role) => role.center)) {
+        if (
+          item.kind === 'nai-v5' &&
+          (item.blocking || item.recipe.subjects.some((role) => role.center))
+        ) {
           entries.push({
             label: '保留站位画下一格',
             icon: PanelsTopLeft,
@@ -298,6 +314,57 @@ export function useBoardMenus(
               ],
             },
           )
+        } else if (item.kind === 'blocking' || item.kind === 'camera') {
+          entries.push(
+            {
+              label: item.kind === 'camera' ? '打开取景器' : '编辑站位图',
+              icon: item.kind === 'camera' ? Camera : MapPin,
+              disabled: disabled || item.locked,
+              run: () => openItem(item, true),
+            },
+            ...(item.kind === 'blocking'
+              ? [
+                  {
+                    label: '新建 3D 镜头',
+                    icon: Camera,
+                    disabled,
+                    run: () => commands.addCamera(undefined, item),
+                  },
+                  {
+                    label: '接下一格',
+                    icon: StepForward,
+                    disabled,
+                    run: () => commands.continueBlocking(item),
+                  },
+                ]
+              : []),
+            {
+              label: '新建 V5 生图',
+              icon: NovelAiQuill,
+              disabled,
+              run: () => addV5(undefined, item),
+            },
+            {
+              label: '新建 GPT 生图',
+              icon: GptBlossom,
+              disabled,
+              run: () => commands.addGpt(undefined, item),
+            },
+          )
+          if (item.kind === 'blocking' && item.previous) {
+            entries.push({
+              label: '移除上一格对照',
+              icon: Unlink,
+              disabled: disabled || item.locked,
+              run: () =>
+                execute({
+                  type: 'board.item.update',
+                  boardId: model.boardId,
+                  id: item.id,
+                  patch: { previous: null },
+                }),
+            })
+          }
         } else if (item.kind === 'portal') {
           entries.push(
             {
@@ -324,7 +391,8 @@ export function useBoardMenus(
               run: () => actions.reusePortal(item),
             })
         } else {
-          const label = item.kind === 'text' ? '编辑文字' : '编辑构图'
+          let label = '编辑构图'
+          if (item.kind === 'text') label = item.note ? '编辑备注' : '编辑文字'
           entries.push({
             label: editing ? '退出编辑' : label,
             icon: editing ? X : Pencil,
@@ -353,6 +421,18 @@ export function useBoardMenus(
           }
         }
       }
+    }
+    if (
+      !multi &&
+      !actions.isEditing(item) &&
+      (item.kind === 'page' || ('recipe' in item && item.targetPanel))
+    ) {
+      entries.push({
+        label: item.kind === 'page' ? '添加页面备注' : '添加画格备注',
+        icon: StickyNote,
+        disabled,
+        run: () => commands.addNote(item),
+      })
     }
     entries.push({
       label: '图层顺序',
@@ -385,7 +465,12 @@ export function useBoardMenus(
         disabled,
         run: () => beginRename(item),
       })
-      if ((item.kind === 'image' && item.assetId) || item.kind === 'page') {
+      if (
+        (item.kind === 'image' && item.assetId) ||
+        item.kind === 'page' ||
+        item.kind === 'blocking' ||
+        item.kind === 'camera'
+      ) {
         entries.push({ label: '导出 PNG', icon: Download, disabled, run: () => exportItem(item) })
       }
     }

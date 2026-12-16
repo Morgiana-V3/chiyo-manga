@@ -1,5 +1,11 @@
 import { surfaceCaption } from '../../../shared/surface-text'
-import { outputAsset, type NaiV5Recipe, type NaiV5Subject } from '../../../shared/board'
+import {
+  outputAsset,
+  resolveBlocking,
+  type NaiV5Recipe,
+  type NaiV5Subject,
+} from '../../../shared/board'
+import { blockingSubjects } from '../../../shared/scene-blocking'
 import { letteringParts, speakerName } from '../../../shared/lettering'
 import { defaultBinding } from '../../../shared/book-spreads'
 import { publicationPages, type Layer, type Page, type Project } from '../../../shared/model'
@@ -64,11 +70,15 @@ export function shotNeighbors(project: Project, page: Page, panel: Layer, boardI
       .filter((l) => l.kind === 'image' && !l.imageMask && l.assetId)
       .at(-1)?.assetId
     const pending = !art.length && card ? outputAsset(card) : undefined
+    const layout = resolveBlocking(project, card?.blocking)
     return {
       page: owner,
       panel: layer,
       position: label + ' · ' + (entry.position + 1) + ' 格',
-      recipe: card?.recipe,
+      recipe:
+        card && layout
+          ? { ...card.recipe, subjects: blockingSubjects(card.recipe, layout) }
+          : card?.recipe,
       source: sourceImage ?? pending,
       pending,
     }

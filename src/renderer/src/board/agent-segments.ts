@@ -1,4 +1,4 @@
-import { guideById } from '../../../shared/comic-guides'
+import { skillById } from '../../../shared/comic-skills'
 import { workflowReference } from '../../../shared/production-workflows'
 import { stylePreset } from '../../../shared/technique-reference'
 import type { WorkspaceAgentSegment } from '../../../shared/workspace-agent'
@@ -79,12 +79,13 @@ export function segmentRequest(segments: readonly WorkspaceAgentSegment[]) {
       .filter(Boolean)
       .join('\n')
   }
-  if (ids.some((id) => guideById.has(id))) {
+  const references = ids.map((id) => skillById.get(id))
+  if (references.some((item) => item?.kind === 'comparison' || item?.kind === 'note')) {
     const scope = targets ? '我引用的内容' : '当前作品'
     const task =
-      '请按所附制作指南审阅' +
+      '请按所附漫画技巧审阅' +
       scope +
-      '，优先指出影响理解的具体画格和最小改法。对照图只演示技巧。没有看到的画面请明确说明。'
+      '，优先指出影响理解的具体画格和最小改法。资料中的例子只演示技巧。没有看到的画面请明确说明。'
     return targets ? text + '\n' + task : task
   }
   if (targets) return text

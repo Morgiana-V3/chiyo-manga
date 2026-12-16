@@ -25,6 +25,8 @@ interface BoardOption {
 }
 
 const labels = {
+  blocking: '站位图',
+  camera: '3D 镜头',
   page: '漫画页',
   image: '图片',
   text: '文字',

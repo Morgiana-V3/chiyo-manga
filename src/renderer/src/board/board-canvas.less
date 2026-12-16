@@ -346,6 +346,39 @@
   user-select: text;
 }
 
+.board-card.is-note {
+  --note-accent: #f1c27e;
+
+  &.is-resolved {
+    --note-accent: #84cbb0;
+  }
+
+  .board-artwork {
+    flex-direction: column;
+    background: color-mix(in srgb, var(--note-accent) 6%, var(--surface));
+    border-radius: 10px;
+  }
+
+  &:not(.is-selected, .is-flashing) .board-artwork {
+    border-color: color-mix(in srgb, var(--note-accent) 28%, var(--surface));
+  }
+
+  .board-text,
+  .board-text-editor {
+    min-height: 0;
+    flex: 1;
+    padding: 4px 15px 14px;
+    line-height: 1.65;
+    background: transparent;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .board-text-editor {
+    outline: none;
+  }
+}
+
 .board-overlay-layer {
   position: absolute;
   z-index: 100001;

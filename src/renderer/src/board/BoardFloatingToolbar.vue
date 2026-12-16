@@ -10,6 +10,11 @@ import {
   AlignHorizontalDistributeCenter,
   AlignVerticalDistributeCenter,
   AtSign,
+  MapPin,
+  StickyNote,
+  Camera,
+  StepForward,
+  SquareDashed,
   Group,
   Trash2,
   FolderOpen,
@@ -18,6 +23,7 @@ import {
   UnlockKeyhole,
 } from 'lucide-vue-next'
 import { cardImageId, generatedCardHeight } from '../../../shared/board'
+import { maxObstacles } from '../../../shared/scene-obstacles'
 import BoardPopover from './BoardPopover.vue'
 import { annotatingCardId, assetUrl, execute, state } from '../editor'
 import { isGenerating, outputAsset, type V5ConfigTab } from './nai-v5'
@@ -39,6 +45,7 @@ const props = defineProps<{
   busy?: boolean
   exporting: boolean
   choosingPortal?: boolean
+  obstacleTool?: { id?: number }
 }>()
 const emit = defineEmits<{
   assetPointer: [event: PointerEvent, id: string, onStart: () => void]
@@ -54,10 +61,14 @@ const emit = defineEmits<{
   upload: []
   browse: []
   primary: []
+  drawObstacle: []
+  continueShot: []
+  addCamera: []
   chooseVersion: []
   retarget: [trigger: HTMLElement]
   rename: []
   duplicate: []
+  note: []
   export: []
   toggleLock: []
   remove: []
@@ -134,6 +145,13 @@ watch(
 )
 
 const compact = computed(() => props.view.width - railSafeLeft < 715)
+const drawing = computed(() => !!props.obstacleTool && !props.obstacleTool.id)
+const removeLabel = computed(() => {
+  if (props.obstacleTool?.id) {
+    return '删除阻挡物'
+  }
+  return props.item.kind === 'page' ? '移出当前画布' : '删除'
+})
 const toolStyle = computed(() => {
   const rect = {
     left: railSafeLeft,
@@ -343,13 +361,81 @@ const toolStyle = computed(() => {
       >
         <BoardToolIcons name="composition" />用图片构图
       </button>
+      <template v-else-if="item.kind === 'camera'">
+        <button
+          type="button"
+          :disabled="busy || item.locked"
+          @click="emit('primary')"
+        >
+          <Camera :size="14" />打开取景器
+        </button>
+        <button
+          type="button"
+          :disabled="busy"
+          @click="emit('quote')"
+        >
+          <AtSign :size="14" />引用到 AI
+        </button>
+      </template>
+      <template v-else-if="item.kind === 'blocking'">
+        <button
+          type="button"
+          :disabled="busy || item.locked"
+          @click="emit('primary')"
+        >
+          <MapPin :size="14" />编辑站位
+        </button>
+        <button
+          type="button"
+          aria-label="画阻挡物"
+          :aria-pressed="drawing"
+          :data-tooltip="drawing ? '在站位图内拖出矩形，Esc 取消' : '画矩形阻挡物'"
+          :disabled="busy || item.locked || (item.layout.obstacles?.length ?? 0) >= maxObstacles"
+          @click="emit('drawObstacle')"
+        >
+          <SquareDashed :size="14" /><template v-if="!compact">{{
+            drawing ? '取消绘制' : '画阻挡物'
+          }}</template>
+        </button>
+        <button
+          type="button"
+          aria-label="新建 3D 镜头"
+          data-tooltip="从这张站位图取景"
+          :disabled="busy"
+          @click="emit('addCamera')"
+        >
+          <Camera :size="14" /><template v-if="!compact">3D 镜头</template>
+        </button>
+        <button
+          type="button"
+          aria-label="接下一格"
+          data-tooltip="复制站位并对照前后两格"
+          :disabled="busy"
+          @click="emit('continueShot')"
+        >
+          <StepForward :size="14" /><template v-if="!compact">接下一格</template>
+        </button>
+        <button
+          type="button"
+          :disabled="busy"
+          @click="emit('quote')"
+        >
+          <AtSign :size="14" />引用到 AI
+        </button>
+      </template>
       <button
         v-else-if="item.kind === 'text'"
         type="button"
         :disabled="busy"
         @click="emit('primary')"
       >
-        <BoardToolIcons name="text" />编辑文字
+        <StickyNote
+          v-if="item.note"
+          :size="15"
+        /><BoardToolIcons
+          v-else
+          name="text"
+        />{{ item.note ? '编辑备注' : '编辑文字' }}
       </button>
       <button
         v-else-if="item.kind === 'page'"
@@ -393,6 +479,15 @@ const toolStyle = computed(() => {
           <BoardToolIcons name="duplicate" />复制为备选
         </button>
         <button
+          aria-label="添加页面备注"
+          data-tooltip="添加页面备注"
+          type="button"
+          :disabled="busy"
+          @click="emit('note')"
+        >
+          <StickyNote :size="15" />备注
+        </button>
+        <button
           v-if="pickLabel"
           type="button"
           :disabled="busy"
@@ -402,13 +497,21 @@ const toolStyle = computed(() => {
         </button>
       </template>
       <button
-        v-if="item.kind === 'image' && item.assetId"
+        v-if="
+          (item.kind === 'image' && item.assetId) ||
+          item.kind === 'blocking' ||
+          item.kind === 'camera'
+        "
         :disabled="busy"
         @click="emit('fromImage')"
       >
         <BoardToolIcons name="vfive" />新建 V5 生图</button
       ><button
-        v-if="item.kind === 'image' && item.assetId"
+        v-if="
+          (item.kind === 'image' && item.assetId) ||
+          item.kind === 'blocking' ||
+          item.kind === 'camera'
+        "
         :disabled="busy"
         @click="emit('fromGpt')"
       >
@@ -469,10 +572,10 @@ const toolStyle = computed(() => {
       <button
         type="button"
         class="icon-button board-tool-danger"
-        :aria-label="item.kind === 'page' ? '移出当前画布' : '删除'"
-        :data-tooltip="item.kind === 'page' ? '移出当前画布' : '从画布移除'"
+        :aria-label="removeLabel"
+        :data-tooltip="removeLabel === '删除' ? '从画布移除' : removeLabel"
         data-shortcut="Del"
-        :disabled="busy"
+        :disabled="busy || drawing"
         @click="emit('remove')"
       >
         <BoardToolIcons name="remove" /><template v-if="'recipe' in item && !compact"

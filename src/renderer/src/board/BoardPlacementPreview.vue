@@ -2,9 +2,15 @@
 import GptBlossom from './GptBlossom.vue'
 import NovelAiQuill from './NovelAiQuill.vue'
 import { computed } from 'vue'
+import BlockingMap from './BlockingMap.vue'
+import CameraPreview from './CameraPreview.vue'
+import { cameraSetup, initialLens } from '../../../shared/camera-stage'
+import { initialBlocking } from '../../../shared/scene-blocking'
 import { portalDraftSize } from './portal-options'
 import {
   Group,
+  MapPin,
+  Camera,
   SquareArrowOutUpRight,
   ImageUp,
   Image as ImageIcon,
@@ -15,6 +21,8 @@ import type { Asset } from '../../../shared/model'
 import { assetUrl } from '../editor'
 import {
   defaultGroupSize,
+  blockingSize,
+  lensSize,
   emptyImageSize,
   textSize,
   defaultCompositionSize,
@@ -22,6 +30,8 @@ import {
 } from './board-items'
 import { nodeSize } from './nai-v5'
 import { imageSize, compositionSize } from './geometry'
+const blockingPreview = initialBlocking()
+const lensPreview = { ...cameraSetup('dialogue'), lens: initialLens() }
 const props = defineProps<{
   ghost?: Placement & { clientX: number; clientY: number }
   asset?: Asset
@@ -34,6 +44,8 @@ const preview = computed(() => {
   }
   const asset = props.asset
   const sizes = {
+    blocking: blockingSize,
+    camera: lensSize,
     group: defaultGroupSize,
     portal: portalDraftSize,
     'gpt-image': nodeSize,
@@ -43,6 +55,8 @@ const preview = computed(() => {
     composition: compositionSize(defaultCompositionSize.width, defaultCompositionSize.height),
   }
   const titles = {
+    blocking: '站位图',
+    camera: '3D 镜头',
     group: '分组',
     portal: '联动',
     'gpt-image': 'GPT 生图',
@@ -52,6 +66,8 @@ const preview = computed(() => {
     composition: '未命名构图',
   }
   const icons = {
+    blocking: MapPin,
+    camera: Camera,
     group: Group,
     portal: SquareArrowOutUpRight,
     'gpt-image': GptBlossom,
@@ -98,6 +114,14 @@ const preview = computed(() => {
           :src="preview.source"
           alt=""
           draggable="false"
+        />
+        <CameraPreview
+          v-else-if="preview.kind === 'camera'"
+          :scene="lensPreview"
+        />
+        <BlockingMap
+          v-else-if="preview.kind === 'blocking'"
+          :layout="blockingPreview"
         />
         <p
           v-else-if="preview.kind === 'text'"

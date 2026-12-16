@@ -4,7 +4,8 @@
 
 | 工具                     | 作用                                                                       |
 | ------------------------ | -------------------------------------------------------------------------- |
-| chiyo_comic_guides       | 查询漫画制作指南，可按唯一条目读取修改前与修改后示例图                   |
+| chiyo_comic_skills       | 按主题搜索漫画技巧，唯一命中时附 Markdown 全文与关联 ID |
+| chiyo_comic_guides       | 查询原有的前后对照，可按唯一条目读取修改前与修改后示例图                   |
 | chiyo_get_context        | 当前工程、revision、素材与生成记录、方案、宿主路径/模式/目录、busy/editing |
 | chiyo_view_image         | 真实素材 PNG 与元数据，预览最长边 1600 像素                                |
 | chiyo_view_workspace     | 当前 Electron 可见工作区截图                                               |
@@ -12,10 +13,96 @@
 | chiyo_propose            | 基于 expected_revision 验证动作并展示前台方案                              |
 | chiyo_adopt_proposal     | 采纳方案，step_delay_ms 为 100–2000，默认 600                              |
 | chiyo_frontend_action    | 人工共用的单步动作；需要 revision 和唯一 operation_id                      |
+| [站位图与镜头](#站位图与镜头) | 建站位、改走位、续格、建镜头、调机位、查看 PNG 和分析越轴的 7 个专用工具 |
 | chiyo_get_operation      | 读取编辑回执或生成记录；未找到不代表从未执行                               |
 | chiyo_export_png / chiyo_export_page        | 当前 revision 页面导出到绝对 PNG 路径，不覆盖已有文件                      |
 
-### 漫画制作指南
+### 站位图与镜头
+
+先用 `chiyo_get_context` 核对当前工程和 `project.revision`。主画布省略 `board_id`，其他画布传 `project.boards[].id`。一次调用涉及的节点须在同一画布。站位图与镜头都能直接连到 V5 或 GPT，工具不会发起生图。
+
+| 工具 | 关键参数 | 结果 |
+| --- | --- | --- |
+| `chiyo_blocking_create` | `actors?`、`obstacles?`、`camera?` | 新站位图。省略人物会放入相向双人 |
+| `chiyo_blocking_update` | `id` 和要改的字段 | 按人物 `slot`、阻挡物 `id` 局部修改，其余内容保持原样 |
+| `chiyo_blocking_continue` | `sourceCardId` 和本格的变化 | 复制布局并保留上一格对照连线，返回新 `id` 和 `movement` |
+| `chiyo_camera_create` | `sourceCardId?` 或 `setup?`，可加 `preset`、`lens` | 新镜头。传站位图 ID 跟随其变化，省略时可独立试拍 |
+| `chiyo_camera_adjust` | `id` 和 `lens`、`preset`、`sourceCardId` 或 `setup` | 修改部分参数或切换来源，`sourceCardId: null` 解除连线 |
+| `chiyo_camera_preview` | `id`、`edge?`、`labels?`、试拍与对照参数 | 只读。首个内容块是 JSON 报告，第二个是 PNG 图像 |
+| `chiyo_camera_analyze` | `id`、`compareTo?`、`pair?`、`preset?`、`lens?` | 只读。返回人物位置、视线、遮挡、构图和越轴风险 |
+
+**写入与撤销**
+
+前五个工具每次都要传 `expected_revision` 和唯一的 `operation_id`（UUID）。创建时可以传 `title` 和卡片的画布坐标 `x`、`y`，省略坐标会自动寻找空位。可选的 `targetCardId` 会把结果接到尚未绑定站位的生图卡。创建或编辑与连线一起成功，一次撤销即可恢复。锁定、正在编辑、版本冲突或不合法的连线会阻止整次写入。
+
+回执含节点 `id`、当前 `node`、工程 `revision` 和首次写入的 `applied_revision`。结果未知时用 `chiyo_get_operation` 查 `tool.cardId` 并核对工程。保存于操作记录中的相同请求再次到达会返回 `replayed: true`，不会重新放置或应用增量。节点若已被撤销或删除，回执中 `node` 为 `null`。操作记录有容量上限。
+
+**连续分镜示例**
+
+以下示例使用 JavaScript 表示调用顺序。`call` 代表已有客户端的 `tools/call`，返回首个文本块解析出的 JSON，预览图从原响应的 `content[1].data` 读取。开始前先确认当前项目与用户授权的编辑范围。
+
+```js
+let { project } = await call('chiyo_get_context', {})
+let revision = project.revision
+async function write(name, args) {
+  const result = await call(name, {
+    ...args,
+    operation_id: crypto.randomUUID(),
+    expected_revision: revision,
+  })
+  revision = result.revision
+  return result
+}
+
+const a = await write('chiyo_blocking_create', {
+  title: '01 相遇',
+  actors: [
+    { slot: 1, name: '林夏', x: 0.3, y: 0.6, face: 2 },
+    { slot: 2, name: '迟川', x: 0.7, y: 0.5, face: 1 },
+  ],
+})
+await write('chiyo_blocking_update', {
+  id: a.id,
+  obstacles: [{ id: 1, kind: 'table', x: 0.41, y: 0.47, width: 0.18, height: 0.14 }],
+})
+const first = await write('chiyo_camera_create', { sourceCardId: a.id, preset: 'level' })
+const b = await write('chiyo_blocking_continue', {
+  sourceCardId: a.id, title: '02 转身', actors: [{ slot: 1, x: 0.23, heading: 180 }],
+})
+const second = await write('chiyo_camera_create', { sourceCardId: b.id })
+await call('chiyo_camera_preview', { id: second.id, preset: 'high', edge: 800 })
+await write('chiyo_camera_adjust', { id: second.id, preset: 'high', lens: { focalMm: 40 } })
+await call('chiyo_camera_analyze', { id: second.id, compareTo: first.id, pair: [1, 2] })
+```
+
+**坐标与取景**
+
+- 人物落点和矩形占地使用俯视图坐标，左上角为 (0, 0)，右下角为 (1, 1)。`camera` 为 `bottom/left/top/right`。人物 `slot` 在 1–22 内保持跨格一致，`heading` 从正上方顺时针计 0–359°，`face` 持续朝向另一人物。传 `face: null` 可保留解除跟随时的方向，单设 `heading` 可转向固定角度。
+- 障碍物 `id` 为 1–26，对应 A–Z。`kind` 为 `crate/table/counter/wall`。矩形 `x,y` 为左上角，`width,height` 为占地尺寸，`heightCm` 为离地高度。更新或续格时可用 `removeActors`、`removeObstacles` 传要删除的编号数组。
+- 独立布局 `setup` 为 `dialogue/single/parallel/depth`。预设 `level/high/low/overhead` 分别平视、俯拍、仰拍、顶拍。`opposite` 绕到对面，双人过肩与同侧反打分别用 `shoulder/reverse`。先应用预设，再覆盖所传的 `lens` 字段。对焦用 `focus` 指定人物编号，传 `null` 恢复全体。
+- 只读工具可用镜头 ID 或直接用站位图 ID。用 `preset` 或 `lens` 临时试拍不会改变工程。PNG 最长边 `edge` 支持 160–1600，默认 640，`labels: false` 关闭编号。
+- `subjects[].position` 是俯视图落点，`center` 是观众看到的可见轮廓中心。完全遮挡或画外的人物没有 `center`。画面遮挡看 `occludedBy`，人物之间视线被挡看 `sightBlockedBy`。
+- 显式 `compareTo` 优先。试拍默认对照原机位。续格镜头自动对照上一格唯一关联的镜头，若有多个则返回 `candidates`。多人场面建议指定 `pair`，缺省取两格共有编号中最小的两位。`axis.crossed` 表示机位是否换到人物轴线另一侧，`axis.screenReversed` 单独表示画面左右是否互换。缺少对照、人物换位导致轴线变化、压线或垂直顶拍时，`crossed` 可为 `null`，原因见 `axis.reason`。
+
+**内置画布 Agent**
+
+编辑模式的 `operations` 支持 `blocking.create`、`blocking.update`、`blocking.continue`、`camera.create` 和 `camera.adjust`。创建时可起批内短名 `ref`，后续用 `id` 或 `sourceCardId` 引用。生图连线用已有的 `reference.bind` 配合 `mode: "blocking"`。整批共用一次撤销。问答和编辑模式都可用 `inspect` 请求 `{"type":"camera.preview","id":"镜头 UUID","preset":"low"}` 或 `{"type":"camera.analyze","id":"镜头 UUID","pair":[1,2]}`。查看和编辑分开返回。
+
+### 漫画技巧
+
+`chiyo_comic_skills` 提供[漫画技巧](comic-skills.md)的统一只读目录，无需工程版本号。传入空对象可以查看六个分类和专题名称。传入 `category` 或 `topic` 缩小范围，`query` 支持用空格组合关键词。结果含总数及摘要，`offset` 从 0 起算，`limit` 默认为 10，可取 1 至 40。
+
+```json
+{ "category": "分镜连续性", "topic": "连读与补格", "query": "补格" }
+```
+
+用结果里的 ID 单独查询。只有总命中数为 1 时才返回 `markdown` 全文和 `related` 关联 ID。文字版保留图注和参考来源。若条目类型是 `comparison`，也可用同一 ID 调用下方接口查看前后两图。
+
+```json
+{ "query": "note-one-moment" }
+```
+
+### 前后对照
 
 `chiyo_comic_guides` 只读检索[制作指南](comic-guides.md)，无需工程版本号。第一次查询可用多个词缩小范围。
 
@@ -56,6 +143,12 @@ editing=true 时外部写入拒绝；busy=true 时等当前操作结束。陈旧
 切格使用 `panel.split {pageId?,id,newPanelId,from,to,gap,childIds,keepLettering?}`。切线采用页面像素坐标，格距为 0–100 px，支持旋转格框。传入新的格框 UUID 和每个直接裁切子层到新 UUID 的完整映射，包括文字。默认复制裁切内容，适合旧调用方。设 `keepLettering: true` 则每条文字或气泡只保留原对象，按尾尖或中心分配到一格，跨切口时允许出格。新格使用 3–32 个归一化顶点构成凸多边形。锁定、缺映射、裁切文件夹、无效切线或退化多边形会使本次切分失败。
 
 - `board.edit {boardId?,actions}` 支持 1–120 步。可在同一画布内组合多次切格等操作。构图步骤须传 `pageId`，页面必须已放在对应画布。任一步骤失败，整批不写入。
+- `board.item.add` 的站位图使用 `kind: "blocking"`，除节点坐标、大小和编号外，还需 `layout: {camera, actors}`。机位为 `bottom`、`left`、`top` 或 `right`。1 至 22 名角色各有唯一的 `slot`（1 至 22）、`name`、俯视图落点 `x` 与 `y`（左上为 0，右下为 1）、`heading`（朝上为 0，顺时针整数角度 0 至 359）。可填 `appearance` 和指向另一角色编号的 `face`。
+- `layout.obstacles` 可省略，最多 26 个矩形阻挡物。每个包含唯一整数 `id`（1 至 26 对应 A 至 Z）、`name`（1 至 40 字）、`kind`（`crate`、`table`、`counter` 或 `wall`）、左上角 `x`、`y` 及占地宽深 `width`、`height`。坐标和宽深均按俯视图 0 至 1 归一化，边长至少 0.02，矩形不能出界。另用 `heightCm` 指定离地高度（1 至 400 的整数厘米）。
+- 站位图节点可另设 `previous: {sourceCardId}` 指向上一格的站位图，或用 `previous: {snapshot: layout}` 固定上一格。对照依据人物编号、俯视图落点、实际朝向和机位，当前 `layout` 独立编辑。禁止自连和循环。删除来源会固定上一格，`patch.previous: null` 清除对照。生图节点仍只接收自己关联的站位。
+- `board.item.update` 可通过 `patch.layout` 替换整张站位图。对 V5 或 GPT 生图节点设置 `patch.blocking` 为 `{sourceCardId}` 跟随站位图或 3D 镜头，设为 `{snapshot: layout}` 固定当前布局（镜头快照另含 `layout.lens`），设为 `null` 恢复原配方。站位连线独立于图片参考。
+- 3D 镜头节点 `kind: "camera"` 可独立使用。人物关系 `setup` 支持 `dialogue/single/parallel/depth`，也可通过 `blocking` 连接站位图或固定一份不含镜头的站位快照。按 6 米见方的场地、1.72 米高的简化人物预览遮挡。允许一张站位图连接多个镜头，镜头之间不能相连。
+- 示例参数 `lens: {yaw:0,pitch:0,roll:0,focalMm:35,ratio:"16:9",scale:"full",zoom:0.8,panX:0,panY:0}`。环绕角相对站位图机位，俯拍为正、仰拍为负，顶拍为 90°。`focus` 可指定人物编号，缺省为全体。`scale` 支持 `full/medium/close`，画幅支持 16:9、4:3、1:1、3:4、9:16。更新用完整 `patch.lens`。生成时依据可见轮廓投影人物，省略画外或被完全遮挡的匹配角色，保留原配方以便断开后恢复。
 - `layer.translate {pageId,id,dx,dy,frameOnly?}` 按页面像素平移。移动画格会带动格内内容，移动文件夹包含其后代。裁切和目录重复引用的对象只移动一次。设 `frameOnly: true` 可只移格框。
 - `panel.order {pageId,ids,automatic?}` 按传入的顺序从 1 编号。`automatic: true` 清除指定格的手动编号。锁定格不能改变编号。
 - `layer.update` 可更新 `panelStatus` 里的 `layout`、`art` 和 `lettering`。已确认部分的内容变更时，相应标记会转为 false，`pending` 列出待核对部分。确认应来自作者的明确决定。

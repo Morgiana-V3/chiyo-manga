@@ -1,4 +1,5 @@
-import { dialog, ipcMain, type BrowserWindow } from 'electron'
+import { productionPath } from './production-paths'
+import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import { basename, extname } from 'node:path'
 import { z } from 'zod'
 import { defaultBinding } from '../shared/book-spreads'
@@ -55,7 +56,11 @@ export function registerPressDialog(window: () => BrowserWindow, store: ProjectS
         const { source, book } = selected
         const result = await dialog.showSaveDialog(window(), {
           title: '保存印刷 PDF',
-          defaultPath: basename(source, extname(source)) + '-印刷.pdf',
+          defaultPath: productionPath(
+            app.getPath('desktop'),
+            store.project.name,
+            basename(source, extname(source)) + '-印刷.pdf',
+          ),
           filters: [{ name: '印刷 PDF', extensions: ['pdf'] }],
         })
         if (result.canceled || !result.filePath) return null

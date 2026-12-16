@@ -1,11 +1,25 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { GenerationCard } from '../../../shared/board'
+import { resolveBlocking, type GenerationCard } from '../../../shared/board'
+import type { BlockingLayout } from '../../../shared/scene-blocking'
+import BlockingPreview from './BlockingPreview.vue'
+import CameraPreview from './CameraPreview.vue'
 import ReferenceCropPreview from '../components/ReferenceCropPreview.vue'
 import { assetUrl, state } from '../editor'
 import { isGenerating, outputAsset, statusLabel } from './nai-v5'
-const props = defineProps<{ card: GenerationCard }>()
+const props = defineProps<{ card: GenerationCard; preview?: BlockingLayout }>()
 const result = computed(() => outputAsset(props.card))
+const layout = computed(
+  () => props.preview ?? (state.value && resolveBlocking(state.value.project, props.card.blocking)),
+)
+const blockingLabel = computed(() => {
+  if (!props.card.blocking || !layout.value) {
+    return ''
+  }
+  const mode = 'snapshot' in props.card.blocking ? '固定站位' : '跟随站位图'
+  if (layout.value.lens) return 'snapshot' in props.card.blocking ? '固定镜头' : '跟随 3D 镜头'
+  return mode + ' · ' + layout.value.actors.length + ' 人'
+})
 const placed = computed(
   () => props.card.kind === 'nai-v5' && props.card.recipe.subjects.some((s) => s.center),
 )
@@ -46,7 +60,10 @@ const status = computed(() => {
 })
 </script>
 <template>
-  <div class="vfive-art">
+  <div
+    class="vfive-art"
+    :class="{ 'has-layout': layout }"
+  >
     <img
       v-if="result"
       :src="assetUrl(result)"
@@ -75,7 +92,27 @@ const status = computed(() => {
       >v{{ card.runAssetIds.indexOf(result) + 1 }}/{{ card.runAssetIds.length }}</small
     >
     <div
-      v-if="!result && !base && card.recipe.prompt.trim()"
+      v-if="!result && !base && layout"
+      class="blocking-placeholder"
+    >
+      <CameraPreview
+        v-if="layout.lens"
+        :scene="layout"
+      />
+      <BlockingPreview
+        v-else
+        :layout="layout"
+      />
+      <p
+        v-if="card.recipe.prompt.trim()"
+        :title="card.recipe.prompt"
+      >
+        {{ card.recipe.prompt }}
+      </p>
+      <span v-else>双击编辑提示词</span>
+    </div>
+    <div
+      v-else-if="!result && !base && card.recipe.prompt.trim()"
       class="vfive-preview"
     >
       <p>{{ card.recipe.prompt }}</p>
@@ -97,6 +134,11 @@ const status = computed(() => {
       >
       <template v-else>双击编辑提示词<br />点击左侧箭头选择参考图</template>
     </p>
+    <small
+      v-if="blockingLabel"
+      class="blocking-badge"
+      >{{ blockingLabel }}</small
+    >
     <span
       v-if="status"
       class="vfive-status"
@@ -149,7 +191,12 @@ const status = computed(() => {
   overflow: hidden;
 }
 
-.vfive-preview p {
+.blocking-placeholder .camera-preview {
+  max-height: 176px;
+}
+
+.vfive-preview p,
+.blocking-placeholder p {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 5;
@@ -171,6 +218,25 @@ const status = computed(() => {
   line-height: 1.8;
 }
 
+.blocking-placeholder {
+  display: grid;
+  align-self: start;
+  width: 100%;
+  min-width: 0;
+  justify-items: center;
+  gap: 16px;
+  padding: 20px;
+  max-height: calc(100% - 42px);
+  overflow: hidden;
+  color: var(--text-muted);
+}
+
+.blocking-placeholder p {
+  width: 100%;
+  -webkit-line-clamp: 4;
+}
+
+.blocking-badge,
 .version-badge,
 .vfive-status {
   position: absolute;
@@ -187,6 +253,64 @@ const status = computed(() => {
 .version-badge {
   top: 9px;
   right: 9px;
+}
+
+.blocking-badge {
+  bottom: 9px;
+  left: 9px;
+  color: var(--success-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.has-layout {
+  container-type: size;
+}
+
+@container (width >= 264px) {
+  .blocking-badge {
+    max-width: 48%;
+  }
+
+  .blocking-badge + .vfive-status {
+    right: 9px;
+    bottom: 9px;
+    left: auto;
+    max-width: 44%;
+    transform: none;
+  }
+}
+
+@container (width < 264px) {
+  .blocking-badge:has(+ .vfive-status) {
+    bottom: 40px;
+  }
+
+  .blocking-placeholder {
+    max-height: calc(100% - 68px);
+    padding: 10px;
+  }
+}
+
+@container (height < 265px) {
+  .blocking-placeholder {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 12px;
+  }
+
+  .blocking-placeholder .blocking-preview {
+    flex: none;
+    width: min(100%, max(80px, calc((100cqh - 105px) * 2.125)));
+  }
+
+  .blocking-placeholder p {
+    flex: none;
+    -webkit-line-clamp: 1;
+  }
 }
 
 .vfive-status {

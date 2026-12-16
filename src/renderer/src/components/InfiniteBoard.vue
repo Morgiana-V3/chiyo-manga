@@ -17,6 +17,7 @@ import {
   onBeforeUnmount,
   provide,
   ref,
+  shallowReactive,
   shallowRef,
   watch,
   type ComponentPublicInstance,
@@ -30,6 +31,8 @@ import NaiV5ConfigModal from './NaiV5ConfigModal.vue'
 import { isGenerating, outputAsset, type V5ConfigTab } from '../board/nai-v5'
 import GptImageConfigModal from './GptImageConfigModal.vue'
 import type { GenerationCard } from '../../../shared/board'
+import type { BlockingLayout } from '../../../shared/scene-blocking'
+import { moveObstacle, changeObstacle, removeObstacle } from '../../../shared/scene-obstacles'
 import {
   assetUrl,
   aiSettingsOpen,
@@ -42,6 +45,8 @@ import {
 } from '../editor'
 import { contextMenu } from '../context-menu'
 import BoardCard from '../board/BoardCard.vue'
+import BlockingDialog from '../board/BlockingDialog.vue'
+import CameraDialog from '../board/CameraDialog.vue'
 import BoardFloatingToolbar from '../board/BoardFloatingToolbar.vue'
 import BoardPlacementPreview from '../board/BoardPlacementPreview.vue'
 import CanvasStart from './CanvasStart.vue'
@@ -100,6 +105,29 @@ const focusEnabled = useViewToggle('wireFocus', true)
 const wiresVisible = ref(true)
 const wiring = ref(false)
 const configuringId = ref<string>()
+const blockingId = ref<string>()
+function closeBlocking() {
+  blockingId.value = undefined
+  obstacleTool.value = undefined
+}
+const obstacleTool = ref<{ cardId: string; id?: number }>()
+function toggleObstacleTool(cardId: string) {
+  if (obstacleTool.value?.cardId === cardId && !obstacleTool.value.id) {
+    obstacleTool.value = undefined
+  } else {
+    obstacleTool.value = { cardId }
+  }
+}
+// Transient pointer moves should update connected previews without creating
+// history entries, saving the project or altering a queued request.
+const blockingPreviews = shallowReactive(new Map<string, BlockingLayout>())
+function previewBlocking(id: string, layout?: BlockingLayout) {
+  if (layout) {
+    blockingPreviews.set(id, layout)
+  } else {
+    blockingPreviews.delete(id)
+  }
+}
 const initialTab = ref<V5ConfigTab>('prompt')
 function configure(item: CanvasItem, tab: V5ConfigTab = 'prompt') {
   if ('recipe' in item && !isGenerating(item)) {
@@ -120,6 +148,7 @@ const placementGhost = ref<Placement & { clientX: number; clientY: number }>()
 
 const model = useBoardItems(props.boardId)
 const { items, project, itemTitle, itemMeta, itemCrop, pageById, assetById } = model
+const blockingCard = computed(() => items.value.find((item) => item.id === blockingId.value))
 const configuring = computed(() =>
   items.value.find(
     (item): item is GenerationCard => 'recipe' in item && item.id === configuringId.value,
@@ -168,6 +197,29 @@ const selection = useBoardSelection(items, stage)
 const { selected, selectedIds, selectedItems, selectedSet, selectElement, setSelection } = selection
 const layout = useBoardLayout(model)
 const { displayBounds } = layout
+const noteTarget = computed(() =>
+  selected.value?.kind === 'text' ? selected.value.note?.target : undefined,
+)
+function locateNote(note: CanvasItem) {
+  if (note.kind !== 'text' || !note.note?.target) return
+  const pageCard = items.value.find(
+    (i) => i.kind === 'page' && i.pageId === note.note?.target?.pageId,
+  )
+  if (!pageCard) return
+  selectElement(note.id)
+  const page = displayBounds(pageCard)
+  const bounds = enclosingBox([page, displayBounds(note)])
+  if (
+    !bounds ||
+    bounds.width > page.width + note.width + 240 ||
+    bounds.height > page.height * 1.5
+  ) {
+    focusItem(pageCard)
+    return
+  }
+  framedPageId = undefined
+  camera.focusBox(bounds, toolbarInset(), 1.35, () => flashItem(pageCard.id))
+}
 const editingPaper = computed(() => {
   const item = items.value.find((entry) => entry.id === compositionId.value)
   if (item?.kind !== 'page') return
@@ -186,6 +238,17 @@ const camera = useBoardCamera(
   (): BoardBox[] => [...itemBoxes.value, ...(wires.value?.detours() ?? [])],
   () => props.rightInset ?? 0,
   () => editingPaper.value?.scale ?? 1,
+  () => {
+    // Frame a pending note and the corresponding draft on a first visit.
+    // Saved viewports and the explicit fit-all command still take precedence.
+    for (const item of items.value) {
+      if (item.kind !== 'text' || !item.note?.target || item.note.done) continue
+      const { pageId } = item.note.target
+      const page = items.value.find((entry) => entry.kind === 'page' && entry.pageId === pageId)
+      if (!page) continue
+      return [displayBounds(page), displayBounds(item)]
+    }
+  },
 )
 const { zoom, pan, gridStyle, stageSize, projectBounds, screenPoint, stopCameraMotion, viewport } =
   camera
@@ -484,6 +547,18 @@ const { openStageMenu, openItemMenu } = useBoardMenus(model, selection, camera, 
   exportItem,
 })
 const cards = new Map<string, InstanceType<typeof BoardCard>>()
+function deleteSelection() {
+  const item = selected.value
+  const tool = obstacleTool.value
+  if (item?.kind === 'blocking' && tool?.cardId === item.id && selectedIds.value.length === 1) {
+    if (tool.id && item.layout.obstacles?.some((o) => o.id === tool.id)) {
+      void cards.get(item.id)?.updateBlocking(removeObstacle(item.layout, tool.id))
+    }
+    obstacleTool.value = undefined
+    return
+  }
+  removeItems(selectedIds.value)
+}
 function registerCard(id: string, instance: Element | ComponentPublicInstance | null) {
   if (instance) {
     cards.set(id, instance as InstanceType<typeof BoardCard>)
@@ -720,6 +795,9 @@ watch(
   () => selected.value?.id,
   (id) => {
     emit('select', id)
+    if (obstacleTool.value?.cardId !== id) {
+      obstacleTool.value = undefined
+    }
     if (compositionId.value !== id) {
       compositionId.value = undefined
     }
@@ -747,8 +825,21 @@ watch(
   { flush: 'sync' },
 )
 watch(
+  () => (selected.value?.kind === 'blocking' ? selected.value.layout : undefined),
+  (layout) => {
+    // An undo or an external edit can remove the selected rectangle.
+    const id = obstacleTool.value?.id
+    if (id && !layout?.obstacles?.some((item) => item.id === id)) {
+      obstacleTool.value = undefined
+    }
+  },
+)
+watch(
   () => selected.value?.locked,
   (locked, wasLocked) => {
+    if (locked) {
+      obstacleTool.value = undefined
+    }
     if (locked) stopComposition()
     else if (wasLocked && selected.value?.kind === 'page' && selectedIds.value.length === 1)
       void openItem(selected.value, false)
@@ -763,6 +854,7 @@ watch(
   (ids) => {
     emit('selectMany', ids)
     if (ids.length !== 1) {
+      obstacleTool.value = undefined
       compositionId.value = undefined
     }
   },
@@ -937,6 +1029,8 @@ async function openItem(item: CanvasItem, focus = true): Promise<void> {
     }
   } else if ('recipe' in item) {
     configure(item)
+  } else if (item.kind === 'blocking' || item.kind === 'camera') {
+    blockingId.value = item.id
   } else if (item.kind === 'text') {
     beginText(item)
   } else {
@@ -1011,7 +1105,9 @@ function onStageKey(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Escape') {
-    if (drag.value || groupDrag.value || panning.value || area.value) {
+    if (obstacleTool.value) {
+      obstacleTool.value = undefined
+    } else if (drag.value || groupDrag.value || panning.value || area.value) {
       cancelStageInteraction()
       cancelArea()
     } else if (placement.value) {
@@ -1070,10 +1166,28 @@ function onStageKey(event: KeyboardEvent): void {
   if (offset && !event.altKey && !event.ctrlKey && !event.metaKey) {
     event.preventDefault()
     const step = event.shiftKey ? 10 : 1
+    if (
+      item.kind === 'blocking' &&
+      selectedIds.value.length === 1 &&
+      obstacleTool.value?.cardId === item.id
+    ) {
+      const obj = item.layout.obstacles?.find((o) => o.id === obstacleTool.value?.id)
+      if (obj) {
+        const next = moveObstacle(
+          obj,
+          obj.x + (offset[0] * step) / 100,
+          obj.y + (offset[1] * step) / 100,
+        )
+        if (next.x !== obj.x || next.y !== obj.y) {
+          void cards.get(item.id)?.updateBlocking(changeObstacle(item.layout, next))
+        }
+      }
+      return
+    }
     void commands.nudge(offset[0] * step, offset[1] * step)
   } else if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
-    removeItems(selectedIds.value)
+    deleteSelection()
   } else if (event.key === 'Enter' && selectedIds.value.length === 1) {
     event.preventDefault()
     void openItem(item)
@@ -1221,6 +1335,8 @@ defineExpose({
           :bounds="displayBounds"
           :world="screenPoint"
           :zoom="zoom"
+          @continue-shot="commands.continueBlocking"
+          @add-camera="(source, point) => commands.addCamera(point, source)"
           @dragging="wiring = $event"
           @create="
             (kind, source, point) =>
@@ -1238,11 +1354,18 @@ defineExpose({
             :item="item"
             :board-id="boardId"
             :bounds="displayBounds(item)"
+            :blocking-previews="blockingPreviews"
+            :obstacle-tool="obstacleTool?.cardId === item.id ? obstacleTool : undefined"
             :class="[{ 'is-drop-target': item.id === dropTargetId }, wires?.targetClass(item)]"
             :title="itemTitle(item)"
             :meta="itemMeta(item)"
             :crop="itemCrop(item)"
             :page="item.kind === 'page' ? pageById(item.pageId) : undefined"
+            :note-panel="
+              item.kind === 'page' && item.pageId === noteTarget?.pageId
+                ? noteTarget.panelId
+                : undefined
+            "
             :asset="item.kind === 'image' ? assetById(item.assetId) : undefined"
             :selected="selectedSet.has(item.id)"
             :editing="item.id === compositionId"
@@ -1251,7 +1374,10 @@ defineExpose({
             :composition-toolbar="compositionToolbar"
             :layers-open="layersOpen"
             :resizable="!areaMode && !placement"
+            @locate-note="locateNote(item)"
             @wire="(event, side) => wires?.start(event, item, side)"
+            @preview-blocking="previewBlocking(item.id, $event)"
+            @obstacle="obstacleTool = $event ? { cardId: item.id, id: $event } : undefined"
             @choose-wire="(event, side) => wires?.choose(event, item, side)"
             @toggle-lock="commands.toggleLock(item)"
             @capture="(event, mode) => captureItem(event, item, mode)"
@@ -1318,6 +1444,7 @@ defineExpose({
             :key="selectionBounds ? 'multi-selection' : toolItem.id"
             :board-id="boardId"
             :item="toolItem"
+            :obstacle-tool="obstacleTool?.cardId === toolItem.id ? obstacleTool : undefined"
             :choosing-portal="picker?.itemId === toolItem.id"
             :selection="selectionBounds ? selectedItems : undefined"
             :title="selectionBounds ? '多选' : itemTitle(toolItem)"
@@ -1329,19 +1456,23 @@ defineExpose({
             @asset-pointer="(event, id, onStart) => emit('assetPointer', event, id, onStart)"
             @configure="configure(toolItem, $event)"
             @generate="generate(toolItem)"
-            @from-gpt="toolItem.kind === 'image' && commands.addGpt(undefined, toolItem)"
-            @from-image="toolItem.kind === 'image' && addV5(undefined, toolItem)"
+            @from-gpt="commands.addGpt(undefined, toolItem)"
+            @from-image="addV5(undefined, toolItem)"
             @extract="extract(toolItem, $event)"
             @upload="commands.fillImage(toolItem.id)"
             @browse="emit('browseAssets', [toolItem.x, toolItem.y], toolItem.id)"
             @primary="toolItem.kind === 'image' ? editImage(toolItem) : openItem(toolItem)"
+            @draw-obstacle="toggleObstacleTool(toolItem.id)"
+            @continue-shot="commands.continueBlocking(toolItem)"
+            @add-camera="commands.addCamera(undefined, toolItem)"
             @choose-version="chooseVersion(toolItem)"
             @retarget="openPortal(undefined, toolItem, undefined, $event)"
             @rename="beginRename(toolItem)"
             @duplicate="duplicateItems([toolItem])"
+            @note="commands.addNote(toolItem)"
             @export="exportItem(toolItem)"
             @toggle-lock="commands.toggleLock(toolItem)"
-            @remove="removeItems(selectedIds)"
+            @remove="deleteSelection"
             @arrange="commands.arrange"
             @group="grouping.create()"
             @lock-many="commands.setLocked"
@@ -1423,6 +1554,22 @@ defineExpose({
       :view="{ width: stageSize.width - (rightInset ?? 0), height: stageSize.height }"
       @close="dismissPortal"
       @choose="choosePortal"
+    />
+    <CameraDialog
+      v-if="blockingCard?.kind === 'camera'"
+      :key="blockingCard.id"
+      :board-id="boardId"
+      :card="blockingCard"
+      @close="closeBlocking"
+    />
+    <BlockingDialog
+      v-if="blockingCard?.kind === 'blocking'"
+      :key="blockingCard.id"
+      :board-id="boardId"
+      :card="blockingCard"
+      :initial-slot="cards.get(blockingCard.id)?.activeActor"
+      :initial-obstacle="obstacleTool?.cardId === blockingCard.id ? obstacleTool.id : undefined"
+      @close="closeBlocking"
     />
     <GptImageConfigModal
       v-if="configuring?.kind === 'gpt-image'"

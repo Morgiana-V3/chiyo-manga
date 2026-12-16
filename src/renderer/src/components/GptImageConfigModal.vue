@@ -14,6 +14,8 @@ import {
   state,
 } from '../editor'
 import ModelField from '../board/ModelField.vue'
+import BlockingLinkPanel from '../board/BlockingLinkPanel.vue'
+import type { BlockingLink } from '../../../shared/scene-blocking'
 import AppSelect from './AppSelect.vue'
 import ReferenceCropPreview from './ReferenceCropPreview.vue'
 const props = defineProps<{ card: GptImageCard; boardId?: string }>()
@@ -21,6 +23,7 @@ const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const closeDialog = useAnimatedDialog(dialog, () => emit('close'))
 const recipe = reactive(gptImageRecipeSchema.parse(props.card.recipe))
+const blocking = ref<BlockingLink | null | undefined>(props.card.blocking)
 const models = ref<string[]>([])
 const saving = ref(false)
 const scope = ref<'global' | 'board'>('board')
@@ -81,7 +84,7 @@ async function save(generate: boolean) {
       type: 'board.item.update',
       boardId: props.boardId,
       id: props.card.id,
-      patch: { gptRecipe: { ...recipe, model: recipe.model.trim() } },
+      patch: { gptRecipe: { ...recipe, model: recipe.model.trim() }, blocking: blocking.value },
     })
     if (error.value) {
       return
@@ -129,6 +132,10 @@ onMounted(async () => {
       </button>
     </header>
     <fieldset :disabled="saving">
+      <BlockingLinkPanel
+        v-if="blocking"
+        v-model="blocking"
+      />
       <label
         >提示词<textarea
           v-model="recipe.prompt"

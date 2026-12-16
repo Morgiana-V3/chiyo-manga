@@ -18,6 +18,7 @@ import {
   assetSchema,
   createProject,
   isBlankPage,
+  maxProjectAssets,
   projectSchema,
   validateProject,
   type Project,
@@ -32,7 +33,7 @@ import { dialogueContour, profiledBalloon } from '../shared/lettering'
 import { speakerStyleChanges } from '../shared/manga-fonts'
 import { isLayerLocked } from '../shared/layers'
 import { readFont } from './fonts'
-import { readProjectArchive } from './project-archive'
+import { readProjectArchive, checkArchiveSize } from './project-archive'
 import { applyAction, applyBoardEditStep, type BoardEditStep } from '../shared/actions'
 import { refreshPanelReviews } from '../shared/panel-review'
 import { retainedAssets } from './work-assets'
@@ -123,6 +124,7 @@ function requiresAuthor(action: Action) {
     (action.type === 'pages.insert' && action.pages.some((p) => p.approvedDraft))
   )
 }
+type ToolReceipt = { requestHash: string; cardId: string }
 export class ProjectStore {
   project = createProject()
   activities: Activity[] = []
@@ -133,7 +135,7 @@ export class ProjectStore {
   editing = false
   filePath: string | null = null
   dirty = false
-  operations = new Map<string, { fingerprint: string; revision: number }>()
+  operations = new Map<string, { fingerprint: string; revision: number; tool?: ToolReceipt }>()
   notify: () => void = () => {}
   onBoardCardRemoved: (id: string) => void = () => {}
   onReplace: () => void = () => {}
@@ -226,6 +228,7 @@ export class ProjectStore {
     expectedRevision: number,
     operationId: string,
     source = '手动编辑',
+    tool?: ToolReceipt,
   ): HostState {
     if (this.busy) {
       throw new Error('Agent 正在执行方案，请等待完成')
@@ -319,7 +322,11 @@ export class ProjectStore {
       }
     }
     if (!viewOnly) this.dirty = true
-    this.operations.set(operationId, { fingerprint, revision: this.project.revision })
+    this.operations.set(operationId, {
+      fingerprint,
+      revision: this.project.revision,
+      ...(tool && { tool }),
+    })
     if (this.operations.size > 512) {
       this.operations.delete(this.operations.keys().next().value!)
     }
@@ -368,7 +375,7 @@ export class ProjectStore {
     return snapshots
   }
   private checkAssetCapacity(count: number) {
-    if (count + this.reservedBoardResults.size > 1000)
+    if (count + this.reservedBoardResults.size > maxProjectAssets)
       throw new Error('素材槽位不足，请先清理未引用工作图')
   }
   reserveBoardResult() {
@@ -708,7 +715,7 @@ export class ProjectStore {
       if (boardId && !board) throw new Error('画布不存在')
       if (
         (board?.items.length ?? 0) + paths.length > 300 ||
-        this.project.assets.length + paths.length > 1000
+        this.project.assets.length + paths.length > maxProjectAssets
       )
         throw new Error('工作板卡片或工程素材槽位不足')
     }
@@ -841,7 +848,9 @@ export class ProjectStore {
     for (const font of this.project.fonts ?? [])
       files[font.path] = readFileSync(join(this.directory, font.path))
     const temporary = `${path}.${randomUUID()}.tmp`
-    writeFileSync(temporary, zipSync(files, { level: 0 }))
+    const archive = zipSync(files, { level: 0 })
+    checkArchiveSize(archive.byteLength)
+    writeFileSync(temporary, archive)
     renameSync(temporary, path)
     this.filePath = path
     this.dirty = false

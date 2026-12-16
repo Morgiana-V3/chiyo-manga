@@ -3,10 +3,14 @@ import { createHash } from 'node:crypto'
 import { unzipSync, strFromU8 } from 'fflate'
 import { projectSchema, validateProject } from '../shared/model'
 
-export function readProjectArchive(path: string) {
-  if (statSync(path).size > 512 * 1024 * 1024) {
+export function checkArchiveSize(bytes: number) {
+  if (bytes > 512 * 1024 * 1024) {
     throw new Error('工程文件不能超过 512 MB')
   }
+}
+
+export function readProjectArchive(path: string) {
+  checkArchiveSize(statSync(path).size)
   let expanded = 0
   const files = unzipSync(readFileSync(path), {
     filter(entry) {

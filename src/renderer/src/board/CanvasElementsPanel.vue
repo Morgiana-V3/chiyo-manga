@@ -5,6 +5,8 @@ import NovelAiQuill from './NovelAiQuill.vue'
 import { computed, ref, watch, nextTick } from 'vue'
 import {
   Frame,
+  MapPin,
+  Camera,
   SquareArrowOutUpRight,
   Type,
   Image,
@@ -23,6 +25,8 @@ const emit = defineEmits<{
   rowMenu: [event: MouseEvent, id: string]
 }>()
 const icons = {
+  blocking: MapPin,
+  camera: Camera,
   portal: SquareArrowOutUpRight,
   page: Frame,
   text: Type,

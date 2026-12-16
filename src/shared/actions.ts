@@ -6,6 +6,8 @@ import {
   allBoards,
   boardItemPatchSchema,
   findCanvasBoard,
+  freezeRemovedBlocking,
+  isGenerationCard,
 } from './board'
 import { reframedMask } from './breakout'
 import { editGroup, syncBoardGroups } from './board-groups'
@@ -309,7 +311,8 @@ function mutate(
     if (!boards || index < 0) {
       throw new Error('画布不存在')
     }
-    boards.splice(index, 1)
+    const [removed] = boards.splice(index, 1)
+    freezeRemovedBlocking(project, removed.items)
   } else if (action.type === 'board.place-spread') {
     if (!action.boardId) project.board ??= { items: [] }
     const board = findCanvasBoard(project, action.boardId)
@@ -353,24 +356,45 @@ function mutate(
     ) {
       throw new Error('请先解锁画布元素')
     }
-    if (action.type === 'board.item.remove') items.splice(index, 1)
-    else {
+    if (action.type === 'board.item.remove') {
+      freezeRemovedBlocking(project, items.splice(index, 1))
+    } else {
       const item = items[index]
       const patch = boardItemPatchSchema.parse(action.patch)
       if (patch.target && owner) checkPortalTarget(project, owner, patch.target)
       if (
         ('recipe' in patch && item.kind !== 'nai-v5') ||
+        (('layout' in patch || 'previous' in patch) && item.kind !== 'blocking') ||
+        (('lens' in patch || 'setup' in patch) && item.kind !== 'camera') ||
+        ('blocking' in patch && !isGenerationCard(item) && item.kind !== 'camera') ||
         ('target' in patch && item.kind !== 'portal') ||
         ('gptRecipe' in patch && item.kind !== 'gpt-image') ||
         (('targetPanel' in patch || 'displayedAssetId' in patch) &&
           item.kind !== 'nai-v5' &&
           item.kind !== 'gpt-image') ||
         (('assetId' in patch || 'viewId' in patch) && item.kind !== 'image') ||
-        ('text' in patch && item.kind !== 'text')
+        (('text' in patch || 'note' in patch) && item.kind !== 'text')
       ) {
         throw new Error('此工作板卡片不支持该属性')
       }
-      const { gptRecipe, ...fields } = structuredClone(patch)
+      const { gptRecipe, blocking, previous, ...fields } = structuredClone(patch)
+      if (previous !== undefined && item.kind === 'blocking') {
+        if (previous === null) {
+          delete item.previous
+        } else {
+          item.previous = previous
+        }
+      }
+      if (blocking !== undefined && (isGenerationCard(item) || item.kind === 'camera')) {
+        if (isGenerationCard(item) && (item.status === 'queued' || item.status === 'running')) {
+          throw new Error('节点正在生图，稍后再调整站位连线')
+        }
+        if (blocking === null) {
+          delete item.blocking
+        } else {
+          item.blocking = blocking
+        }
+      }
       if (gptRecipe && item.kind === 'gpt-image') {
         Object.assign(item.recipe, gptRecipe)
       }

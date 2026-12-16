@@ -208,7 +208,7 @@ test('MCP 只读查询指南，只有一个匹配项时按需返回前后两图�
     await rm(dir, { recursive: true, force: true })
   })
   const { port, token } = JSON.parse(await readFile(join(dir, 'bridge.json'), 'utf8'))
-  const rpc = async (args?: unknown) => {
+  const rpc = async (args?: unknown, name = 'chiyo_comic_guides') => {
     const response = await fetch('http://127.0.0.1:' + port + '/rpc', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token },
@@ -216,7 +216,7 @@ test('MCP 只读查询指南，只有一个匹配项时按需返回前后两图�
         id: 1,
         jsonrpc: '2.0',
         method: args ? 'tools/call' : 'tools/list',
-        params: { name: 'chiyo_comic_guides', arguments: args },
+        params: { name, arguments: args },
       }),
     })
     return (await response.json()).result
@@ -240,6 +240,30 @@ test('MCP 只读查询指南，只有一个匹配项时按需返回前后两图�
     0,
   )
   assert((await rpc({ limit: 2000 })).isError)
+  const skills = 'chiyo_comic_skills'
+  assert(
+    (await rpc()).tools.find((item: { name: string }) => item.name === skills).annotations
+      .readOnlyHint,
+  )
+  const readSkills = async (args: unknown) => JSON.parse((await rpc(args, skills)).content[0].text)
+  const catalog = await readSkills({ category: '分镜连续性', topic: '连读与补格', limit: 1 })
+  assert.equal(catalog.categories.length, 6)
+  assert.ok(catalog.total > 1)
+  assert.equal(catalog.items.length, 1)
+  assert.equal(catalog.items[0].markdown, undefined)
+  const next = await readSkills({
+    category: '分镜连续性',
+    topic: '连读与补格',
+    offset: 1,
+    limit: 1,
+  })
+  assert.notEqual(next.items[0].id, catalog.items[0].id)
+  const article = (await readSkills({ query: 'note-one-moment' })).items[0]
+  assert.match(article.markdown, /^# 动作和结果[\s\S]*## 试读/)
+  assert.ok(article.related.includes('guide-contact'))
+  const old = (await readSkills({ query: 'guide-contact' })).items[0]
+  assert.match(old.markdown, /修改前[\s\S]*修改后/)
+  assert((await rpc({ category: '调优方案' }, skills)).isError)
   assert.deepEqual(store.project, before)
 })
 

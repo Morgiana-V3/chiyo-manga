@@ -3,6 +3,7 @@ import { computed, ref, nextTick, watch, useId } from 'vue'
 import type { panelPositionGuide } from './panel-shots'
 import { Plus, Trash2 } from 'lucide-vue-next'
 import type { NaiV5Subject } from '../../../shared/board'
+import { blockingSubjects, type BlockingLayout } from '../../../shared/scene-blocking'
 import {
   defaultPlane,
   defaultFeet,
@@ -23,6 +24,7 @@ const props = defineProps<{
   viewId?: string
   referenceCount: number
   guide?: ReturnType<typeof panelPositionGuide>
+  layout?: BlockingLayout
 }>()
 const subjects = defineModel<NaiV5Subject[]>({ required: true })
 const index = defineModel<number>('index', { required: true })
@@ -33,12 +35,31 @@ watch(index, (value) => {
 watch(selected, (value) => {
   index.value = value
 })
-const role = computed(() => subjects.value[selected.value])
 const plane = defineModel<GroundPlane>('plane')
-const hasFeet = computed(() => !!plane.value && subjects.value.some((s) => s.footing && s.center))
+const manual = ref(false)
+const projected = computed(() => {
+  if (props.layout && !manual.value) {
+    return blockingSubjects({ subjects: subjects.value, plane: plane.value }, props.layout)
+  }
+  return undefined
+})
+const displayed = computed(() => projected.value ?? subjects.value)
+const role = computed(() => displayed.value[selected.value])
+const preview = computed(() => projected.value?.[selected.value])
+function numberAt(i: number) {
+  return projected.value?.[i]?.slot ?? i + 1
+}
+watch(
+  () => displayed.value.length,
+  (length) => {
+    selected.value = Math.max(0, Math.min(selected.value, length - 1))
+  },
+  { immediate: true },
+)
+const hasFeet = computed(() => !!plane.value && displayed.value.some((s) => s.footing && s.center))
 const activeFeet = computed(() => plane.value && role.value?.center && role.value.footing)
 const guides = computed(() =>
-  subjects.value
+  displayed.value
     .map((s, i) => {
       if (!plane.value || !s.footing || !s.center) return
       return { i, x: s.center[0], ...standingProjection(plane.value, s.footing) }
@@ -53,7 +74,7 @@ function place(x: number, y: number) {
 }
 function point(i: number) {
   const [x, y] = center(i)
-  return [x, plane.value ? (subjects.value[i]?.footing?.footY ?? y) : y] as [number, number]
+  return [x, plane.value ? (displayed.value[i]?.footing?.footY ?? y) : y] as [number, number]
 }
 function setStanding(on: boolean) {
   if (!role.value) return
@@ -134,12 +155,17 @@ const presets = [
   { label: '居中', x: 0.5 },
   { label: '靠右', x: 0.76 },
 ]
-const hasCoords = computed(() => subjects.value.some((actor) => actor.center))
+const hasCoords = computed(() => displayed.value.some((actor) => actor.center))
 const readout = computed(() => {
   if (!role.value || !hasCoords.value) return '自动构图'
   return (role.value.center ? '' : '均分 · ') + subjectPosition(center(selected.value))
 })
 const hint = computed(() => {
+  if (preview.value) {
+    if (props.layout?.lens)
+      return '这里显示取景后的人物位置。按编号匹配角色，画外和完全被挡住的角色不送入 V5。'
+    return '这里显示发给 V5 的画面坐标。按角色编号匹配，位置和朝向由站位图控制，未匹配的角色沿用原配方。'
+  }
   const g = activeGuide.value
   if (g) {
     const tip =
@@ -177,7 +203,7 @@ function remove() {
   selected.value = Math.max(0, Math.min(idx, subjects.value.length - 1))
 }
 function center(i: number) {
-  return subjectCenter(subjects.value[i] ?? {}, i, subjects.value.length)
+  return subjectCenter(displayed.value[i] ?? {}, i, displayed.value.length)
 }
 function arrange() {
   subjects.value = subjects.value.map((entry, i) => ({
@@ -225,7 +251,7 @@ function move(event: PointerEvent) {
   )
 }
 function down(event: PointerEvent) {
-  if (!event.isPrimary || event.button !== 0 || !stage.value) return
+  if (!event.isPrimary || event.button !== 0 || !stage.value || projected.value) return
   const dot = (event.target as HTMLElement).closest<HTMLElement>('[data-subject]')
   if (dot) selected.value = Number(dot.dataset.subject)
   stage.value.focus({ preventScroll: true })
@@ -235,6 +261,9 @@ function down(event: PointerEvent) {
   if (!dot || !role.value?.center) move(event)
 }
 function key(event: KeyboardEvent) {
+  if (projected.value) {
+    return
+  }
   const directions: Record<string, [number, number]> = {
     ArrowLeft: [-1, 0],
     ArrowRight: [1, 0],
@@ -250,17 +279,23 @@ function key(event: KeyboardEvent) {
 }
 </script>
 <template>
-  <div class="position-layout">
+  <div
+    class="position-layout"
+    :class="{ linked: layout }"
+  >
     <section class="stage-wrap">
       <div class="stage-area">
         <div
           ref="stage"
           class="position-stage"
+          :class="{ projected }"
           :style="{ '--ratio': width > 0 && height > 0 ? width / height : 1 }"
           tabindex="0"
           role="group"
           aria-label="角色位置舞台"
-          aria-description="点击或拖动圆点调整站位，方向键微调。"
+          :aria-description="
+            projected ? '点击圆点查看生成站位。' : '点击或拖动圆点调整站位，方向键微调。'
+          "
           @pointerdown.prevent="down"
           @pointermove="move"
           @lostpointercapture="pointer = undefined"
@@ -362,8 +397,8 @@ function key(event: KeyboardEvent) {
               :key="g.i"
               :transform="`translate(${g.x * width} ${g.top * height}) scale(${(g.height * height) / 100})`"
               :opacity="selected === g.i ? 1 : 0.68"
-              :stroke="subjectColor(g.i)"
-              :fill="subjectColor(g.i)"
+              :stroke="subjectColor(numberAt(g.i) - 1)"
+              :fill="subjectColor(numberAt(g.i) - 1)"
               fill-opacity=".26"
             >
               <ellipse
@@ -391,27 +426,27 @@ function key(event: KeyboardEvent) {
             </g>
           </svg>
           <button
-            v-for="(subject, i) in subjects"
+            v-for="(subject, i) in displayed"
             :key="i"
             class="subject-dot"
             :class="{ automatic: !subject.center }"
             :data-subject="i"
             :aria-label="
               '角色 ' +
-              (i + 1) +
+              numberAt(i) +
               '，' +
               (subject.center ? subjectPosition(subject.center) : '自动站位')
             "
             :aria-pressed="selected === i"
             :style="{
-              '--role-color': subjectColor(i),
+              '--role-color': subjectColor(numberAt(i) - 1),
               left: center(i)[0] * 100 + '%',
               top: point(i)[1] * 100 + '%',
             }"
             @focus="selected = i"
             @click="selected = i"
           >
-            {{ i + 1 }}
+            {{ numberAt(i) }}
           </button>
         </div>
       </div>
@@ -450,11 +485,37 @@ function key(event: KeyboardEvent) {
       <small class="position-help">{{ hint }}</small>
     </section>
     <section class="role-fields">
+      <div
+        v-if="layout"
+        class="segmented"
+        role="group"
+        aria-label="站位显示"
+      >
+        <button
+          :aria-pressed="!manual"
+          @click="manual = false"
+        >
+          生成预览
+        </button>
+        <button
+          :aria-pressed="manual"
+          @click="manual = true"
+        >
+          编辑原配方
+        </button>
+      </div>
+      <small
+        v-if="layout && manual"
+        class="manual-note"
+        >可以编辑角色描述。已匹配的角色在移除站位图后才使用这里的坐标。</small
+      >
       <div class="role-actions">
         <strong
-          >画面角色 <small>{{ subjects.length }} / 22</small></strong
+          >{{ preview ? '生成角色' : '画面角色' }}
+          <small>{{ displayed.length }} / 22</small></strong
         >
         <button
+          v-if="!projected"
           :disabled="subjects.length >= 22"
           @click="add"
         >
@@ -462,174 +523,204 @@ function key(event: KeyboardEvent) {
         </button>
       </div>
       <div
-        v-if="subjects.length"
+        v-if="displayed.length"
         ref="roster"
         class="roster"
         role="group"
         aria-label="选择角色"
       >
         <button
-          v-for="(actor, i) in subjects"
+          v-for="(actor, i) in displayed"
           :key="i"
-          :style="{ '--role-color': subjectColor(i) }"
-          :aria-label="'选择角色 ' + (i + 1)"
-          :title="actor.prompt || '角色 ' + (i + 1)"
+          :style="{ '--role-color': subjectColor(numberAt(i) - 1) }"
+          :aria-label="'选择角色 ' + numberAt(i)"
+          :title="actor.prompt || '角色 ' + numberAt(i)"
           :aria-pressed="selected === i"
           @click="selected = i"
         >
-          {{ i + 1 }}
-        </button>
-      </div>
-      <div class="role-heading">
-        <label for="v5-role-prompt">{{
-          role ? '角色 ' + (selected + 1) + ' 描述' : '角色描述'
-        }}</label>
-        <button
-          v-if="role"
-          class="icon-button"
-          :aria-label="'删除角色 ' + (selected + 1)"
-          @click="remove"
-        >
-          <Trash2 :size="14" />
-        </button>
-      </div>
-      <textarea
-        id="v5-role-prompt"
-        ref="description"
-        :value="role?.prompt ?? ''"
-        rows="3"
-        maxlength="3000"
-        spellcheck="false"
-        placeholder="例如 girl, black hair, looking left"
-        @input="update({ prompt: ($event.target as HTMLTextAreaElement).value })"
-      />
-      <div class="role-heading">
-        <strong>画面位置</strong><small class="readout">{{ readout }}</small>
-      </div>
-      <div
-        class="segmented"
-        role="group"
-        aria-label="水平站位"
-      >
-        <button
-          :aria-pressed="!role?.center"
-          @click="role && autoPosition()"
-        >
-          自动
-        </button>
-        <button
-          v-for="p in presets"
-          :key="p.x"
-          :aria-pressed="role?.center?.[0] === p.x"
-          @click="update({ center: [p.x, role?.center?.[1] ?? 0.5] })"
-        >
-          {{ p.label }}
+          {{ numberAt(i) }}
         </button>
       </div>
       <div
-        v-if="role"
-        class="ground-mode"
+        v-if="preview"
+        class="projected-role"
       >
-        <label class="ground-toggle"
-          ><input
-            aria-label="使用透视站位"
-            type="checkbox"
-            :checked="!!activeFeet"
-            @change="setStanding(($event.target as HTMLInputElement).checked)"
-          />透视站位<small>平地站姿</small></label
-        >
-        <template v-if="plane && activeFeet">
-          <div class="ground-size">
-            <label
-              >身高 cm<input
-                type="number"
-                min="30"
-                max="260"
-                :value="activeFeet.heightCm"
-                @change="measure('heightCm', $event)"
-            /></label>
-            <label
-              >脚底 %<input
-                type="number"
-                :min="Math.round(plane.horizon * 100) + 2"
-                max="100"
-                :value="Math.round(activeFeet.footY * 100)"
-                @change="measure('footY', $event)"
-            /></label>
-            <label
-              >机高 cm<input
-                type="number"
-                min="40"
-                max="400"
-                :value="plane.eyeCm"
-                @change="measure('eyeCm', $event)"
-            /></label>
-          </div>
-          <label class="ground-horizon"
-            >地平线<input
-              type="range"
-              min="0"
-              max="85"
-              step="1"
-              :value="plane.horizon * 100"
-              @input="
-                adjustGround({ horizon: ($event.target as HTMLInputElement).valueAsNumber / 100 })
-              "
-            /><output>{{ Math.round(plane.horizon * 100) }}%</output></label
-          >
-          <small>机高和地平线由本格所有站姿角色共用。坐姿或楼梯请用普通坐标。</small>
+        <div class="role-heading">
+          <strong :title="preview.placement?.actor.name">{{
+            preview.placement?.actor.name || '角色 ' + preview.slot
+          }}</strong>
+          <small class="readout">{{ readout }}</small>
+        </div>
+        <div v-if="preview.placement">
+          {{ preview.placement.horizontal }} · {{ preview.placement.layer }} ·
+          {{ preview.placement.orientation }}
+        </div>
+        <div v-else>沿用原配方的站位</div>
+        <small>{{
+          subjects[preview.slot - 1] ? '原配方的角色描述' : '站位图的角色特征或名称'
+        }}</small>
+        <p>{{ preview.prompt }}</p>
+        <template v-if="preview.action">
+          <small>附加的站位提示</small>
+          <p>{{ preview.action }}</p>
+        </template>
+        <template v-if="preview.negative">
+          <small>负向描述</small>
+          <p>{{ preview.negative }}</p>
         </template>
       </div>
-      <div
-        v-if="subjects.length === 2"
-        class="pair-layout"
-        role="group"
-        aria-label="双人站位"
-      >
-        <button
-          type="button"
-          title="分处左右两侧，视线平齐"
-          @click="pair('opposite')"
-        >
-          对置
-        </button>
-        <button
-          type="button"
-          title="保持左右关系，1 号在下、2 号在上"
-          @click="pair('stagger')"
-        >
-          上下错位
-        </button>
-        <button
-          type="button"
-          title="水平镜像两个坐标，角色顺序不变"
-          @click="pair('reverse')"
-        >
-          镜像站位
-        </button>
-      </div>
-      <label class="negative"
-        >负向描述
-        <input
-          :value="role?.negative ?? ''"
-          maxlength="2000"
+      <template v-else>
+        <div class="role-heading">
+          <label for="v5-role-prompt">{{
+            role ? '角色 ' + (selected + 1) + ' 描述' : '角色描述'
+          }}</label>
+          <button
+            v-if="role"
+            class="icon-button"
+            :aria-label="'删除角色 ' + (selected + 1)"
+            @click="remove"
+          >
+            <Trash2 :size="14" />
+          </button>
+        </div>
+        <textarea
+          id="v5-role-prompt"
+          ref="description"
+          :value="role?.prompt ?? ''"
+          rows="3"
+          maxlength="3000"
           spellcheck="false"
-          placeholder="可选"
-          @input="update({ negative: ($event.target as HTMLInputElement).value })"
+          placeholder="例如 girl, black hair, looking left"
+          @input="update({ prompt: ($event.target as HTMLTextAreaElement).value })"
         />
-      </label>
-      <div
-        v-if="subjects.length > 1"
-        class="role-actions"
-      >
-        <button @click="arrange">均匀排开</button>
-        <button
-          :disabled="!hasCoords"
-          @click="reset"
+        <div class="role-heading">
+          <strong>画面位置</strong><small class="readout">{{ readout }}</small>
+        </div>
+        <div
+          class="segmented"
+          role="group"
+          aria-label="水平站位"
         >
-          全部恢复自动
-        </button>
-      </div>
+          <button
+            :aria-pressed="!role?.center"
+            @click="role && autoPosition()"
+          >
+            自动
+          </button>
+          <button
+            v-for="p in presets"
+            :key="p.x"
+            :aria-pressed="role?.center?.[0] === p.x"
+            @click="update({ center: [p.x, role?.center?.[1] ?? 0.5] })"
+          >
+            {{ p.label }}
+          </button>
+        </div>
+        <div
+          v-if="role"
+          class="ground-mode"
+        >
+          <label class="ground-toggle"
+            ><input
+              aria-label="使用透视站位"
+              type="checkbox"
+              :checked="!!activeFeet"
+              @change="setStanding(($event.target as HTMLInputElement).checked)"
+            />透视站位<small>平地站姿</small></label
+          >
+          <template v-if="plane && activeFeet">
+            <div class="ground-size">
+              <label
+                >身高 cm<input
+                  type="number"
+                  min="30"
+                  max="260"
+                  :value="activeFeet.heightCm"
+                  @change="measure('heightCm', $event)"
+              /></label>
+              <label
+                >脚底 %<input
+                  type="number"
+                  :min="Math.round(plane.horizon * 100) + 2"
+                  max="100"
+                  :value="Math.round(activeFeet.footY * 100)"
+                  @change="measure('footY', $event)"
+              /></label>
+              <label
+                >机高 cm<input
+                  type="number"
+                  min="40"
+                  max="400"
+                  :value="plane.eyeCm"
+                  @change="measure('eyeCm', $event)"
+              /></label>
+            </div>
+            <label class="ground-horizon"
+              >地平线<input
+                type="range"
+                min="0"
+                max="85"
+                step="1"
+                :value="plane.horizon * 100"
+                @input="
+                  adjustGround({ horizon: ($event.target as HTMLInputElement).valueAsNumber / 100 })
+                "
+              /><output>{{ Math.round(plane.horizon * 100) }}%</output></label
+            >
+            <small>机高和地平线由本格所有站姿角色共用。坐姿或楼梯请用普通坐标。</small>
+          </template>
+        </div>
+        <div
+          v-if="subjects.length === 2"
+          class="pair-layout"
+          role="group"
+          aria-label="双人站位"
+        >
+          <button
+            type="button"
+            title="分处左右两侧，视线平齐"
+            @click="pair('opposite')"
+          >
+            对置
+          </button>
+          <button
+            type="button"
+            title="保持左右关系，1 号在下、2 号在上"
+            @click="pair('stagger')"
+          >
+            上下错位
+          </button>
+          <button
+            type="button"
+            title="水平镜像两个坐标，角色顺序不变"
+            @click="pair('reverse')"
+          >
+            镜像站位
+          </button>
+        </div>
+        <label class="negative"
+          >负向描述
+          <input
+            :value="role?.negative ?? ''"
+            maxlength="2000"
+            spellcheck="false"
+            placeholder="可选"
+            @input="update({ negative: ($event.target as HTMLInputElement).value })"
+          />
+        </label>
+        <div
+          v-if="subjects.length > 1"
+          class="role-actions"
+        >
+          <button @click="arrange">均匀排开</button>
+          <button
+            :disabled="!hasCoords"
+            @click="reset"
+          >
+            全部恢复自动
+          </button>
+        </div>
+      </template>
     </section>
   </div>
 </template>
@@ -652,6 +743,10 @@ function key(event: KeyboardEvent) {
   gap: 18px;
   color: var(--text);
   font-size: 12px;
+}
+
+.position-layout.linked {
+  height: calc(100% - 56px);
 }
 
 small,
@@ -854,6 +949,45 @@ small,
 
 .readout {
   font-size: 12px;
+}
+
+.projected {
+  cursor: default;
+
+  .subject-dot {
+    cursor: pointer;
+  }
+}
+
+.manual-note,
+.projected-role {
+  line-height: 1.6;
+}
+
+.projected-role {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+
+  strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .readout {
+    flex: none;
+  }
+
+  > small {
+    display: block;
+    margin-top: 12px;
+  }
+
+  p {
+    margin: 4px 0;
+    white-space: pre-wrap;
+  }
 }
 
 .ground-mode {

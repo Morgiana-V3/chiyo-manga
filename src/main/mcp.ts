@@ -1,6 +1,19 @@
 import { version } from '../../package.json'
 import { findGuides, guideGroups, guideReference } from '../shared/comic-guides'
+import {
+  comicCategories,
+  findComicSkills,
+  relatedSkills,
+  skillMarkdown,
+} from '../shared/comic-skills'
 import { guideIllustrations } from './guide-illustrations'
+import {
+  isSceneTool,
+  readOnlySceneTools,
+  runSceneTool,
+  sceneDescriptions,
+  sceneSchemas,
+} from './scene-tools'
 import { renderRegionMask } from './region-mask'
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
@@ -16,6 +29,7 @@ import { viewSchema, canvasDragSchema, type CanvasDrag, type ViewOptions } from 
 
 const exportPngSchema = z.object({ path: z.string().min(1), expected_revision: z.number().int() })
 const schemas = {
+  ...sceneSchemas,
   chiyo_export_mask: z.object({
     layer_id: z.string().uuid(),
     region_id: z.string().uuid(),
@@ -30,6 +44,13 @@ const schemas = {
   }),
   chiyo_close_window: z.object({ expected_revision: z.number().int() }),
   chiyo_get_context: z.object({}),
+  chiyo_comic_skills: z.object({
+    query: z.string().max(160).default(''),
+    category: z.enum(comicCategories.map(({ name }) => name)).optional(),
+    topic: z.string().max(60).optional(),
+    offset: z.number().int().nonnegative().default(0),
+    limit: z.number().int().min(1).max(40).default(10),
+  }),
   chiyo_comic_guides: z.object({
     query: z.string().max(160).default(''),
     group: z.enum(guideGroups).optional(),
@@ -67,6 +88,7 @@ const schemas = {
   }),
 }
 const descriptions: Record<keyof typeof schemas, string> = {
+  ...sceneDescriptions,
   chiyo_export_mask:
     '导出指定画稿选区的真实原图尺寸黑白 PNG 蒙版（白色修改，黑色保留），不覆盖已有文件。',
   chiyo_canvas_drag:
@@ -79,6 +101,8 @@ const descriptions: Record<keyof typeof schemas, string> = {
   chiyo_export_page:
     '将当前页面按实际像素尺寸和 DPI 导出 PNG，与人工导出共用渲染。提供绝对 .png 路径；不覆盖已有文件。',
   chiyo_get_operation: '按操作编号读取编辑回执或生成记录。未知结果先查询，禁止盲目重试。',
+  chiyo_comic_skills:
+    '只读检索漫画技巧。空查询返回主题目录及首批摘要，可按分类、专题、关键词或条目 ID 查找。唯一命中时附 Markdown 全文和关联条目 ID。',
   chiyo_comic_guides:
     '只读查询漫画制作指南，按关键词或条目 ID 搜索。返回检查步骤、适用条件和改法。需要对照图时用唯一 ID 并设 images 为 true。示例不代表当前工程。',
   chiyo_get_context:
@@ -156,7 +180,9 @@ export async function startMcp(
             inputSchema: z.toJSONSchema(schema),
             annotations: {
               readOnlyHint: [
+                ...readOnlySceneTools,
                 'chiyo_get_context',
+                'chiyo_comic_skills',
                 'chiyo_comic_guides',
                 'chiyo_view_image',
                 'chiyo_view_workspace',
@@ -172,7 +198,7 @@ export async function startMcp(
           if (!schema) {
             throw new Error('未知工具')
           }
-          schema.parse(rpc.params?.arguments ?? {})
+          if (!isSceneTool(name)) schema.parse(rpc.params?.arguments ?? {})
           const args = rpc.params?.arguments ?? {}
           if (
             store.editing &&
@@ -192,7 +218,9 @@ export async function startMcp(
             throw new Error('用户正在输入或拖动画布，请等待编辑结束后读取新上下文')
           }
           let output: unknown
-          if (name === 'chiyo_export_mask') {
+          if (isSceneTool(name)) {
+            result = await runSceneTool(store, name, args, show)
+          } else if (name === 'chiyo_export_mask') {
             const parsed = schemas.chiyo_export_mask.parse(args)
             if (store.busy || parsed.expected_revision !== store.project.revision)
               throw new Error('页面已经变化')
@@ -286,6 +314,27 @@ export async function startMcp(
               store.project.generations.find((entry) => entry.id === id) ?? { status: 'not_found' }
           } else if (name === 'chiyo_get_context') {
             output = store.state()
+          } else if (name === 'chiyo_comic_skills') {
+            const { query, category, topic, offset, limit } = schemas.chiyo_comic_skills.parse(args)
+            const skills = findComicSkills(query, category, topic)
+            output = {
+              categories: comicCategories,
+              total: skills.length,
+              items: skills.slice(offset, offset + limit).map((skill) => ({
+                id: skill.id,
+                name: skill.name,
+                category: skill.category,
+                topic: skill.topic,
+                summary: skill.summary,
+                kind: skill.kind,
+                ...(skills.length === 1
+                  ? {
+                      markdown: skillMarkdown(skill),
+                      related: relatedSkills(skill).map((item) => item.id),
+                    }
+                  : {}),
+              })),
+            }
           } else if (name === 'chiyo_comic_guides') {
             const { query, group, limit, images } = schemas.chiyo_comic_guides.parse(args)
             const guides = findGuides(query, group)
