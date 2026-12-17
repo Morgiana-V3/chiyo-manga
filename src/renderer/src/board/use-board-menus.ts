@@ -2,6 +2,7 @@ import {
   AtSign,
   MapPin,
   StickyNote,
+  ClipboardCheck,
   Camera,
   StepForward,
   Unlink,
@@ -114,6 +115,12 @@ export function useBoardMenus(
           { label: '图片', icon: ImageIcon, disabled, run: () => commands.addEmptyImage(point) },
           { label: '站位图', icon: MapPin, disabled, run: () => commands.addBlocking(point) },
           { label: '3D 镜头', icon: Camera, disabled, run: () => commands.addCamera(point) },
+          {
+            label: '验收单',
+            icon: ClipboardCheck,
+            disabled,
+            run: () => commands.addReview(undefined, point),
+          },
           {
             label: '构图',
             icon: PanelsTopLeft,
@@ -365,6 +372,13 @@ export function useBoardMenus(
                 }),
             })
           }
+        } else if (item.kind === 'review') {
+          entries.push({
+            label: '定位验收构图',
+            icon: ClipboardCheck,
+            disabled: !item.review.pageId,
+            run: () => openItem(item, false),
+          })
         } else if (item.kind === 'portal') {
           entries.push(
             {
@@ -433,6 +447,13 @@ export function useBoardMenus(
         disabled,
         run: () => commands.addNote(item),
       })
+      if (item.kind === 'page')
+        entries.push({
+          label: '页面验收',
+          icon: ClipboardCheck,
+          disabled,
+          run: () => commands.addReview(item),
+        })
     }
     entries.push({
       label: '图层顺序',

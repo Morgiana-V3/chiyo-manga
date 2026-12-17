@@ -25,6 +25,8 @@ import {
   type BoardElement as CanvasItem,
 } from '../shared/board'
 import { canvasActions, operation } from './workspace-operations'
+import { reviewInfo, reviewImages } from './review-inspection'
+import { reviewCriteria } from '../shared/page-review'
 import { cameraInspection, cameraPng, inspectShot } from './scene-inspection'
 import type { Project } from '../shared/model'
 import {
@@ -76,7 +78,7 @@ function boardItems(project: Project, boardId?: string): CanvasItem[] {
   return board?.items ?? []
 }
 
-function summarize(item: CanvasItem, project: Project) {
+function summarize(item: CanvasItem, project: Project, boardId?: string) {
   const common = {
     id: item.id,
     kind: item.kind,
@@ -102,6 +104,16 @@ function summarize(item: CanvasItem, project: Project) {
       runAssetIds: item.runAssetIds,
       displayedAssetId: item.displayedAssetId,
       targetPanel: item.targetPanel,
+    }
+  }
+  if (item.kind === 'review') {
+    const info = reviewInfo(project, boardId, item)
+    return {
+      ...common,
+      title: item.title ?? '验收单',
+      locked: !!item.locked,
+      ...info,
+      checks: info.checks.map(({ key, status, reason, by }) => ({ key, status, reason, by })),
     }
   }
   if (item.kind === 'camera') {
@@ -225,7 +237,7 @@ async function renderPreview(
   renderPage?: WorkspaceAgentOptions['renderPage'],
 ): Promise<ImagePart | undefined> {
   if (item.kind === 'camera') return shotImage(cameraScene(project, item))
-  if (item.kind === 'portal' || item.kind === 'blocking') return
+  if (item.kind === 'portal' || item.kind === 'blocking' || item.kind === 'review') return
   if (item.kind === 'text') {
     return undefined
   }
@@ -274,11 +286,36 @@ async function inspection(
   renderPage?: WorkspaceAgentOptions['renderPage'],
   shots: z.infer<typeof cameraInspection>[] = [],
   boardId?: string,
+  inspectedPages = new Set<string>(),
 ): Promise<ChatMessage> {
   const content: (TextPart | ImagePart)[] = [
     { type: 'text', text: '以下为当前画布元素的附加资料。' },
   ]
   for (const item of items) {
+    if (item.kind === 'review') {
+      const info = reviewInfo(project, boardId, item)
+      content.push({ type: 'text', text: JSON.stringify({ id: item.id, ...info }) })
+      if (!info.linked || !renderPage) {
+        content.push({ type: 'text', text: '未获取验收构图，不能给出通过或打回结论。' })
+        continue
+      }
+      try {
+        const frames = await reviewImages(project, item, boardId, renderPage)
+        for (const frame of frames) {
+          content.push(
+            { type: 'text', text: JSON.stringify(frame.meta) },
+            {
+              type: 'image_url',
+              image_url: { url: 'data:image/png;base64,' + frame.data, detail: 'auto' },
+            },
+          )
+          if (frame.meta.role === 'current') inspectedPages.add(frame.meta.pageId)
+        }
+      } catch {
+        content.push({ type: 'text', text: '验收实图读取失败，请保留未审并说明缺少资料。' })
+      }
+      continue
+    }
     const source =
       item.kind === 'portal' && item.target.itemId
         ? resolvePortal(project, item.target)?.item
@@ -293,13 +330,14 @@ async function inspection(
     content.push({
       type: 'text',
       text: JSON.stringify({
-        item: summarize(item, project),
+        item: summarize(item, project, boardId),
         linkedReference: source ? summarize(source, project) : undefined,
         layers,
         hasPreview: !!preview,
       }),
     })
     if (preview) {
+      if (item.kind === 'page') inspectedPages.add(item.pageId)
       content.push(preview)
     }
   }
@@ -535,6 +573,9 @@ const systemPrompt = [
   '{"type":"update","id":"…","patch":{"x":0,"y":0,"width":320,"height":180,"title":"…","text":"…"}}（text 仅适用于文字元素）',
   '{"type":"remove","id":"…"}（从当前画布移出）；{"type":"duplicate","id":"…","x":0,"y":0}（图片或文字）。',
   '{"type":"text","text":"…","title":"…","x":0,"y":0,"width":320,"height":180}（除 text 外字段均可省略）。',
+  '验收单 review 绑定具体构图版本。明确要求建单用 review.create {sourceCardId:构图卡片ID,title?,ref?}，填写验收单用 review.update {id:验收单ID或批内ref,sourceCardId?,checks:[{key,status,reason?}]}。sourceCardId 仅用于关联空白单。status 取 pass 通过、pending 未审、reject 打回。只提交变化项，已有人工结论不变。',
+  '审稿时先用 inspect:[验收单ID] 看已关联的实图，标注 previous、current、next，按阅读方向对照相邻页，结论只写给 current。已经随请求给出实图时直接检查。资料不足保留未审。只在作者明确要求填写时提交结果。打回必填 reason，说明具体格号、哪里断了、怎么改、改后怎样算通过。不要为故意跳切、无字页或画风选择机械打回。',
+  '验收标准：' + reviewCriteria.map((row) => row.key + ' ' + row.label + ' ' + row.hint).join(' '),
   '要求在画布记录修改意见时，用 {"type":"note.add","id":"构图元素ID","panelRefOrId":"画格ID","title":"问题","text":"哪一步读不懂、改法和验收方式"}，整页意见省略 panelRefOrId。定位到具体版本，先看已有备注，同一问题用 update 改正文。',
   '按用户要求用 {"type":"note.status","id":"备注元素ID","done":true} 标为已处理，false 恢复待修改。提出建议或新增备选后仍保留待修改状态。',
   '{"type":"layer-add","id":"构图元素ID","kind":"text|balloon|panel|group|image","values":{"text":"…","x":0,"y":0,"width":320,"height":180},"imageId":"当前画布图片元素ID"}。',
@@ -642,22 +683,25 @@ export class WorkspaceAgent {
       throw new Error('部分 AI 上下文已不在当前画布，请重新选择')
     }
     const referenced = context.filter((item) => item !== undefined)
-    const visual = referenced.length
-      ? referenced
-      : items
-          .filter(
-            (item) =>
-              item.kind !== 'text' &&
-              item.kind !== 'portal' &&
-              item.kind !== 'blocking' &&
-              item.kind !== 'camera' &&
-              item.id !== selectedId,
-          )
-          .slice(0, 3)
+    const visual =
+      referenced.length || selected?.kind === 'review'
+        ? referenced
+        : items
+            .filter(
+              (item) =>
+                item.kind !== 'text' &&
+                item.kind !== 'portal' &&
+                item.kind !== 'blocking' &&
+                item.kind !== 'camera' &&
+                item.kind !== 'review' &&
+                item.id !== selectedId,
+            )
+            .slice(0, 3)
     if (!referenced.length && selected) {
       visual.unshift(selected)
     }
     const seen = new Set(visual.map((item) => item.id))
+    const inspectedPages = new Set<string>()
     const skillInstructions = (request.skills ?? []).map(
       ({ name, prompt }) => `技能「${name}」\n${prompt}`,
     )
@@ -680,10 +724,18 @@ export class WorkspaceAgent {
             name: findCanvasBoard(project, boardId)?.name ?? '画布 1',
             selection: selected?.id,
             context: referenced.map((item) => item.id),
-            items: items.map((item) => summarize(item, project)),
+            items: items.map((item) => summarize(item, project, boardId)),
           }),
       },
-      await inspection(visual, this.store, project, this.options.renderPage),
+      await inspection(
+        visual,
+        this.store,
+        project,
+        this.options.renderPage,
+        [],
+        boardId,
+        inspectedPages,
+      ),
       ...(await Promise.all(
         request.messages.map((message, index) =>
           conversationMessage(
@@ -732,7 +784,15 @@ export class WorkspaceAgent {
         }
         messages.push({ role: 'assistant', content: JSON.stringify(answer) })
         messages.push(
-          await inspection(toInspect, this.store, current, this.options.renderPage, shots, boardId),
+          await inspection(
+            toInspect,
+            this.store,
+            current,
+            this.options.renderPage,
+            shots,
+            boardId,
+            inspectedPages,
+          ),
         )
         messages.push({
           role: 'user',
@@ -748,7 +808,7 @@ export class WorkspaceAgent {
         if (this.store.editing) {
           throw new Error('正在手动编辑，请结束后再让 AI 修改画布')
         }
-        const actions = canvasActions(current, answer.operations, boardId)
+        const actions = canvasActions(current, answer.operations, boardId, inspectedPages)
         if (actions.length) {
           this.store.execute(
             { type: 'board.edit', boardId, actions },

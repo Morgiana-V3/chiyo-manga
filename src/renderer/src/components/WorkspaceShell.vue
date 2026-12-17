@@ -9,6 +9,8 @@ import {
   ImagePlus,
   MapPin,
   Camera,
+  ClipboardCheck,
+  StickyNote,
   Type,
 } from 'lucide-vue-next'
 import GptBlossom from '../board/GptBlossom.vue'
@@ -52,11 +54,13 @@ const armedTool = ref<PlacementKind>()
 const creationTools = [
   { kind: 'composition', label: '添加构图', icon: PanelsTopLeft },
   { kind: 'text', label: '添加文字', icon: Type },
+  { kind: 'note', label: '添加备注', icon: StickyNote },
   { kind: 'image', label: '添加图片', icon: ImagePlus },
   { kind: 'blocking', label: '添加站位图', icon: MapPin },
   { kind: 'camera', label: '添加 3D 镜头', icon: Camera },
   { kind: 'gpt-image', label: 'GPT 生图', icon: GptBlossom },
   { kind: 'nai-v5', label: 'V5 生图', icon: NovelAiQuill },
+  { kind: 'review', label: '添加验收单', icon: ClipboardCheck },
   { kind: 'portal', label: '联动', icon: SquareArrowOutUpRight },
   { kind: 'group', label: '绘制分组', icon: Group },
 ] as const
@@ -260,6 +264,14 @@ async function quoteToAi(ids: string[]): Promise<void> {
   }
 }
 
+async function reviewWithAi(id: string) {
+  const key = canvasKey.value
+  await quoteToAi([id])
+  if (key === canvasKey.value && agentRef.value && !agentRef.value.isRunning)
+    quotePrompt(
+      '请看这张验收单关联的实际构图，对照前后页逐项验收，填写未审项。打回时写明格号、问题、改法和复核标准。证据不足保留未审，保留人工结论，仅更新验收单。',
+    )
+}
 async function quoteTechnique(id: string) {
   const key = canvasKey.value
   revealAgent()
@@ -310,6 +322,10 @@ watch(
     )
       return
     compositionLocation.value = undefined
+    if (target.linkedPortals) {
+      await canvas.focusSequence([target.itemId, ...target.linkedPortals])
+      return
+    }
     if (target.focusCard) {
       canvas.focusElement(target.itemId)
       return
@@ -475,6 +491,7 @@ defineExpose({
         @select="selectItem"
         @select-many="selectedIds = $event"
         @quote-to-ai="quoteToAi"
+        @review-ai="reviewWithAi"
         @quote-prompt="quotePrompt"
         @placement="armedTool = $event"
         @browse-assets="browseAssets"
@@ -573,7 +590,7 @@ defineExpose({
   box-shadow: 0 6px 20px #0004;
 }
 
-@media (height <= 700px) {
+@media (height <= 780px) {
   .canvas-rail {
     max-height: calc(100% - 136px);
     overflow-y: auto;
@@ -583,6 +600,7 @@ defineExpose({
 
 .rail-button {
   position: relative;
+  flex-shrink: 0;
   width: 36px;
   height: 35px;
   padding: 0;

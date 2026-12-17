@@ -9,6 +9,7 @@ import {
   type BoardGroup,
 } from './board'
 import type { Action, Project } from './model'
+import { reviewSize } from './page-review'
 import { fitPortalBounds, portalMedia, resolvePortal } from './board-portals'
 
 type Bounds = Pick<BoardElement, 'x' | 'y' | 'width' | 'height'>
@@ -74,6 +75,7 @@ export function editGroup(board: Board, edit: GroupEdit) {
 
 function cardBounds(project: Project, item: BoardElement): Bounds {
   if (item.kind === 'text' || item.kind === 'camera') return item
+  if (item.kind === 'review') return fitAspect(item, reviewSize.width / reviewSize.height)
   if (item.kind === 'blocking') return fitAspect(item, 1)
   if (item.kind === 'portal')
     return fitPortalBounds(item, portalMedia(resolvePortal(project, item.target)))

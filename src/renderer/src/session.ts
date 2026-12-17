@@ -191,6 +191,7 @@ export const compositionLocation = ref<{
   layerId?: string
   focusCard?: boolean
   companionId?: string
+  linkedPortals?: [string, string]
   openTechniques?: boolean
 }>()
 export function locateAnnotationCard(itemId: string) {
@@ -368,21 +369,24 @@ export function unpinReference(): void {
 
 watch(
   documentKey,
-  () => {
+  (_current, previous) => {
     const projectId = state.value?.project.id
     if (!projectId || !state.value) {
       return
     }
-    readerOpen.value = false
-    readerBookmark.value = undefined
     pendingTechnique.value = undefined
     boardDeletion.value = undefined
     requestedStoryBatch.value = undefined
+    compositionLocation.value = undefined
+    // A sync invalidates stale edits, not the reader, tabs or current camera.
+    // Existing tab watchers below handle removed boards and references.
+    if (previous === projectId + ':' + state.value.syncedFromSession) return
+    readerOpen.value = false
+    readerBookmark.value = undefined
     overviewMode.value =
       state.value.project.pages.length > 1 || state.value.project.board?.homePageId
         ? 'manuscript'
         : 'boards'
-    compositionLocation.value = undefined
     openedTabs.value = []
     const saved = localStorage.getItem(boardPreferenceKey)
     const prefix = `${projectId}:`

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BoardReviewCard from './BoardReviewCard.vue'
 import BoardNoteBar from './BoardNoteBar.vue'
 import BoardToolIcons from './BoardToolIcons.vue'
 import PortalPreview from './PortalPreview.vue'
@@ -14,6 +15,7 @@ import {
   StickyNote,
   MapPin,
   Camera,
+  ClipboardCheck,
   UnlockKeyhole,
   ImageUp,
   Image as ImageIcon,
@@ -60,6 +62,7 @@ const emit = defineEmits<{
   open: [focus: boolean]
   select: []
   locateNote: []
+  reviewAi: []
   close: []
   toggleLock: []
   wire: [event: PointerEvent, port: WirePort]
@@ -108,6 +111,7 @@ const icons = {
   page: PanelsTopLeft,
   blocking: MapPin,
   camera: Camera,
+  review: ClipboardCheck,
 }
 const activeActor = ref<number>()
 const previous = computed(() => {
@@ -398,6 +402,16 @@ defineExpose({ startEditing, placeAsset, hoverAsset, activeActor, updateBlocking
           <small>或拖入本地文件 / 素材</small>
         </div>
       </template>
+      <BoardReviewCard
+        v-else-if="item.kind === 'review'"
+        :card="item"
+        :width="bounds.width"
+        :board-id="boardId"
+        :interactive="resizable"
+        @locate="emit('locateNote')"
+        @ask="emit('reviewAi')"
+        @select="emit('select')"
+      />
       <CameraCardView
         v-else-if="item.kind === 'camera'"
         :card="item"

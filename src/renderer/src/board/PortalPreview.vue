@@ -8,6 +8,7 @@ import ReferenceCropPreview from '../components/ReferenceCropPreview.vue'
 import BlockingMap from './BlockingMap.vue'
 import CameraPreview from './CameraPreview.vue'
 import { cameraScene } from '../../../shared/board'
+import { reviewSummary, reviewRows } from '../../../shared/page-review'
 const props = defineProps<{ target: PortalTarget; compact?: boolean }>()
 const source = computed(() => state.value && resolvePortal(state.value.project, props.target))
 const view = computed(() =>
@@ -46,6 +47,14 @@ const view = computed(() =>
         v-else-if="source.item?.kind === 'blocking'"
         :layout="source.item.layout"
       />
+      <p v-else-if="source.item?.kind === 'review'">
+        {{ reviewSummary(source.item.review) }}<br />{{
+          reviewRows(source.item.review)
+            .filter((c) => c.reason)
+            .map((c) => c.label + ' · ' + c.reason)
+            .join(' / ')
+        }}
+      </p>
       <p v-else-if="source.item?.kind === 'text'">{{ source.item.text || '空文字节点' }}</p>
       <p v-else-if="source.item && 'recipe' in source.item">
         {{ source.item.recipe.prompt || '尚未出图' }}

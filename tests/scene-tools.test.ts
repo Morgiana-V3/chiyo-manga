@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import sharp from 'sharp'
 import { startMcp } from '../src/main/mcp'
+import { createProject, makeLayer } from '../src/shared/model'
 import { ProjectStore } from '../src/main/project-store'
 import { findCanvasBoard, isGenerationCard, cameraScene } from '../src/shared/board'
 import { renderStudio } from '../src/shared/camera-render'
@@ -18,7 +19,7 @@ const actors = [
 ]
 const table = { id: 1, kind: 'table', x: 0.4, y: 0.46, width: 0.2, height: 0.12 }
 
-async function host(t: TestContext) {
+async function host(t: TestContext, renderPage?: (id?: string) => Promise<string>) {
   const root = await mkdtemp(join(tmpdir(), 'chiyo-scene-rpc-'))
   const runtime = { root, dataDirectory: root, mode: 'test' as const, mcpConfig: '' }
   const store = new ProjectStore(root, runtime)
@@ -32,7 +33,7 @@ async function host(t: TestContext) {
     () => {
       shown++
     },
-    forbidden,
+    renderPage ?? forbidden,
     forbidden,
     forbidden,
     forbidden,
@@ -68,6 +69,121 @@ async function host(t: TestContext) {
   const execute = (action: unknown) => store.execute(action, store.project.revision, randomUUID())
   return { store, call, meta, write, execute, rpc, shown: () => shown, root, runtime }
 }
+
+test('MCP 验收单支持按书稿逐版取图、幂等写入、保护人工意见和保存重开', async (t) => {
+  const colors = new Map<string, string>()
+  const seen: string[] = []
+  let duringRender: (() => void) | undefined
+  const { store, rpc, call, execute, meta, root } = await host(t, async (pageId) => {
+    assert.ok(pageId)
+    seen.push(pageId)
+    duringRender?.()
+    const png = await sharp({
+      create: { width: 700, height: 1050, channels: 3, background: colors.get(pageId) ?? 'white' },
+    })
+      .png()
+      .toBuffer()
+    return 'data:image/png;base64,' + png.toString('base64')
+  })
+  const { tools } = await rpc()
+  for (const name of ['list', 'inspect', 'create', 'update']) {
+    const tool = tools.find((entry: { name: string }) => entry.name === 'chiyo_review_' + name)
+    assert.equal(tool.annotations.readOnlyHint, ['list', 'inspect'].includes(name))
+  }
+  const previous = store.project.activePageId
+  const current = createProject().pages[0]
+  const next = createProject().pages[0]
+  const draft = {
+    ...createProject().pages[0],
+    name: '未采用的镜头',
+    layers: [makeLayer('panel'), makeLayer('text', { text: '等等！' })],
+  }
+  const sourceCardId = randomUUID()
+  const board_id = randomUUID()
+  execute({ type: 'board.add', id: board_id, name: '第二页' })
+  execute({ type: 'page.add', page: current })
+  execute({ type: 'page.add', page: next })
+  execute({
+    type: 'page.add',
+    page: draft,
+    draftOf: current.id,
+    boardPlacement: { boardId: board_id, id: sourceCardId, x: 0, y: 0, width: 200, height: 300 },
+  })
+  const start = await call('review_list', {})
+  assert.deepEqual(
+    start.pages.map((p: { pageId: string }) => p.pageId),
+    [previous, current.id, draft.id, next.id],
+  )
+  assert.equal(start.pages[2].number, 2)
+  assert.equal(start.pages[2].cards[0].reviews.length, 0)
+  assert.equal((await call('review_list', { board_id: null })).pages.length, 0)
+  assert.ok((await rpc('review_create', { sourceCardId, ...meta() })).isError)
+  const creation = { sourceCardId, board_id, ...meta() }
+  const { id, progress } = await call('review_create', creation)
+  assert.equal(progress.pending, 5)
+  assert.equal((await call('review_create', creation)).id, id)
+  const scoped = await call('review_list', { board_id })
+  assert.equal(scoped.pages.length, 1)
+  assert.equal(scoped.pages[0].cards[0].reviews[0].id, id)
+  colors.set(draft.id, '#ff0000')
+  const revision = store.project.revision
+  const { content } = await rpc('review_inspect', { id, board_id })
+  const report = JSON.parse(content[0].text)
+  assert.equal(report.revision, revision)
+  assert.deepEqual(seen, [previous, draft.id, next.id])
+  assert.equal(report.pages[1].role, 'current')
+  assert.equal(report.pages[1].panels[0].index, 1)
+  assert.equal(report.pages[1].lettering[0].text, '等等！')
+  assert.equal(report.pages[0].height, 960)
+  assert.equal(report.pages[1].height, 1050)
+  assert.equal(content.length, 4)
+  assert.equal(content[2].mimeType, 'image/png')
+  const sample = await sharp(Buffer.from(content[2].data, 'base64')).raw().toBuffer()
+  assert.deepEqual([...sample.subarray(0, 3)], [255, 0, 0])
+  assert.equal(store.project.revision, revision)
+  const result = {
+    id,
+    board_id,
+    ...meta(),
+    checks: [
+      { key: 'action', status: 'reject', reason: '第三格缺过渡' },
+      { key: 'story', status: 'pass' },
+    ],
+  }
+  const receipt = await call('review_update', result)
+  assert.equal(receipt.node.review.checks.action.by, 'ai')
+  assert.equal((await call('review_update', result)).replayed, true)
+  assert.ok((await rpc('review_update', { ...result, operation_id: randomUUID() })).isError)
+  execute({
+    type: 'board.item.update',
+    id,
+    boardId: board_id,
+    patch: { review: { checks: [{ key: 'action', status: 'reject', reason: '改成右手接票' }] } },
+  })
+  assert.match((await rpc('review_update', { ...result, ...meta() })).content[0].text, /人工结论/)
+  const file = join(root, '[验收] 本页.chiyo')
+  store.save(file)
+  store.open(file)
+  const restored = await call('review_inspect', { board_id, id: sourceCardId })
+  assert.equal(
+    restored.reviews[0].checks.find((c: { key: string }) => c.key === 'action').reason,
+    '改成右手接票',
+  )
+  assert.equal(restored.reviews[0].progress.pass, 1)
+  store.updateCurrent((draftProject) => {
+    const changed = draftProject.pages.find((p) => p.id === draft.id)!
+    changed.layers.push(makeLayer('panel'))
+    return true
+  }, true)
+  const changed = await call('review_inspect', { board_id, id })
+  assert.equal(changed.reviews[0].progress.pass, 0)
+  assert.equal(changed.reviews[0].progress.reject, 1)
+  duringRender = () => {
+    duringRender = undefined
+    execute({ type: 'project.rename', name: '已改稿' })
+  }
+  assert.match((await rpc('review_inspect', { id, board_id })).content[0].text, /工程已变化/)
+})
 
 test('MCP 发现七个独立工具，读操作不要求写入凭据，生成图与节点使用相同像素', async (t) => {
   const { rpc, store, write, shown } = await host(t)

@@ -8,6 +8,7 @@ import {
   type BlockingLayout,
   type BlockingLink,
 } from '../../../shared/scene-blocking'
+import { reviewSize } from '../../../shared/page-review'
 import { duplicateVariant } from '../../../shared/page-variants'
 import { boardSlot, initialSheet, pageSlot } from '../../../shared/page-workspaces'
 import {
@@ -37,6 +38,7 @@ import {
   blockingSize,
   lensSize,
   emptyImageSize,
+  noteSize,
   textSize,
   type CanvasItem,
   type BoardItems,
@@ -238,16 +240,68 @@ export function useBoardCommands(
     }
   }
 
+  async function addReview(source?: CanvasItem, point?: Point) {
+    if (state.value?.busy) return
+    const pageId = source?.kind === 'page' ? source.pageId : undefined
+    const near = source && displayBounds(source)
+    const existing =
+      pageId && items.value.find((i) => i.kind === 'review' && i.review.pageId === pageId)
+    if (existing) {
+      setSelection([existing.id])
+      const bounds = displayBounds(existing)
+      const pair = near && enclosingBox([near, bounds])
+      const together =
+        near &&
+        pair &&
+        pair.width <= near.width + bounds.width + 240 &&
+        pair.height <= Math.max(near.height, bounds.height) * 1.5
+      camera.focusBox(together ? pair : bounds, 64, 1.2)
+      return
+    }
+    const id = crypto.randomUUID()
+    let [x, y] = point ?? insertionPoint()
+    if (near) {
+      const { offsetX, offsetY } = pasteOffset(
+        [{ x: 0, y: 0, ...reviewSize }],
+        items.value.map((item) => {
+          const b = displayBounds(item)
+          return { x: b.x - 26, y: b.y - 48, width: b.width + 52, height: b.height + 96 }
+        }),
+        near.x + near.width + 56,
+        near.y,
+      )
+      x = offsetX
+      y = offsetY
+    }
+    await execute({
+      type: 'board.item.add',
+      boardId,
+      item: {
+        id,
+        kind: 'review',
+        title: '验收单',
+        review: { pageId },
+        x: limitCoordinate(x),
+        y: limitCoordinate(y),
+        ...reviewSize,
+        z: nextZ(),
+      },
+    })
+    const added = items.value.find((item) => item.id === id)
+    if (!added) return
+    setSelection([id])
+    if (near) camera.focusBox(enclosingBox([near, added])!, 56, 1.2)
+  }
+
   async function addNote(source?: CanvasItem, point?: Point) {
     if (state.value?.busy) return
     const pageId = source?.kind === 'page' ? source.pageId : undefined
     const pageTarget = pageId ? { pageId } : undefined
     const target = source && 'recipe' in source ? source.targetPanel : pageTarget
-    const size = { width: 324, height: 196 }
     const near = source && displayBounds(source)
     const [x, y] = point ?? (near ? [near.x + near.width + 56, near.y] : insertionPoint())
     const { offsetX, offsetY } = pasteOffset(
-      [{ x: 0, y: 0, ...size }],
+      [{ x: 0, y: 0, ...noteSize }],
       items.value.map((i) => {
         const box = displayBounds(i)
         return { x: box.x - 32, y: box.y - 58, width: box.width + 64, height: box.height + 116 }
@@ -267,7 +321,7 @@ export function useBoardCommands(
         note: { done: false, target },
         x: limitCoordinate(offsetX),
         y: limitCoordinate(offsetY),
-        ...size,
+        ...noteSize,
         z: nextZ(),
       },
     })
@@ -380,7 +434,7 @@ export function useBoardCommands(
     }
     const pageCount = entries.filter((entry) => entry.kind === 'page').length
     if ((project.value?.pages.length ?? 0) + pageCount > maxPageVersions) {
-      notice.value = '工程最多保留 300 个页面版本'
+      notice.value = `工程最多保留 ${maxPageVersions} 个页面版本`
       return
     }
     if ((board.value?.items.length ?? 0) + entries.length > 300) {
@@ -411,6 +465,7 @@ export function useBoardCommands(
     }))
     const planIds = new Map(entries.map((item, index) => [item.id, copies[index].id]))
     for (const copy of copies) {
+      if (copy.kind === 'review') copy.review = {}
       if (copy.kind === 'blocking' || copy.kind === 'camera' || 'recipe' in copy) {
         const link = copy.kind === 'blocking' ? copy.previous : copy.blocking
         if (link && 'sourceCardId' in link) {
@@ -519,6 +574,18 @@ export function useBoardCommands(
   ): Promise<void> {
     if (kind === 'text') {
       await addText(point)
+    } else if (kind === 'note') {
+      const source = [...items.value].reverse().find((item) => {
+        const { x, y, width, height } = displayBounds(item)
+        return point[0] >= x && point[0] <= x + width && point[1] >= y && point[1] <= y + height
+      })
+      if (source && (source.kind === 'page' || ('recipe' in source && source.targetPanel))) {
+        await addNote(source)
+      } else {
+        await addNote(undefined, point)
+      }
+    } else if (kind === 'review') {
+      await addReview(undefined, point)
     } else if (kind === 'blocking') {
       await addBlocking(point)
     } else if (kind === 'camera') {
@@ -962,6 +1029,7 @@ export function useBoardCommands(
     addComposition,
     addText,
     addNote,
+    addReview,
     placeElement,
     importImages,
     copyItems,

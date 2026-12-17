@@ -37,7 +37,8 @@ export type WorkspaceAgentReference = {
   type: 'ref'
   id: string
   name: string
-  kind: 'image' | 'page' | 'text' | 'nai-v5' | 'gpt-image' | 'portal' | 'blocking' | 'camera'
+  kind:
+    'image' | 'page' | 'text' | 'nai-v5' | 'gpt-image' | 'portal' | 'blocking' | 'camera' | 'review'
   thumbnailUrl?: string
 }
 export type WorkspaceAgentChip =

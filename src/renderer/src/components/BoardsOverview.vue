@@ -39,6 +39,7 @@ const sections = [
   { id: 'boards', label: '画布', icon: Frame },
   { id: 'library', label: '资料库', icon: Library },
 ] as const
+import { reviewRows, reviewProgress, reviewLabels } from '../../../shared/page-review'
 const search = ref('')
 const overview = ref<HTMLElement>()
 watch(overviewMode, () => overview.value?.scrollTo(0, 0))
@@ -46,6 +47,7 @@ const selectedGroup = ref<string | null>()
 const labels = {
   blocking: '站位图',
   camera: '3D 镜头',
+  review: '验收单',
   portal: '联动',
   page: '构图',
   'nai-v5': 'V5 生图',
@@ -56,8 +58,16 @@ const labels = {
 function summarize(items: BoardElement[]) {
   let pending = 0
   let done = 0
+  const stats = { pass: 0, pending: 0, reject: 0 }
+  let unlinked = 0
+  const pages = new Set(items.flatMap((i) => (i.kind === 'page' ? [i.pageId] : [])))
   const counts = new Map<BoardElement['kind'], number>()
   for (const item of items) {
+    if (item.kind === 'review') {
+      if (!item.review.pageId || !pages.has(item.review.pageId)) unlinked++
+      else stats[reviewProgress(item.review).status]++
+      continue
+    }
     if (item.kind === 'text' && item.note) {
       if (item.note.done) done++
       else pending++
@@ -68,6 +78,10 @@ function summarize(items: BoardElement[]) {
   const summary = [...counts].map(([kind, count]) => count + ' ' + labels[kind])
   if (done) summary.push(done + ' 已处理')
   if (pending) summary.unshift(pending + ' 待修改')
+  if (unlinked) summary.unshift(unlinked + ' 份待关联')
+  for (const key of ['pass', 'pending', 'reject'] as const) {
+    if (stats[key]) summary.unshift(stats[key] + ' 份' + reviewLabels[key])
+  }
   return summary.join(' · ') || '空画布'
 }
 const boards = computed(() =>
@@ -101,7 +115,18 @@ const boards = computed(() =>
         position: home ? pageNumbers.value.get(home)?.start : undefined,
         group: board?.group,
         summary: summarize(items),
-        notes: items.flatMap((i) => (i.kind === 'text' && i.note ? [i.title, i.text] : [])),
+        notes: items.flatMap((i) => {
+          if (i.kind === 'review')
+            return [
+              '验收单',
+              i.title,
+              ...reviewRows(i.review).flatMap((row) => [
+                row.label + ' ' + reviewLabels[row.status],
+                row.reason,
+              ]),
+            ]
+          return i.kind === 'text' && i.note ? [i.title, i.text] : []
+        }),
         previews,
       }
     })
@@ -247,7 +272,7 @@ async function add() {
             v-model="search"
             type="search"
             aria-label="搜索画布"
-            placeholder="搜索画布或分组"
+            placeholder="搜索画布、分组、备注或验收"
           />
         </label>
       </div>

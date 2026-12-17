@@ -3,6 +3,7 @@ import {
   Image,
   MapPin,
   Camera,
+  ClipboardCheck,
   Frame,
   Type,
   X,
@@ -16,6 +17,7 @@ export const boardPromptQuote: InjectionKey<Ref<string>> = Symbol('boardPromptQu
 export const elementKinds = {
   blocking: MapPin,
   camera: Camera,
+  review: ClipboardCheck,
   portal: SquareArrowOutUpRight,
   image: Image,
   page: Frame,
@@ -26,6 +28,7 @@ export const elementKinds = {
 export const elementLabels = {
   blocking: '站位图',
   camera: '3D 镜头',
+  review: '验收单',
   portal: '联动',
   image: '图片',
   page: '构图',

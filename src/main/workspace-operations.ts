@@ -25,6 +25,7 @@ import { defaultTail } from '../shared/balloon-geometry'
 import { defaultMotion } from '../shared/motion-lines'
 import { soundInBox, soundPresetIds } from '../shared/sound-presets'
 import { makeAdoptAction } from '../shared/result-adoption'
+import { reviewSize, reviewChanges } from '../shared/page-review'
 
 const identifier = z.string().uuid()
 const elementKind = z.enum(['text', 'balloon', 'panel', 'group', 'image'])
@@ -89,7 +90,20 @@ const shotFields = z.object({
   fill: layer.fill.unwrap().optional(),
 })
 const scene = sceneInputs(refOrId)
+export const reviewCreate = z.strictObject({
+  sourceCardId: identifier.describe('当前画布中要验收的构图卡片 ID。'),
+  title: title.optional(),
+  x: boardCoordinate.optional(),
+  y: boardCoordinate.optional(),
+})
+export const reviewUpdate = z.strictObject({
+  id: identifier,
+  sourceCardId: identifier.optional().describe('给未关联的验收单指定构图卡片。'),
+  checks: reviewChanges.optional(),
+})
 export const operation = z.discriminatedUnion('type', [
+  reviewCreate.extend({ type: z.literal('review.create'), ref: alias.optional() }),
+  reviewUpdate.extend({ type: z.literal('review.update'), id: refOrId }),
   scene['blocking.create'].extend({ type: z.literal('blocking.create'), ref: alias.optional() }),
   scene['blocking.continue'].extend({
     type: z.literal('blocking.continue'),
@@ -330,6 +344,7 @@ export function canvasActions(
   project: Project,
   operations: Operation[],
   boardId?: string,
+  inspectedPages?: ReadonlySet<string>,
 ): BoardEditStep[] {
   const draft = structuredClone(project)
   const actions: BoardEditStep[] = []
@@ -342,7 +357,7 @@ export function canvasActions(
     refs.set(key, id)
   }
   function add(action: BoardEditStep) {
-    applyBoardEditStep(draft, action, boardId)
+    applyBoardEditStep(draft, action, boardId, 'ai')
     actions.push(action)
   }
   const items = () => findCanvasBoard(draft, boardId)?.items ?? []
@@ -623,6 +638,47 @@ export function canvasActions(
             z: nextZ(),
           },
         })
+        break
+      }
+      case 'review.create': {
+        const page = pageFor(command.sourceCardId)
+        const id = randomUUID()
+        add({
+          type: 'board.item.add',
+          item: {
+            kind: 'review',
+            id,
+            title: command.title ?? '验收单',
+            review: { pageId: page.id },
+            ...cardPosition(command, items(), card(command.sourceCardId), reviewSize, 64),
+            z: nextZ(),
+          },
+        })
+        bind(command.ref, id)
+        break
+      }
+      case 'review.update': {
+        const item = card(command.id)
+        if (item.kind !== 'review') throw new Error('需要当前画布上的验收单')
+        if (!command.sourceCardId && !command.checks)
+          throw new Error('请指定构图或提交至少一项验收结果')
+        if (command.sourceCardId) {
+          const page = pageFor(command.sourceCardId)
+          add({ type: 'board.item.update', id: item.id, patch: { review: { pageId: page.id } } })
+        }
+        if (command.checks) {
+          if (
+            inspectedPages &&
+            command.checks.some((c) => c.status !== 'pending') &&
+            (!item.review.pageId || !inspectedPages.has(item.review.pageId))
+          )
+            throw new Error('尚未看到这版构图，请引用验收单或实际构图后再审')
+          add({
+            type: 'board.item.update',
+            id: item.id,
+            patch: { review: { checks: command.checks } },
+          })
+        }
         break
       }
       case 'note.add': {

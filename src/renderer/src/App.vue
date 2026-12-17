@@ -35,6 +35,7 @@ import CardAnnotationEditor from './components/CardAnnotationEditor.vue'
 import AnnotationReviewModal from './components/AnnotationReviewModal.vue'
 import AiSettingsDialog from './components/AiSettingsDialog.vue'
 import McpDialog from './components/McpDialog.vue'
+import FileReviewDialog from './components/FileReviewDialog.vue'
 import PressPdfDialog from './components/PressPdfDialog.vue'
 import ManuscriptExport from './components/ManuscriptExport.vue'
 import {
@@ -490,6 +491,11 @@ onUnmounted(() => {
     <ShortcutHelpDialog
       v-if="shortcutsOpen"
       @close="shortcutsOpen = false"
+    />
+    <FileReviewDialog
+      v-if="state?.fileReview"
+      :key="state.fileReview.ticket"
+      :review="state.fileReview"
     />
     <AppMenu
       @shortcuts="shortcutsOpen = true"

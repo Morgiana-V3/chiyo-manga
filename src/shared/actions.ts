@@ -33,6 +33,8 @@ import { mergeBalloons } from './balloon-geometry'
 import { startTransform, transformedLayers } from './free-transform'
 import { applyPanelSplit, applyTemplate } from './panel-actions'
 import { refreshPanelReviews } from './panel-review'
+import { changeReview, linkNewReviews, reviewTarget, type Reviewer } from './page-review'
+import { refreshPageReviews } from './review-context'
 import {
   adoptVariant,
   assignCandidate,
@@ -74,7 +76,12 @@ import {
 export type BoardEditStep = Extract<Action, { type: 'board.edit' }>['actions'][number]
 
 // The caller owns the draft. Validation, history and persistence belong to the outer transaction.
-export function applyBoardEditStep(draft: Project, step: BoardEditStep, boardId?: string) {
+export function applyBoardEditStep(
+  draft: Project,
+  step: BoardEditStep,
+  boardId?: string,
+  reviewer: Reviewer = 'human',
+) {
   const edit = structuredClone(step)
   const board = findCanvasBoard(draft, boardId)
   if (boardId && !board) throw new Error('画布不存在')
@@ -86,24 +93,29 @@ export function applyBoardEditStep(draft: Project, step: BoardEditStep, boardId?
       !items.some((entry) => entry.kind === 'page' && entry.pageId === item.pageId)
     )
       throw new Error('无法在当前画布添加此元素')
-    return mutate(draft, { ...edit, boardId }, draft.updatedAt)
+    return mutate(draft, { ...edit, boardId }, draft.updatedAt, reviewer)
   }
   if (edit.type === 'board.item.update' || edit.type === 'board.item.remove') {
     if (!items.some((item) => item.id === edit.id)) throw new Error('只能修改当前画布的元素')
-    return mutate(draft, { ...edit, boardId }, draft.updatedAt)
+    return mutate(draft, { ...edit, boardId }, draft.updatedAt, reviewer)
   }
   if (!edit.pageId || !items.some((item) => item.kind === 'page' && item.pageId === edit.pageId))
     throw new Error('只能修改当前画布内构图的图层')
   return mutate(draft, edit, draft.updatedAt)
 }
 
-export function applyAction(input: Project, action: Action, updatedAt = input.updatedAt): Project {
+export function applyAction(
+  input: Project,
+  action: Action,
+  updatedAt = input.updatedAt,
+  reviewer: Reviewer = 'human',
+): Project {
   const project: Project = structuredClone(input)
   const reviewPages = new Set<string>()
   if (action.type === 'board.edit') {
     const pages = new Set<Project['pages'][number]>()
     for (const edit of action.actions) {
-      const page = applyBoardEditStep(project, edit, action.boardId)
+      const page = applyBoardEditStep(project, edit, action.boardId, reviewer)
       if (!edit.type.startsWith('board.')) reviewPages.add(page.id)
       if (
         !edit.type.startsWith('board.') &&
@@ -119,7 +131,7 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
     }
   } else if (action.type === 'lettering.batch') {
     for (const edit of action.edits) {
-      if (edit.type === 'lettering.edit') reviewPages.add(edit.pageId)
+      if (edit.type === 'lettering.edit' || edit.type === 'story.edit') reviewPages.add(edit.pageId)
       if (edit.type === 'story.edit') {
         const target = project.pages.find((page) => page.id === edit.pageId)
         if (!target || (target.story ?? '') !== edit.before)
@@ -166,7 +178,7 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
       }
       editedPage = target
     } else {
-      editedPage = mutate(project, action, updatedAt)
+      editedPage = mutate(project, action, updatedAt, reviewer)
     }
     if (action.type.startsWith('page') || action.type.startsWith('board.'))
       syncWorkspaceLinks(project)
@@ -203,6 +215,15 @@ export function applyAction(input: Project, action: Action, updatedAt = input.up
     }
   }
   if (reviewPages.size) refreshPanelReviews(input, project, reviewPages)
+  if (
+    action.type.startsWith('board.') ||
+    action.type === 'page.add' ||
+    action.type === 'pages.insert'
+  ) {
+    for (const board of allBoards(project)) linkNewReviews(board)
+  }
+  if (reviewPages.size || action.type.startsWith('page'))
+    refreshPageReviews(input, project, reviewPages)
   project.revision += 1
   project.updatedAt = updatedAt
   return project
@@ -215,6 +236,7 @@ function mutate(
     { type: 'board.edit' | 'lettering.batch' | 'story.place' | 'story.place-batch' }
   >,
   updatedAt: string,
+  reviewer: Reviewer = 'human',
 ) {
   // Draft confirmation creates a page. Proof actions use pageId as an active-page precondition.
   let targetId: string | undefined
@@ -334,6 +356,12 @@ function mutate(
     } else {
       const item = structuredClone(action.item)
       if (item.kind === 'portal') checkPortalTarget(project, board, item.target)
+      if (item.kind === 'review') {
+        if (item.review.pageId && !reviewTarget(board, item.review.pageId))
+          throw new Error('验收单只能关联当前画布中的构图')
+        // A new checklist must not inherit approval through a copy or an agent-supplied payload.
+        delete item.review.checks
+      }
       if (item.kind === 'nai-v5' || item.kind === 'gpt-image') {
         item.status = 'idle'
         delete item.errorMessage
@@ -368,6 +396,7 @@ function mutate(
         (('lens' in patch || 'setup' in patch) && item.kind !== 'camera') ||
         ('blocking' in patch && !isGenerationCard(item) && item.kind !== 'camera') ||
         ('target' in patch && item.kind !== 'portal') ||
+        ('review' in patch && item.kind !== 'review') ||
         ('gptRecipe' in patch && item.kind !== 'gpt-image') ||
         (('targetPanel' in patch || 'displayedAssetId' in patch) &&
           item.kind !== 'nai-v5' &&
@@ -377,7 +406,9 @@ function mutate(
       ) {
         throw new Error('此工作板卡片不支持该属性')
       }
-      const { gptRecipe, blocking, previous, ...fields } = structuredClone(patch)
+      const { gptRecipe, blocking, previous, review, ...fields } = structuredClone(patch)
+      if (review && item.kind === 'review' && owner)
+        item.review = changeReview(owner, item.review, review, reviewer)
       if (previous !== undefined && item.kind === 'blocking') {
         if (previous === null) {
           delete item.previous
@@ -533,7 +564,7 @@ function mutate(
       story: '',
     }
     if (!blank && project.pages.length >= maxPageVersions)
-      throw new Error('工程最多保留 300 个页面版本')
+      throw new Error(`工程最多保留 ${maxPageVersions} 个页面版本`)
     if (!blank) {
       delete next.adopted
       delete next.variantGroupId
@@ -761,7 +792,8 @@ function mutate(
   } else if (action.type === 'selection.set') {
     project.selectedId = action.id
   } else if (action.type === 'page.duplicate-variant') {
-    if (project.pages.length >= maxPageVersions) throw new Error('工程最多保留 300 个页面版本')
+    if (project.pages.length >= maxPageVersions)
+      throw new Error(`工程最多保留 ${maxPageVersions} 个页面版本`)
     editedPage = duplicateVariant(project, page, action.newPageId, action.name)
     if (action.place || action.sourceItemId)
       placeVariant(project, page, editedPage, action.sourceItemId)
@@ -827,7 +859,7 @@ function mutate(
       if (action.anchor.side === 'after') index += 1
     }
     if (entries.length + project.pages.length > maxPageVersions)
-      throw new Error('工程最多保留 300 个页面版本')
+      throw new Error(`工程最多保留 ${maxPageVersions} 个页面版本`)
     project.pages.splice(index, 0, ...entries)
     if (action.type === 'page.add') editedPage = entries[0]
     if (action.type === 'page.add' && action.boardPlacement) {

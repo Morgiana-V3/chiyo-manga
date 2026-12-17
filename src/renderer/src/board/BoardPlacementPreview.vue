@@ -4,6 +4,8 @@ import NovelAiQuill from './NovelAiQuill.vue'
 import { computed } from 'vue'
 import BlockingMap from './BlockingMap.vue'
 import CameraPreview from './CameraPreview.vue'
+import BoardReviewCard from './BoardReviewCard.vue'
+import { reviewSize } from '../../../shared/page-review'
 import { cameraSetup, initialLens } from '../../../shared/camera-stage'
 import { initialBlocking } from '../../../shared/scene-blocking'
 import { portalDraftSize } from './portal-options'
@@ -11,10 +13,12 @@ import {
   Group,
   MapPin,
   Camera,
+  ClipboardCheck,
   SquareArrowOutUpRight,
   ImageUp,
   Image as ImageIcon,
   PanelsTopLeft,
+  StickyNote,
   Type,
 } from 'lucide-vue-next'
 import type { Asset } from '../../../shared/model'
@@ -24,6 +28,7 @@ import {
   blockingSize,
   lensSize,
   emptyImageSize,
+  noteSize,
   textSize,
   defaultCompositionSize,
   type Placement,
@@ -46,33 +51,39 @@ const preview = computed(() => {
   const sizes = {
     blocking: blockingSize,
     camera: lensSize,
+    review: reviewSize,
     group: defaultGroupSize,
     portal: portalDraftSize,
     'gpt-image': nodeSize,
     'nai-v5': nodeSize,
     text: textSize,
+    note: noteSize,
     image: asset ? imageSize(asset) : emptyImageSize,
     composition: compositionSize(defaultCompositionSize.width, defaultCompositionSize.height),
   }
   const titles = {
     blocking: '站位图',
     camera: '3D 镜头',
+    review: '验收单',
     group: '分组',
     portal: '联动',
     'gpt-image': 'GPT 生图',
     'nai-v5': 'V5 生图',
     text: '文字',
+    note: '备注',
     image: asset?.name ?? '图片',
     composition: '未命名构图',
   }
   const icons = {
     blocking: MapPin,
     camera: Camera,
+    review: ClipboardCheck,
     group: Group,
     portal: SquareArrowOutUpRight,
     'gpt-image': GptBlossom,
     'nai-v5': NovelAiQuill,
     text: Type,
+    note: StickyNote,
     image: ImageIcon,
     composition: PanelsTopLeft,
   }
@@ -115,6 +126,7 @@ const preview = computed(() => {
           alt=""
           draggable="false"
         />
+        <BoardReviewCard v-else-if="preview.kind === 'review'" />
         <CameraPreview
           v-else-if="preview.kind === 'camera'"
           :scene="lensPreview"
@@ -123,6 +135,13 @@ const preview = computed(() => {
           v-else-if="preview.kind === 'blocking'"
           :layout="blockingPreview"
         />
+        <div
+          v-else-if="preview.kind === 'note'"
+          class="note-draft"
+        >
+          <strong>待修改</strong>
+          <span>放到构图上可直接关联</span>
+        </div>
         <p
           v-else-if="preview.kind === 'text'"
           class="board-text"
@@ -163,6 +182,20 @@ const preview = computed(() => {
 </template>
 
 <style scoped lang="less">
+.note-draft {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, #f1c27e 6%, var(--surface));
+
+  strong {
+    color: #f1c27e;
+  }
+}
+
 .portal-draft {
   display: flex;
   align-items: center;

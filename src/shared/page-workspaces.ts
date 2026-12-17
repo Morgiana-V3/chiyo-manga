@@ -7,6 +7,8 @@ import {
   allBoards,
   boardAssetIds,
   isGenerationCard,
+  maxBoardItems,
+  maxProjectBoards,
   type Board,
   type BoardElement,
   type BoardGroup,
@@ -212,16 +214,17 @@ export function pageBoardPlan(project: Project, pageIds?: string[]) {
   const related = (i: BoardElement) => {
     if (i.kind === 'page') return i.pageId
     if (i.kind === 'text') return i.note?.target?.pageId
+    if (i.kind === 'review') return i.review.pageId
     return isGenerationCard(i) ? i.targetPanel?.pageId : undefined
   }
   for (const board of boards) {
     const cards = new Map(board.items.map((i) => [i.id, i]))
     const inBlock = new Set<string>()
     for (const item of board.items) {
-      const panel = isGenerationCard(item) ? item.targetPanel : undefined
-      const anchor = item.kind === 'text' ? item.note?.target : panel
-      if (!anchor) continue
-      const row = byPage.get(anchor.pageId)
+      if (item.kind === 'page') continue
+      const pageId = related(item)
+      if (!pageId) continue
+      const row = byPage.get(pageId)
       if (row && board !== row.home) {
         moves.set(item.id, row)
         if (isGenerationCard(item)) recipes++
@@ -384,8 +387,8 @@ function moveWorkImages(project: Project, previous: Map<string, Set<string>>) {
 export function organizePageBoards(project: Project, pageIds?: string[]) {
   project.board ??= { items: [] }
   const plan = pageBoardPlan(project, pageIds)
-  if (plan.create + (project.boards?.length ?? 0) > 199)
-    throw new Error('整理后超过 200 张画布，请先整理未使用的画布')
+  if (plan.create + (project.boards?.length ?? 0) >= maxProjectBoards)
+    throw new Error(`整理后超过 ${maxProjectBoards} 张画布，请先整理未使用的画布`)
   const allocateId = allocate(project)
   const boards = allBoards(project)
   const previous = new Map<string, Set<string>>()
@@ -452,7 +455,8 @@ export function organizePageBoards(project: Project, pageIds?: string[]) {
     }
     for (const block of row.pieces.sort((a, b) => priority(a) - priority(b)))
       installPiece(board, block)
-    if (board.items.length > 300) throw new Error('单页画布超过 300 个节点，请先精简该页的镜头')
+    if (board.items.length > maxBoardItems)
+      throw new Error(`单页画布超过 ${maxBoardItems} 个节点，请先精简该页的镜头`)
   }
   moveWorkImages(project, previous)
   syncWorkspaceLinks(project)

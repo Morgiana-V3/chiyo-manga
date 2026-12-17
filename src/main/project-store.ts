@@ -11,7 +11,7 @@ import {
 import { join, basename, extname } from 'node:path'
 import { syncBoardGroups } from '../shared/board-groups'
 import { createHash, randomUUID } from 'node:crypto'
-import { zipSync, strToU8 } from 'fflate'
+import { projectArchiveSource } from './project-archive'
 import sharp from 'sharp'
 import {
   actionSchema,
@@ -33,9 +33,11 @@ import { dialogueContour, profiledBalloon } from '../shared/lettering'
 import { speakerStyleChanges } from '../shared/manga-fonts'
 import { isLayerLocked } from '../shared/layers'
 import { readFont } from './fonts'
-import { readProjectArchive, checkArchiveSize } from './project-archive'
+import { contentHash } from './project-file'
+import { ProjectSync, type FileBase } from './project-sync'
 import { applyAction, applyBoardEditStep, type BoardEditStep } from '../shared/actions'
 import { refreshPanelReviews } from '../shared/panel-review'
+import { refreshPageReviews } from '../shared/review-context'
 import { retainedAssets } from './work-assets'
 import {
   annotationOwners,
@@ -62,7 +64,12 @@ function sourceContour(project: Project, merge: BalloonMerge) {
 
 // The merge operation supplies the lobe placement and text. Carry the profiled outline
 // with that lobe in the same transaction, including merges inside a sequence of board edits.
-function applyStoredAction(project: Project, action: Action, updatedAt = project.updatedAt) {
+function applyStoredAction(
+  project: Project,
+  action: Action,
+  updatedAt = project.updatedAt,
+  reviewer: 'human' | 'ai' = 'ai',
+) {
   if (
     action.type === 'board.edit' &&
     action.actions.some((step) => step.type === 'balloon.merge')
@@ -72,7 +79,7 @@ function applyStoredAction(project: Project, action: Action, updatedAt = project
     for (const step of action.actions) {
       actions.push(step)
       const contour = step.type === 'balloon.merge' ? sourceContour(draft, step) : undefined
-      const page = applyBoardEditStep(draft, step, action.boardId)
+      const page = applyBoardEditStep(draft, step, action.boardId, reviewer)
       if (step.type === 'balloon.merge' && contour) {
         const lobes = page.layers.find((layer) => layer.id === step.otherId)?.lobes
         if (lobes?.length) {
@@ -86,10 +93,10 @@ function applyStoredAction(project: Project, action: Action, updatedAt = project
         }
       }
     }
-    return applyAction(project, { ...action, actions }, updatedAt)
+    return applyAction(project, { ...action, actions }, updatedAt, reviewer)
   }
 
-  const next = applyAction(project, action, updatedAt)
+  const next = applyAction(project, action, updatedAt, reviewer)
   if (action.type === 'balloon.merge') {
     const contour = sourceContour(project, action)
     const lobe = next.pages
@@ -135,6 +142,9 @@ export class ProjectStore {
   editing = false
   filePath: string | null = null
   dirty = false
+  pendingDrafts = 0
+  fileReview?: HostState['fileReview']
+  readonly sync = new ProjectSync(this)
   operations = new Map<string, { fingerprint: string; revision: number; tool?: ToolReceipt }>()
   notify: () => void = () => {}
   onBoardCardRemoved: (id: string) => void = () => {}
@@ -142,6 +152,7 @@ export class ProjectStore {
   isAnnotationJobActive: (jobId?: string) => boolean = () => false
   pendingAnnotationOrder: string[] = []
   projectSession = 0
+  private syncedFromSession?: number
   private navigationRevisions?: { from: number; to: number }
   private reservedBoardResults = new Set<symbol>()
   private proposalBaseline?: Project
@@ -159,6 +170,10 @@ export class ProjectStore {
       this.pendingAnnotationOrder = saved.pendingAnnotationOrder ?? []
       this.filePath = saved.filePath ?? null
       this.dirty = saved.dirty ?? true
+      this.sync.sha256 = saved.fileSha256
+      this.sync.savedContent = saved.savedContentSha256
+      this.sync.stamp = saved.fileStamp
+      this.sync.restore(saved.baseProject, saved.pendingPublication)
       this.activities = saved.activities ?? []
       this.proposals = saved.proposals ?? []
       this.operations = new Map(saved.operations ?? [])
@@ -169,6 +184,7 @@ export class ProjectStore {
         }
       }
     }
+    if (!this.dirty && !this.sync.savedContent) this.sync.savedContent = contentHash(this.project)
   }
   // Page and layer selections advance the IPC revision while the artwork stays the same.
   get contentRevision(): number {
@@ -178,6 +194,7 @@ export class ProjectStore {
   state(): HostState {
     return {
       documentSession: this.projectSession,
+      syncedFromSession: this.syncedFromSession,
       project: this.project,
       activities: this.activities,
       proposals: this.proposals,
@@ -187,6 +204,10 @@ export class ProjectStore {
       canRedo: this.future.length > 0,
       filePath: this.filePath,
       dirty: this.dirty,
+      fileSha256: this.sync.sha256,
+      fileIssue: this.sync.issue,
+      fileReview: this.fileReview,
+      pendingDrafts: this.pendingDrafts,
       runtime: this.runtime,
     }
   }
@@ -199,6 +220,11 @@ export class ProjectStore {
         project: this.project,
         filePath: this.filePath,
         dirty: this.dirty,
+        fileSha256: this.sync.sha256,
+        savedContentSha256: this.sync.savedContent,
+        fileStamp: this.sync.issue ? undefined : this.sync.stamp,
+        baseProject: this.dirty ? this.sync.base : undefined,
+        pendingPublication: this.sync.pending,
         activities: this.activities,
         proposals: this.proposals,
         operations: [...this.operations],
@@ -315,13 +341,20 @@ export class ProjectStore {
       to.push(before)
       this.project = next
     } else {
-      this.project = applyStoredAction(before, action, new Date().toISOString())
+      this.project = applyStoredAction(
+        before,
+        action,
+        new Date().toISOString(),
+        source === '手动编辑' ? 'human' : 'ai',
+      )
       if (!viewOnly) {
         this.past = [...this.past.slice(-39), before]
         this.future = []
       }
     }
-    if (!viewOnly) this.dirty = true
+    if (action.type === 'history.undo' || action.type === 'history.redo') {
+      this.dirty = contentHash(this.project) !== this.sync.savedContent
+    } else if (!viewOnly) this.dirty = true
     this.operations.set(operationId, {
       fingerprint,
       revision: this.project.revision,
@@ -491,7 +524,10 @@ export class ProjectStore {
     syncBoardGroups(project, before)
     if (project.assets.length > before.assets.length) this.checkAssetCapacity(project.assets.length)
     validateProject(project)
-    if (recordHistory) refreshPanelReviews(before, project)
+    if (recordHistory) {
+      refreshPanelReviews(before, project)
+      refreshPageReviews(before, project)
+    }
     project.revision = before.revision + 1
     project.updatedAt = new Date().toISOString()
     const previousOrder = this.pendingAnnotationOrder
@@ -839,39 +875,16 @@ export class ProjectStore {
     return this.state()
   }
   save(path: string): void {
-    const files: Record<string, Uint8Array> = {
-      'project.json': strToU8(JSON.stringify(this.project)),
-    }
-    for (const asset of this.project.assets) {
-      files[`assets/${asset.id}.png`] = readFileSync(this.assetPath(asset.id))
-    }
-    for (const font of this.project.fonts ?? [])
-      files[font.path] = readFileSync(join(this.directory, font.path))
-    const temporary = `${path}.${randomUUID()}.tmp`
-    const archive = zipSync(files, { level: 0 })
-    checkArchiveSize(archive.byteLength)
-    writeFileSync(temporary, archive)
-    renameSync(temporary, path)
-    this.filePath = path
-    this.dirty = false
+    this.sync.beforeSave(path)
+    this.sync.save(path, projectArchiveSource(this.project, this.directory))
     this.log('工程', '工程已保存，包含引用的原始图片')
     this.persist()
   }
   open(path: string): void {
-    const { project, files } = readProjectArchive(path)
-    for (const asset of project.assets) {
-      writeFileSync(
-        join(this.directory, 'assets', `${asset.id}.png`),
-        files[`assets/${asset.id}.png`],
-      )
-    }
-    for (const font of project.fonts ?? [])
-      writeFileSync(join(this.directory, font.path), files[font.path])
-    this.replace(project)
-    this.filePath = path
-    this.persist()
+    this.sync.open(path)
   }
-  replace(project: Project): void {
+  replace(project: Project, base?: FileBase, synced = false): void {
+    this.syncedFromSession = synced ? this.projectSession : undefined
     this.projectSession++
     this.navigationRevisions = undefined
     this.reservedBoardResults.clear()
@@ -881,9 +894,12 @@ export class ProjectStore {
     this.future = []
     this.proposals = []
     this.operations.clear()
-    this.filePath = null
+    this.filePath = base?.path ?? null
     this.dirty = false
-    this.log('工程', `打开 ${project.name}`)
+    this.pendingDrafts = 0
+    this.sync.reset(base)
+    if (synced) this.log('同步', `已同步「${project.name}」的磁盘版本`)
+    else this.log('工程', `打开 ${project.name}`)
     this.onReplace()
     this.persist()
   }

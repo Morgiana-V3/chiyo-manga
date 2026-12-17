@@ -30,6 +30,8 @@ import { createHash } from 'node:crypto'
 import { sampleRequestSchema, fitsImage } from '../shared/model'
 import { foregroundService, measureFigure } from './foreground'
 import { ProjectStore } from './project-store'
+import { ProjectFileChanged } from './project-file'
+import { fileDecision, type FileDecision, type FileReview } from '../shared/file-review'
 import { TextDraftRecovery } from './text-draft-recovery'
 import { artworkLayers, isLayerVisible } from '../shared/layers'
 import { convertPublishedBook } from './published-book'
@@ -59,19 +61,52 @@ if (!hasLock) {
 let window: BrowserWindow
 let store: ProjectStore
 let isClosing = false
-let pendingDrafts = 0
+
+function reviewChanges(review: FileReview): Promise<FileDecision> {
+  return new Promise((resolve) => {
+    const contents = window.webContents
+    const wasBusy = store.busy
+    function finish(decision: FileDecision) {
+      ipcMain.off('project:review-choice', receive)
+      contents.off('did-start-loading', cancel)
+      contents.off('destroyed', cancel)
+      store.fileReview = undefined
+      store.busy = wasBusy
+      if (!window.isDestroyed() && !contents.isDestroyed()) store.notify()
+      resolve(decision)
+    }
+    function cancel() {
+      finish({ action: 'cancel' })
+    }
+    function receive(event: Electron.IpcMainEvent, ticket: unknown, value: unknown) {
+      if (event.sender !== contents || ticket !== review.ticket) return
+      const parsed = fileDecision.safeParse(value)
+      if (parsed.success) finish(parsed.data)
+      else cancel()
+    }
+    store.busy = true
+    store.fileReview = review
+    ipcMain.on('project:review-choice', receive)
+    contents.once('did-start-loading', cancel)
+    contents.once('destroyed', cancel)
+    store.notify()
+  })
+}
 
 async function confirmSave(): Promise<boolean> {
-  if (pendingDrafts) {
+  if (store.pendingDrafts) {
     const result = await dialog.showMessageBox(window, {
       type: 'question',
-      message: `还有 ${pendingDrafts} 条剧本或台词草稿没有应用`,
+      message: `还有 ${store.pendingDrafts} 条剧本或台词草稿没有应用`,
       detail: '继续会丢弃这些草稿和本机恢复副本。返回作品后按 Ctrl+S 可一并保存。',
       buttons: ['返回作品', '放弃草稿并继续'],
       defaultId: 0,
       cancelId: 0,
     })
     if (result.response !== 1) return false
+  }
+  if (store.sync.pending || (store.dirty && store.sync.issue?.kind === 'review')) {
+    return saveProject(false)
   }
   if (!store.dirty) {
     return true
@@ -96,7 +131,11 @@ async function saveProject(saveAs: boolean): Promise<boolean> {
   if (saveAs || !path) {
     const result = await dialog.showSaveDialog(window, {
       title: '保存漫画工程',
-      defaultPath: productionPath(app.getPath('desktop'), store.project.name),
+      defaultPath: productionPath(
+        app.getPath('desktop'),
+        store.project.name,
+        store.sync.issue ? store.project.name + '-本地副本.chiyo' : undefined,
+      ),
       filters: [{ name: 'Chiyo 漫画工程', extensions: ['chiyo'] }],
     })
     if (result.canceled || !result.filePath) {
@@ -104,8 +143,20 @@ async function saveProject(saveAs: boolean): Promise<boolean> {
     }
     path = result.filePath
   }
-  store.save(path)
-  return true
+  try {
+    return await store.sync.saveWithReview(path, reviewChanges)
+  } catch (error) {
+    if (!(error instanceof ProjectFileChanged) || saveAs) throw error
+    const result = await dialog.showMessageBox(window, {
+      type: 'warning',
+      message: '原文件有变化，已阻止覆盖',
+      detail: '窗口中的内容仍在。可以先将它另存为新文件，再打开原工程查看磁盘上的版本。',
+      buttons: ['留在画布', '另存当前版本…'],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return result.response === 1 && saveProject(true)
+  }
 }
 
 async function boot(): Promise<void> {
@@ -136,6 +187,8 @@ async function boot(): Promise<void> {
     mode: app.isPackaged ? 'production' : 'development',
     mcpConfig: config,
   })
+  const drafts = draftRecovery.read(store.project.id)
+  if (drafts) store.pendingDrafts = drafts.lettering.length + drafts.scripts.length
   const uuid = z.string().uuid()
   const chooseImage = async (title: string) => {
     const picked = await dialog.showOpenDialog(window, {
@@ -452,7 +505,7 @@ async function boot(): Promise<void> {
       Number.isSafeInteger(count) &&
       count >= 0
     )
-      pendingDrafts = count
+      store.pendingDrafts = count
   })
   ipcMain.handle('drafts:cache', (event, session, drafts) => {
     if (!isClosing && event.sender === window.webContents && session === store.projectSession)
@@ -463,7 +516,7 @@ async function boot(): Promise<void> {
     if (event.sender !== window.webContents) return host
     const recoveredDrafts = draftRecovery.read(store.project.id)
     if (recoveredDrafts)
-      pendingDrafts = recoveredDrafts.lettering.length + recoveredDrafts.scripts.length
+      store.pendingDrafts = recoveredDrafts.lettering.length + recoveredDrafts.scripts.length
     return { ...host, recoveredDrafts }
   })
   ipcMain.handle('action:execute', (_event, request) => {
@@ -510,7 +563,7 @@ async function boot(): Promise<void> {
       store.notify()
     }
     if (documentChanged) {
-      pendingDrafts = 0
+      store.pendingDrafts = 0
       try {
         draftRecovery.clear()
       } catch {
@@ -827,16 +880,35 @@ async function boot(): Promise<void> {
       window.show()
       window.focus()
     },
-    () => window.webContents.executeJavaScript('window.chiyoRenderPage()'),
+    (id) =>
+      window.webContents.executeJavaScript(
+        'window.chiyoRenderPage(' + (id ? JSON.stringify(id) : '') + ')',
+      ),
     (options) =>
       window.webContents.executeJavaScript(`window.chiyoSetView(${JSON.stringify(options)})`),
     () => {
-      if (!store.busy && !store.editing && !store.dirty && !pendingDrafts) window.close()
+      if (
+        !store.busy &&
+        !store.editing &&
+        !store.dirty &&
+        !store.pendingDrafts &&
+        !store.sync.pending
+      )
+        window.close()
     },
     frontendInput(window, store),
     referenceDirectory,
   )
-  app.on('before-quit', stop)
+  const syncFile = () => {
+    if (!confirmingClose && !isClosing && !window.isDestroyed()) store.sync.poll()
+  }
+  const monitor = setInterval(syncFile, 500)
+  monitor.unref()
+  window.on('focus', syncFile)
+  app.on('before-quit', () => {
+    clearInterval(monitor)
+    stop()
+  })
   if (process.env.ELECTRON_RENDERER_URL) {
     await window.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {

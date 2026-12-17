@@ -19,17 +19,30 @@ import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { isAbsolute, extname, resolve } from 'node:path'
+import { isAbsolute, extname } from 'node:path'
 import { z } from 'zod'
 import sharp from 'sharp'
-import { actionSchema, assetKinds } from '../shared/model'
+import { actionSchema, assetKinds, publicationPages } from '../shared/model'
+import { sameFilePath } from './project-file'
+import {
+  isReviewTool,
+  reviewSchemas,
+  reviewDescriptions,
+  readOnlyReviewTools,
+  runReviewTool,
+} from './review-tools'
 import type { ProjectStore } from './project-store'
 
 import { viewSchema, canvasDragSchema, type CanvasDrag, type ViewOptions } from '../shared/view'
 
 const exportPngSchema = z.object({ path: z.string().min(1), expected_revision: z.number().int() })
+const digest = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/i)
+  .toLowerCase()
 const schemas = {
   ...sceneSchemas,
+  ...reviewSchemas,
   chiyo_export_mask: z.object({
     layer_id: z.string().uuid(),
     region_id: z.string().uuid(),
@@ -41,6 +54,19 @@ const schemas = {
   chiyo_save_project: z.object({
     path: z.string().optional(),
     expected_revision: z.number().int(),
+  }),
+  chiyo_sync_project: z.strictObject({
+    expected_project_id: z.string().uuid(),
+    expected_session: z.number().int().nonnegative(),
+    expected_revision: z.number().int().nonnegative(),
+    expected_path: z.string().min(1),
+    source: z
+      .strictObject({
+        path: z.string().min(1),
+        base_sha256: digest,
+        sha256: digest,
+      })
+      .optional(),
   }),
   chiyo_close_window: z.object({ expected_revision: z.number().int() }),
   chiyo_get_context: z.object({}),
@@ -89,6 +115,7 @@ const schemas = {
 }
 const descriptions: Record<keyof typeof schemas, string> = {
   ...sceneDescriptions,
+  ...reviewDescriptions,
   chiyo_export_mask:
     '导出指定画稿选区的真实原图尺寸黑白 PNG 蒙版（白色修改，黑色保留），不覆盖已有文件。',
   chiyo_canvas_drag:
@@ -96,6 +123,8 @@ const descriptions: Record<keyof typeof schemas, string> = {
   chiyo_set_view: '切换当前前台工具、侧栏、缩放和辅助线，与人工共享视图，不改变工程。',
   chiyo_save_project:
     '保存当前工程。无 path 时保存原文件；新路径须为绝对 .chiyo，拒绝覆盖其他文件。',
+  chiyo_sync_project:
+    '同步当前已打开的 .chiyo。省略 source 只重读原路径。发布整册时传独立暂存工程的绝对路径、sha256 和制作前上下文的 fileSha256 作为 base_sha256。先核对工程 ID、文件路径、documentSession 和 revision。双方都改过时暂存待用户对比，awaitingReview=true 时未发布，禁止覆盖或重复提交。',
   chiyo_close_window: '仅当工程已保存、无输入或任务时正常关闭当前窗口。',
   chiyo_export_png: '按当前页面的实际尺寸和 DPI 导出 PNG。',
   chiyo_export_page:
@@ -129,7 +158,7 @@ export async function startMcp(
   store: ProjectStore,
   screenshot: () => Promise<Buffer>,
   show: () => void,
-  renderPage: () => Promise<string>,
+  renderPage: (pageId?: string) => Promise<string>,
   setView: (options: ViewOptions) => Promise<unknown>,
   closeWindow: () => void,
   dragCanvas: (request: CanvasDrag) => Promise<unknown>,
@@ -181,6 +210,7 @@ export async function startMcp(
             annotations: {
               readOnlyHint: [
                 ...readOnlySceneTools,
+                ...readOnlyReviewTools,
                 'chiyo_get_context',
                 'chiyo_comic_skills',
                 'chiyo_comic_guides',
@@ -198,7 +228,7 @@ export async function startMcp(
           if (!schema) {
             throw new Error('未知工具')
           }
-          if (!isSceneTool(name)) schema.parse(rpc.params?.arguments ?? {})
+          if (!isSceneTool(name) && !isReviewTool(name)) schema.parse(rpc.params?.arguments ?? {})
           const args = rpc.params?.arguments ?? {}
           if (
             store.editing &&
@@ -206,6 +236,7 @@ export async function startMcp(
               'chiyo_export_mask',
               'chiyo_set_view',
               'chiyo_save_project',
+              'chiyo_sync_project',
               'chiyo_close_window',
               'chiyo_export_png',
               'chiyo_export_page',
@@ -218,7 +249,9 @@ export async function startMcp(
             throw new Error('用户正在输入或拖动画布，请等待编辑结束后读取新上下文')
           }
           let output: unknown
-          if (isSceneTool(name)) {
+          if (isReviewTool(name)) {
+            result = await runReviewTool(store, name, args, show, renderPage)
+          } else if (isSceneTool(name)) {
             result = await runSceneTool(store, name, args, show)
           } else if (name === 'chiyo_export_mask') {
             const parsed = schemas.chiyo_export_mask.parse(args)
@@ -252,24 +285,64 @@ export async function startMcp(
             if (store.busy) throw new Error('正在执行，请稍后切换视图')
             show()
             output = await setView(schemas.chiyo_set_view.parse(args))
+          } else if (name === 'chiyo_sync_project') {
+            const parsed = schemas.chiyo_sync_project.parse(args)
+            if (
+              store.busy ||
+              store.editing ||
+              store.pendingDrafts ||
+              (store.dirty && !parsed.source) ||
+              parsed.expected_project_id !== store.project.id ||
+              parsed.expected_session !== store.projectSession ||
+              parsed.expected_revision !== store.project.revision ||
+              !isAbsolute(parsed.expected_path) ||
+              !sameFilePath(store.filePath, parsed.expected_path)
+            )
+              throw new Error('当前工程已变化、有未保存修改或仍在编辑，请先核对最新上下文')
+            const changed = parsed.source ? store.sync.publish(parsed.source) : store.sync.pull()
+            output = {
+              changed,
+              awaitingReview: Boolean(store.sync.pending),
+              projectId: store.project.id,
+              documentSession: store.projectSession,
+              revision: store.project.revision,
+              filePath: store.filePath,
+              fileSha256: store.sync.sha256,
+              dirty: store.dirty,
+              publishedPages: publicationPages(store.project).at(-1)?.end ?? 0,
+              assets: store.project.assets.length,
+            }
           } else if (name === 'chiyo_save_project') {
             const parsed = schemas.chiyo_save_project.parse(args)
-            if (store.busy || parsed.expected_revision !== store.project.revision)
+            if (store.sync.pending) throw new Error('请先在千代的保存弹窗中对比双方修改')
+            if (
+              store.busy ||
+              store.pendingDrafts ||
+              parsed.expected_revision !== store.project.revision
+            )
               throw new Error('工程已变化或正在执行')
             const path = parsed.path ?? store.filePath
             if (!path || !isAbsolute(path) || extname(path).toLowerCase() !== '.chiyo')
               throw new Error('需要绝对 .chiyo 路径')
-            if (
-              existsSync(path) &&
-              resolve(path).toLowerCase() !== resolve(store.filePath ?? '').toLowerCase()
-            )
+            if (existsSync(path) && !sameFilePath(store.filePath, path))
               throw new Error('不覆盖其他已有工程')
             await store.save(path)
             store.notify()
-            output = { path, revision: store.project.revision, dirty: store.dirty }
+            output = {
+              path,
+              revision: store.project.revision,
+              dirty: store.dirty,
+              fileSha256: store.sync.sha256,
+            }
           } else if (name === 'chiyo_close_window') {
             const parsed = schemas.chiyo_close_window.parse(args)
-            if (store.busy || store.dirty || parsed.expected_revision !== store.project.revision)
+            if (
+              store.busy ||
+              store.sync.pending ||
+              store.pendingDrafts ||
+              store.dirty ||
+              parsed.expected_revision !== store.project.revision
+            )
               throw new Error('请先保存工程并等待任务结束')
             output = { closing: true }
             setTimeout(closeWindow, 100)

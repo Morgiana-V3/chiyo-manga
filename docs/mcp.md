@@ -7,15 +7,77 @@
 | chiyo_comic_skills       | 按主题搜索漫画技巧，唯一命中时附 Markdown 全文与关联 ID |
 | chiyo_comic_guides       | 查询原有的前后对照，可按唯一条目读取修改前与修改后示例图                   |
 | chiyo_get_context        | 当前工程、revision、素材与生成记录、方案、宿主路径/模式/目录、busy/editing |
+| chiyo_sync_project       | 读取当前工程的磁盘更新，或把已核验的整册暂存稿发布到当前原路径并同步窗口 |
+| chiyo_save_project       | 保存前台已应用的编辑，检查磁盘文件是否被其他写入者替换 |
 | chiyo_view_image         | 真实素材 PNG 与元数据，预览最长边 1600 像素                                |
 | chiyo_view_workspace     | 当前 Electron 可见工作区截图                                               |
 | chiyo_import_image       | 导入真实本地图片；可传 family_id 创建候选版本                              |
 | chiyo_propose            | 基于 expected_revision 验证动作并展示前台方案                              |
 | chiyo_adopt_proposal     | 采纳方案，step_delay_ms 为 100–2000，默认 600                              |
 | chiyo_frontend_action    | 人工共用的单步动作；需要 revision 和唯一 operation_id                      |
+| [页面验收](#页面验收) | 列出各版进度、建单、查看连续页面实图和填写五项结论 |
 | [站位图与镜头](#站位图与镜头) | 建站位、改走位、续格、建镜头、调机位、查看 PNG 和分析越轴的 7 个专用工具 |
 | chiyo_get_operation      | 读取编辑回执或生成记录；未找到不代表从未执行                               |
 | chiyo_export_png / chiyo_export_page        | 当前 revision 页面导出到绝对 PNG 路径，不覆盖已有文件                      |
+
+### 保存和同步原工程
+
+单格或少量画布编辑优先用前台工具，操作应用后窗口会立即显示。完成一轮修改时，核对最新上下文再用 `chiyo_save_project` 保存。切页、选择或撤销回保存点不会使画稿变为未保存。
+
+在窗口外制作整册时，先读取 `chiyo_get_context`，记录原路径、工程 ID、会话、版本和 `fileSha256`。在独立的临时目录准备整册，保留原工程 ID、画布、旧构图和素材。不要用脚本直接替换正在打开的原文件。完成后核对前台变化，调用 `chiyo_sync_project`。
+
+| 参数 | 取值 |
+| --- | --- |
+| `expected_project_id` | 当前上下文的 `project.id` |
+| `expected_path` | 当前上下文的 `filePath` 绝对路径 |
+| `expected_session` | 当前上下文的 `documentSession` |
+| `expected_revision` | 当前上下文的 `project.revision` |
+| `source` | 省略时只核对并读取原文件。发布时传入下面三个字段 |
+| `source.path` | 已完成的独立暂存稿的绝对 `.chiyo` 路径 |
+| `source.sha256` | 暂存稿的 SHA-256，64 位十六进制 |
+| `source.base_sha256` | **开始制作时**原文件的 `fileSha256`。不要用后来读取的值强行通过检查 |
+
+调用前核对制作开始时的工程和会话。会话已更换时重新读取原件并确认起点。千代只接受当前基准，或同一次打开、同一路径下最近四次保存前的基准。发布会核对原件、暂存稿、工程身份、素材和字体。
+
+| 回执 | 下一步 |
+| --- | --- |
+| `changed: true`、`awaitingReview: false` | 原路径和窗口已同步。核对 `dirty: false`、正式页数（含跨页）、素材数和会话。整册发布时 `fileSha256` 应等于暂存稿的指纹。千代在用户数据目录保留最近一次直接发布前的 `previous-publication.chiyo.bak` |
+| `awaitingReview: true` | 尚未发布。窗口有本地修改，或作者在制作期间保存过新版本。千代已经接收了暂存稿，作者按 Ctrl+S 可对比、合并或选择整版。保留当前进度，等待作者确认，不要重复提交、代选或调用其他保存命令绕过对比 |
+| 仅拉取且 `changed: false` | 没有需要切换的画稿内容，按回执复核当前状态 |
+
+请求超时或前台变化时先查上下文。输入、拖动、待应用文稿、待审方案和进行中的任务会推迟同步。千代在空闲时读取同一工程的外部更新，文件缺失、损坏或属于其他工程时保留窗口。对比保存的选择和备份见[画布制作流程](page-workspaces.md#和-agent-一起改同一份工程)。
+
+### 页面验收
+
+按书稿顺序取单，核对实图后按项写回。验收单关联当前画布的一版构图，不创建连线。换正稿时结论留在原版。
+
+| 工具 | 参数 | 结果 |
+| --- | --- | --- |
+| `chiyo_review_list` | `board_id?` | 只读。省略列全书，传 `null` 只看主画布，传 UUID 只看指定画布。每版给出页码、采用状态、构图卡片和已有验收单进度。未关联单在 `unlinked` |
+| `chiyo_review_create` | `sourceCardId`、`title?`、`x?`、`y?` | 创建五项均未审的验收单。用构图卡片 ID，不用页面 ID |
+| `chiyo_review_inspect` | `id`、`edge?`、`linked?` | 只读。传验收单或构图卡片 ID。首块 JSON 含版本、结论、格序、对白和图像顺序。后续各 PNG 对应 `pages` 中实际存在的 `previous`、`current`、`next`，本页最长边默认 1600，邻页至多 960 |
+| `chiyo_review_update` | `id`、`checks?`、`sourceCardId?` | 传验收单 ID。只提交变化项，也可给无结论的单据指定构图。写入结果含 `progress` 和最新卡片 `node` |
+
+后三个工具在命名画布上都需传 `board_id`，主画布省略。两项写操作都需传 `expected_revision` 和唯一的 `operation_id`。先查已有单据，避免重复建单。用本轮看图时返回的版本号写入，版本冲突后重新取图。重试同一请求沿用原操作编号。
+
+默认取本版和相邻正稿。若 `chiyo_review_list` 的构图卡片有 `linkedPages`，其中两个页面 ID 依次对应同组联动的前一版面和后一版面。另调一次 `chiyo_review_inspect` 并传 `linked: true` 可以核对[三页连读](page-workspaces.md#三页连读)。返回的 `linked` 为真，`pages` 中逐张标明实际版本和采用状态。缺少明确链接时会报错。此选项只改变看的画稿，写入结论仍针对本页。
+
+`story` 分镜与阅读、`character` 人物与服饰、`space` 场景与方位、`action` 动作与衔接、`expression` 对白与画面。每项只提交一次。状态为 `pass`、`pending` 或 `reject`。只在打回时传非空 `reason`，最多 1000 字。审备选时以 `current` 的实际版本和相邻正稿为准，缺少资料就保留未审。不得改写人工结论。验收不触发生图或选稿。
+
+下面是一份局部更新，假定实图已核对，页面、画布和操作编号由调用方提供。
+
+```js
+await call('chiyo_review_update', {
+  board_id: card.board_id,
+  id: checklist.id,
+  expected_revision: report.revision,
+  operation_id: crypto.randomUUID(),
+  checks: [
+    { key: 'story', status: 'pass' },
+    { key: 'action', status: 'reject', reason: '第 2 格右手持票，第 3 格变成左手。统一用右手，连读两格核对。' },
+  ],
+})
+```
 
 ### 站位图与镜头
 

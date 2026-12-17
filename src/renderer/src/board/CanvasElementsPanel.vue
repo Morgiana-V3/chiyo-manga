@@ -7,6 +7,7 @@ import {
   Frame,
   MapPin,
   Camera,
+  ClipboardCheck,
   SquareArrowOutUpRight,
   Type,
   Image,
@@ -27,6 +28,7 @@ const emit = defineEmits<{
 const icons = {
   blocking: MapPin,
   camera: Camera,
+  review: ClipboardCheck,
   portal: SquareArrowOutUpRight,
   page: Frame,
   text: Type,

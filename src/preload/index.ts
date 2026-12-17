@@ -60,6 +60,7 @@ const api: ChiyoApi = {
   state: () => ipcRenderer.invoke('state:get'),
   execute: (request) => ipcRenderer.invoke('action:execute', request),
   file: (command) => ipcRenderer.invoke('project:file', command),
+  decideFile: (ticket, choice) => ipcRenderer.send('project:review-choice', ticket, choice),
   measureFigure: (assetId) => ipcRenderer.invoke('assets:measure-figure', assetId),
   extractForeground: (recipe, revision, pageId, layerId, partial) =>
     ipcRenderer.invoke('assets:foreground', recipe, revision, true, { pageId, layerId, partial }),

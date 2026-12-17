@@ -12,6 +12,7 @@ import {
   AtSign,
   MapPin,
   StickyNote,
+  ClipboardCheck,
   Camera,
   StepForward,
   SquareDashed,
@@ -69,6 +70,7 @@ const emit = defineEmits<{
   rename: []
   duplicate: []
   note: []
+  review: []
   export: []
   toggleLock: []
   remove: []
@@ -488,6 +490,15 @@ const toolStyle = computed(() => {
           <StickyNote :size="15" />备注
         </button>
         <button
+          type="button"
+          aria-label="页面验收"
+          data-tooltip="新建或定位这一版的验收单"
+          :disabled="busy"
+          @click="emit('review')"
+        >
+          <ClipboardCheck :size="15" />验收
+        </button>
+        <button
           v-if="pickLabel"
           type="button"
           :disabled="busy"
@@ -543,7 +554,9 @@ const toolStyle = computed(() => {
         <BoardToolIcons name="duplicate" />
       </button>
       <button
-        v-if="!emptyImage && item.kind !== 'portal' && !('recipe' in item)"
+        v-if="
+          !emptyImage && item.kind !== 'portal' && item.kind !== 'review' && !('recipe' in item)
+        "
         type="button"
         class="icon-button"
         aria-label="导出元素 PNG"

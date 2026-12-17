@@ -13,7 +13,7 @@ import { stylePreset, styleTemplate } from '../src/shared/technique-reference'
 import { techniqueArt } from '../src/shared/technique-art'
 import { guideById, guideReference } from '../src/shared/comic-guides'
 import { techniqueById } from '../src/shared/storyboard-techniques'
-import { makeLayer, actionSchema } from '../src/shared/model'
+import { makeLayer, actionSchema, createProject } from '../src/shared/model'
 import { imagePoint } from '../src/shared/regions'
 import { referenceSource } from '../src/renderer/src/board/nai-v5'
 import { blockingPositions, initialBlocking } from '../src/shared/scene-blocking'
@@ -59,6 +59,94 @@ function completion(answer: unknown) {
 function sseDelta(content: string) {
   return 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\r\n\r\n'
 }
+
+test('验收单让画布 AI 看到前后正稿与所选备选，按项回填并支持撤销。未读图、只读与人工结论均受保护', async (t) => {
+  const store = await workspace(t)
+  const current = createProject().pages[0]
+  const next = createProject().pages[0]
+  const draft = createProject().pages[0]
+  const previous = store.project.activePageId
+  const sourceCardId = randomUUID()
+  const id = randomUUID()
+  execute(store, { type: 'page.add', page: current })
+  execute(store, { type: 'page.add', page: next })
+  execute(store, { type: 'page.add', page: draft, draftOf: current.id })
+  execute(store, {
+    type: 'board.item.add',
+    item: { ...bounds, id: sourceCardId, kind: 'page', pageId: draft.id },
+  })
+  execute(store, {
+    type: 'board.item.add',
+    item: { ...bounds, id, kind: 'review', review: { pageId: draft.id } },
+  })
+  const review = () => {
+    const item = store.project.board?.items.find((i) => i.id === id)
+    assert.ok(item?.kind === 'review')
+    return item.review.checks
+  }
+  const reason = '第 1 格右手的票在第 2 格变到左手。统一右手持票，复核换镜。'
+  const changes = [
+    { key: 'action', status: 'reject', reason },
+    { key: 'story', status: 'pass' },
+  ]
+  const png = await sharp({ create: { width: 160, height: 240, channels: 3, background: 'white' } })
+    .png()
+    .toBuffer()
+  const read: string[] = []
+  let unavailable = false
+  const agent = new WorkspaceAgent(store, {
+    settings,
+    renderPage: async (pageId) => {
+      if (unavailable) throw new Error('模拟渲染失败')
+      read.push(pageId)
+      return 'data:image/png;base64,' + png.toString('base64')
+    },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(String(options?.body))
+      assert.match(body.messages[0].content, /分镜与阅读/)
+      const data = body.messages[2].content
+      assert.equal(
+        data.filter((part: { type: string }) => part.type === 'image_url').length,
+        unavailable ? 0 : 3,
+      )
+      if (!unavailable) assert.match(JSON.stringify(data), /current/)
+      return completion({
+        reply: '审稿',
+        operations: [{ type: 'review.update', id, checks: changes }],
+      })
+    },
+  })
+  const send = (mode: 'ask' | 'edit' = 'edit') =>
+    agent.send(
+      message(store, {
+        contextIds: [id],
+        mode,
+        messages: [{ role: 'user', text: '请验收这一页' }],
+      }),
+    )
+  assert.equal((await send('ask')).applied, 0)
+  assert.deepEqual(read, [previous, draft.id, next.id])
+  assert.equal(review(), undefined)
+  unavailable = true
+  await assert.rejects(send(), /尚未看到/)
+  assert.equal(review(), undefined)
+  unavailable = false
+  assert.equal((await send()).applied, 1)
+  assert.equal(review()?.action?.reason, reason)
+  assert.equal(review()?.story?.by, 'ai')
+  execute(store, { type: 'history.undo' })
+  assert.equal(review(), undefined)
+  execute(store, { type: 'history.redo' })
+  assert.equal(review()?.action?.reason, reason)
+  execute(store, {
+    type: 'board.item.update',
+    id,
+    patch: { review: { checks: [{ key: 'action', status: 'pass' }] } },
+  })
+  await assert.rejects(send(), /人工结论/)
+  assert.equal(review()?.action?.by, 'human')
+  assert.equal(review()?.action?.status, 'pass')
+})
 
 test('画布 AI 可读站位图的投影与朝向，在同一批创建连线，不把俯视图当图片发送', async (t) => {
   const store = await workspace(t)

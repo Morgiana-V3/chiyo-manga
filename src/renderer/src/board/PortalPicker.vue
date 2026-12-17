@@ -7,6 +7,7 @@ import {
   Image,
   MapPin,
   Camera,
+  ClipboardCheck,
   PanelsTopLeft,
   Search,
   Type,
@@ -36,6 +37,7 @@ const emit = defineEmits<{
 const icons = {
   blocking: MapPin,
   camera: Camera,
+  review: ClipboardCheck,
   board: Frame,
   image: Image,
   page: PanelsTopLeft,

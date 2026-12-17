@@ -414,15 +414,24 @@ export async function applyLettering(
   }
 }
 
+export const savingProject = ref(false)
 export async function file(command: Parameters<ChiyoApi['file']>[0]): Promise<void> {
+  if (savingProject.value) return
   await queue
+  const saving = command === 'save' || command === 'saveAs'
   const send = () =>
     run(async () => {
-      const next = await window.chiyo.file(command)
-      if (next.documentChanged) resetReview()
-      state.value = next
+      if (savingProject.value) return
+      savingProject.value = saving
+      try {
+        const next = await window.chiyo.file(command)
+        if (next.documentChanged) resetReview()
+        state.value = next
+      } finally {
+        savingProject.value = false
+      }
     })
-  if ((command === 'save' || command === 'saveAs') && draftCount.value) {
+  if (saving && draftCount.value) {
     if (
       !(await applyLettering([...letteringDrafts.values()], undefined, [...scriptDrafts.values()]))
     ) {

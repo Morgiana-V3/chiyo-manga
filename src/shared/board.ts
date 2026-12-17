@@ -1,6 +1,7 @@
 import { emptyBalloonSchema, emptyBalloonInstruction } from './empty-balloon'
 import { footingSchema, groundPlaneSchema } from './standing-guide'
 import { cameraInstruction, cameraSchema } from './shot-camera'
+import { pageReviewSchema, reviewPatchSchema } from './page-review'
 import {
   blockingLayoutSchema,
   blockingLinkSchema,
@@ -176,6 +177,7 @@ export const boardItemSchema = z.discriminatedUnion('kind', [
     layout: blockingLayoutSchema,
     previous: blockingLinkSchema.optional(),
   }),
+  z.object({ ...common, kind: z.literal('review'), review: pageReviewSchema }),
   z.object({ ...common, kind: z.literal('portal'), target: portalTarget }),
   z.object({ ...common, kind: z.literal('page'), pageId: id }),
   z.object({
@@ -216,9 +218,12 @@ export const boardItemPatchSchema = z
     viewId: id,
     text: boardText,
     note: boardNoteSchema,
+    review: reviewPatchSchema,
   })
   .partial()
 export const boardNameSchema = z.string().trim().min(1).max(100)
+export const maxProjectBoards = 200
+export const maxBoardItems = 300
 export const groupBoundsSchema = z.object({
   x: z.number().min(-60000).max(60000),
   y: z.number().min(-60000).max(60000),
@@ -228,15 +233,15 @@ export const groupBoundsSchema = z.object({
 export const boardGroupSchema = groupBoundsSchema.extend({
   id,
   title: boardNameSchema,
-  memberIds: z.array(id).max(300),
+  memberIds: z.array(id).max(maxBoardItems),
 })
 export type BoardGroup = z.infer<typeof boardGroupSchema>
 export const boardSchema = z.object({
   homePageId: id.optional(),
-  groups: z.array(boardGroupSchema).max(300).optional(),
+  groups: z.array(boardGroupSchema).max(maxBoardItems).optional(),
   name: boardNameSchema.optional(),
   group: z.string().trim().min(1).max(60).optional(),
-  items: z.array(boardItemSchema).max(300).default([]),
+  items: z.array(boardItemSchema).max(maxBoardItems).default([]),
 })
 export const namedBoardSchema = boardSchema.extend({ id, name: boardNameSchema })
 export type Board = z.infer<typeof boardSchema>
@@ -259,6 +264,7 @@ const groupNames = {
   portal: '联动画布',
   blocking: '站位图',
   camera: '3D 镜头',
+  review: '验收单',
 } as const
 
 export function groupBoardElements<T extends { kind: BoardElement['kind']; pageIndex?: number }>(
@@ -332,6 +338,7 @@ function isLegacyItem(item: BoardElement): item is LegacyItem {
   return (
     item.kind !== 'blocking' &&
     item.kind !== 'camera' &&
+    item.kind !== 'review' &&
     item.kind !== 'portal' &&
     item.kind !== 'gpt-image' &&
     (item.kind !== 'image' || !!item.assetId)
@@ -553,6 +560,7 @@ export function validateBoard(project: Project) {
   )
   const cameras = new Set(items.filter((item) => item.kind === 'camera').map((item) => item.id))
   const ids = new Set<string>()
+  const pageIds = new Set(project.pages.map((page) => page.id))
   const assets = new Map(project.assets.map((asset) => [asset.id, asset]))
   function checkAsset(id: string, viewId?: string) {
     const asset = assets.get(id)
@@ -589,7 +597,7 @@ export function validateBoard(project: Project) {
     }
     if (isAnnotationCard(item) && item.annotations?.length) {
       if (
-        project.pages.some((p) => p.id === item.id) ||
+        pageIds.has(item.id) ||
         new Set(item.annotations.map((a) => a.id)).size !== item.annotations.length
       )
         throw new Error('批注目标编号重复')
@@ -601,7 +609,7 @@ export function validateBoard(project: Project) {
           if (id) checkAsset(id)
       }
     }
-    if (item.kind === 'page' && !project.pages.some((p) => p.id === item.pageId)) {
+    if (item.kind === 'page' && !pageIds.has(item.pageId)) {
       throw new Error('工作板引用的页面不存在')
     }
     if (item.kind === 'image') {

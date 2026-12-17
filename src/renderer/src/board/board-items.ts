@@ -11,11 +11,13 @@ import type { Asset, Page } from '../../../shared/model'
 import { outputAsset, statusLabel } from './nai-v5'
 import { assetUrl, state } from '../editor'
 import { portalMedia, resolvePortal } from '../../../shared/board-portals'
+import { reviewSummary, reviewSize, reviewTarget } from '../../../shared/page-review'
 import { cameraAngle } from '../../../shared/camera-stage'
 import { cameraEdges } from '../../../shared/scene-blocking'
 export const elementTypeLabels = {
   blocking: '站位图',
   camera: '3D 镜头',
+  review: '验收单',
   portal: '联动',
   image: '图片',
   page: '构图',
@@ -25,7 +27,7 @@ export const elementTypeLabels = {
 } as const
 export type CanvasItem = BoardElement
 export type Point = [number, number]
-export type PlacementKind = Exclude<BoardElement['kind'], 'page'> | 'composition' | 'group'
+export type PlacementKind = Exclude<BoardElement['kind'], 'page'> | 'composition' | 'group' | 'note'
 export const defaultGroupSize = { width: 320, height: 200 }
 export type Placement = { kind: PlacementKind; assetId?: string }
 export interface OutlineEntry {
@@ -40,6 +42,7 @@ export interface OutlineEntry {
 export type EditingComposition = { itemId: string; pageId: string; title: string }
 export const emptyImageSize = { width: 320, height: 240 }
 export const textSize = { width: 240, height: 102 }
+export const noteSize = { width: 324, height: 196 }
 export { lensSize, blockingSize }
 export const defaultCompositionSize = { width: 1200, height: 1800 }
 export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
@@ -85,6 +88,7 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
     if (item.title) {
       return item.title
     }
+    if (item.kind === 'review') return '验收单'
     if (item.kind === 'camera') return '3D 镜头'
     if (item.kind === 'blocking') {
       return '站位图'
@@ -107,6 +111,7 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   }
 
   function mediaSource(item: CanvasItem) {
+    if (item.kind === 'review') return reviewSize
     if (item.kind === 'blocking') {
       return blockingSize
     }
@@ -131,6 +136,10 @@ export function useBoardItems(id?: MaybeRefOrGetter<string | undefined>) {
   }
 
   function itemMeta(item: CanvasItem) {
+    if (item.kind === 'review') {
+      if (item.review.pageId && !reviewTarget(board.value, item.review.pageId)) return '构图已移出'
+      return reviewSummary(item.review)
+    }
     if (item.kind === 'text' && item.note) return item.note.done ? '已处理' : '待修改'
     if (item.kind === 'camera') {
       return [cameraAngle(item.lens.pitch), item.lens.focalMm + ' mm', item.lens.ratio].join(' · ')

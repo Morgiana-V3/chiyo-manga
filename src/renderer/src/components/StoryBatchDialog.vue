@@ -44,7 +44,7 @@ const plan = computed(() => {
     }
     const project = state.value?.project
     if (project && pages.length + project.pages.length - Number(reuse) > maxPageVersions)
-      return { pages, message: '建页后超过 300 个页面版本，请清理不用的备选' }
+      return { pages, message: `建页后超过 ${maxPageVersions} 个页面版本，请清理不用的备选` }
     if (project && pages.length + adoptedPages(project).length - Number(reuse) > maxBookPages) {
       return { pages, message: '建页后超过工程的 100 页上限' }
     }

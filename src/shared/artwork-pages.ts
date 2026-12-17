@@ -22,7 +22,7 @@ export function artworkPages(
     throw new Error('当前页已变化，请重新选择插入位置')
   if (!orderedIds.length) throw new Error('请选择画稿')
   if (orderedIds.length + project.pages.length - Number(useBlank) > maxPageVersions)
-    throw new Error('工程最多保留 300 个页面版本')
+    throw new Error(`工程最多保留 ${maxPageVersions} 个页面版本`)
   if (orderedIds.length + adoptedPages(project).length - Number(useBlank) > maxBookPages)
     throw new Error('工程最多容纳 100 页')
   const pages = orderedIds.map((id, index): Page => {

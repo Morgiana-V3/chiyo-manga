@@ -23,12 +23,14 @@ import {
 } from '../../../shared/model'
 import { productionWorkflows } from '../../../shared/production-workflows'
 import { folioLabel } from '../../../shared/book-spreads'
+import { linkedPageSequences } from '../../../shared/linked-pages'
 import { comicSkills, skillKeywords } from '../../../shared/comic-skills'
 import { useAnimatedDialog } from '../backdrop-close'
 import { elementTypeLabels, useBoardItems } from '../board/board-items'
 import { state } from '../editor'
 import {
   activeTab,
+  compositionLocation,
   createBoard,
   locateComposition,
   openBoardsOverview,
@@ -52,6 +54,7 @@ const groupIcons = {
   命令: Command,
   画布: Frame,
   书稿页: BookOpen,
+  三页连读: BookOpen,
   画布元素: Layers,
   漫画技巧: LibraryBig,
   'AI 制作流程': LibraryBig,
@@ -140,6 +143,20 @@ const entries = computed<Entry[]>(() => {
       group: '书稿页' as const,
       label: (number ? folioLabel(number, end) : '独立备选') + ' · ' + page.name,
       run: () => locateComposition(page.id),
+    })),
+    ...linkedPageSequences(project).map((row) => ({
+      id: 'sequence:' + row.currentId,
+      group: '三页连读' as const,
+      label: '连读 ' + folioLabel(row.start, row.end) + ' · ' + row.current.name,
+      run: () => {
+        compositionLocation.value = {
+          projectId: project.id,
+          boardId: row.boardId,
+          itemId: row.currentId,
+          linkedPortals: row.portals,
+        }
+        openBoardTab(row.boardId)
+      },
     })),
     ...(activeTab.value?.kind === 'board'
       ? model.elementList.value.map((item) => ({

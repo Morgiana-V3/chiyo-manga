@@ -8,6 +8,8 @@ import { createProject, makeLayer, type CommandRequest, type HostState } from '.
 import { ProjectStore } from '../src/main/project-store'
 import {
   execute,
+  file as fileCommand,
+  savingProject,
   state,
   page,
   previewLayer,
@@ -18,6 +20,8 @@ import { copyLayer, canPasteLayers } from '../src/renderer/src/layer-clipboard'
 import { scriptDrafts, updateScript } from '../src/renderer/src/lettering-session'
 import {
   getViewport,
+  activeTabId,
+  openBoardsOverview,
   saveViewport,
   readerBookmark,
   readerOpen,
@@ -114,4 +118,55 @@ test('同一工程重开时丢弃旧预览和未执行命令，不让迟到的�
   assert.equal(candidateReview.value, undefined)
   assert.equal(scriptDrafts.size, 0)
   assert.equal(page.value?.layers[0].opacity, 1)
+  openBoardsOverview('manuscript')
+  saveViewport('board:default', { zoom: 2, offsetX: 50, offsetY: 40 })
+  readerOpen.value = true
+  const other = new ProjectStore(join(root, 'other'), store.runtime)
+  other.open(file)
+  other.execute(
+    { type: 'project.rename', name: '同步后' },
+    other.project.revision,
+    crypto.randomUUID(),
+  )
+  other.save(file)
+  assert.equal(store.sync.pull(), true)
+  state.value = store.state()
+  await nextTick()
+  assert.equal(state.value.project.name, '同步后')
+  assert.equal(activeTabId.value, 'boards-overview')
+  assert.equal(readerOpen.value, true)
+  assert.equal(getViewport('board:default')?.zoom, 2)
+})
+
+test('整册保存未结束时，连续按 Ctrl+S 只发起一次保存', async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  let calls = 0
+  let finish!: () => void
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      chiyo: {
+        file: async () => {
+          calls++
+          await pending
+          throw new Error('模拟写入失败')
+        },
+      },
+    },
+  })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else Reflect.deleteProperty(globalThis, 'window')
+  })
+  const saving = fileCommand('save')
+  const repeated = fileCommand('save')
+  await nextTick()
+  assert.equal(savingProject.value, true)
+  assert.equal(calls, 1)
+  finish()
+  await Promise.all([saving, repeated])
+  assert.equal(savingProject.value, false)
 })

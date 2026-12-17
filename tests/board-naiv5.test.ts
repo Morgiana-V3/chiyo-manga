@@ -900,17 +900,20 @@ test('元素分组使用书稿页序并保留各卡片的画布层级', () => {
     { kind: 'portal', z: 4 },
     { kind: 'blocking', z: 9 },
     { kind: 'camera', z: 10 },
+    { kind: 'review', z: 11 },
   ] as const
   const items = [...cards]
   const before = structuredClone(items)
   const groups = groupBoardElements(items)
   assert.deepEqual(
     groups.map((g) => g.kind),
-    ['page', 'image', 'nai-v5', 'gpt-image', 'text', 'portal', 'blocking', 'camera'],
+    ['page', 'image', 'nai-v5', 'gpt-image', 'text', 'portal', 'blocking', 'camera', 'review'],
   )
   assert.deepEqual(groups.find((group) => group.kind === 'portal')?.rows, [cards[6]])
   assert.deepEqual(groups.find((group) => group.kind === 'blocking')?.rows, [cards[7]])
-  assert.equal(groups.at(-1)?.label, '3D 镜头')
+  assert.equal(groups.at(-2)?.label, '3D 镜头')
+  assert.deepEqual(groups.at(-2)?.rows, [cards[8]])
+  assert.equal(groups.at(-1)?.label, '验收单')
   assert.deepEqual(groups.at(-1)?.rows, [cards.at(-1)])
   assert.deepEqual(
     groups[0].rows.map((r) => r.z),

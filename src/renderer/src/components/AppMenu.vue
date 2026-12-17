@@ -40,6 +40,7 @@ import {
   exportManuscript,
   manuscriptExportFormat,
   mcpDialogOpen,
+  savingProject,
   state,
 } from '../editor'
 import { activeTab, readerOpen, openBoardsOverview } from '../session'
@@ -425,7 +426,15 @@ onUnmounted(() => {
         {{ cacheFailure ? '恢复副本写入失败' : '草稿 · ' + draftCount }}
       </button>
       <span
-        v-else-if="state?.dirty"
+        v-if="state?.fileIssue && !savingProject"
+        class="save-indicator file-issue"
+        role="status"
+        :title="state.fileIssue.message"
+      >
+        {{ state.fileIssue.kind === 'review' ? '有新版本' : '同步暂停' }}
+      </span>
+      <span
+        v-else-if="state?.dirty && !draftCount && !savingProject"
         class="save-indicator"
         >未保存</span
       >
@@ -465,6 +474,38 @@ onUnmounted(() => {
         <span class="pending-dot" />
       </button>
       <button
+        v-if="savingProject"
+        class="save-action has-changes"
+        aria-busy="true"
+        disabled
+      >
+        <Save :size="15" />
+        {{ state?.fileReview ? '待确认' : '保存中…' }}
+      </button>
+      <button
+        v-else-if="state?.fileIssue?.kind === 'review'"
+        class="save-action has-changes"
+        :data-tooltip="state.fileIssue.message"
+        :disabled="state.busy"
+        data-shortcut="Ctrl+S"
+        @click="file('save')"
+      >
+        <Save :size="15" />
+        对比保存
+      </button>
+      <button
+        v-else-if="state?.fileIssue"
+        aria-label="另存当前版本"
+        class="save-action has-changes"
+        :data-tooltip="state.fileIssue.message"
+        :disabled="state.busy"
+        @click="file('saveAs')"
+      >
+        <SaveAll :size="15" />
+        另存为
+      </button>
+      <button
+        v-else
         aria-label="保存"
         class="save-action"
         :class="{ 'has-changes': state?.dirty || draftCount }"
@@ -480,7 +521,10 @@ onUnmounted(() => {
           v-else
           :size="15"
         />
-        {{ state?.filePath && !state.dirty && !draftCount ? '已保存' : '保存' }}
+        <template v-if="state?.filePath && !state.dirty && !draftCount">
+          {{ state.activities.at(-1)?.source === '同步' ? '已同步' : '已保存' }}
+        </template>
+        <template v-else>保存</template>
       </button>
     </div>
   </header>
@@ -573,7 +617,7 @@ onUnmounted(() => {
 }
 
 @media (width <= 1130px) {
-  .save-indicator:not(.has-drafts) {
+  .save-indicator:not(.has-drafts, .file-issue) {
     font-size: 0;
     margin-left: 4px;
   }

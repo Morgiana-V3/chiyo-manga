@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { blankBookPage, pageCardSize } from '../../../shared/book-spreads'
 import { publicationPages } from '../../../shared/model'
+import { reviewProgress } from '../../../shared/page-review'
 import { boardSlot, initialSheet } from '../../../shared/page-workspaces'
 import { SquareArrowOutUpRight } from 'lucide-vue-next'
 import { portalDraftSize } from '../board/portal-options'
@@ -93,6 +94,7 @@ const emit = defineEmits<{
   selectMany: [elementIds: string[]]
   quoteToAi: [elementIds: string[]]
   quotePrompt: [text: string]
+  reviewAi: [id: string]
   placement: [kind: PlacementKind | undefined]
   browseAssets: [point: Point, itemId?: string]
   editingComposition: [composition: { itemId: string; pageId: string; title: string } | undefined]
@@ -201,10 +203,11 @@ const noteTarget = computed(() =>
   selected.value?.kind === 'text' ? selected.value.note?.target : undefined,
 )
 function locateNote(note: CanvasItem) {
-  if (note.kind !== 'text' || !note.note?.target) return
-  const pageCard = items.value.find(
-    (i) => i.kind === 'page' && i.pageId === note.note?.target?.pageId,
-  )
+  let pageId: string | undefined
+  if (note.kind === 'review') pageId = note.review.pageId
+  if (note.kind === 'text') pageId = note.note?.target?.pageId
+  if (!pageId) return
+  const pageCard = items.value.find((i) => i.kind === 'page' && i.pageId === pageId)
   if (!pageCard) return
   selectElement(note.id)
   const page = displayBounds(pageCard)
@@ -247,6 +250,14 @@ const camera = useBoardCamera(
       const page = items.value.find((entry) => entry.kind === 'page' && entry.pageId === pageId)
       if (!page) continue
       return [displayBounds(page), displayBounds(item)]
+    }
+    const sheets = items.value.filter((item) => item.kind === 'review' && item.review.pageId)
+    for (const status of ['reject', 'pending']) {
+      for (const sheet of sheets) {
+        if (sheet.kind !== 'review' || reviewProgress(sheet.review).status !== status) continue
+        const page = items.value.find((i) => i.kind === 'page' && i.pageId === sheet.review.pageId)
+        if (page) return [displayBounds(page), displayBounds(sheet)]
+      }
     }
   },
 )
@@ -1031,6 +1042,8 @@ async function openItem(item: CanvasItem, focus = true): Promise<void> {
     configure(item)
   } else if (item.kind === 'blocking' || item.kind === 'camera') {
     blockingId.value = item.id
+  } else if (item.kind === 'review') {
+    locateNote(item)
   } else if (item.kind === 'text') {
     beginText(item)
   } else {
@@ -1257,6 +1270,21 @@ defineExpose({
   exportSelected,
   fit,
   focusElement,
+  async focusSequence(ids: string[]) {
+    cancelArea()
+    placement.value = undefined
+    stopComposition()
+    setSelection([])
+    grouping.selectedId.value = undefined
+    await nextTick()
+    const cards = items.value.filter((item) => ids.includes(item.id))
+    if (!stage.value || cards.length !== 3) return
+    framedPageId = undefined
+    camera.fit(
+      true,
+      cards.map((item) => displayBounds(item)),
+    )
+  },
   focusSpread(left: string, right: string) {
     const ids = [left, right]
     const bounds = enclosingBox(
@@ -1356,7 +1384,16 @@ defineExpose({
             :bounds="displayBounds(item)"
             :blocking-previews="blockingPreviews"
             :obstacle-tool="obstacleTool?.cardId === item.id ? obstacleTool : undefined"
-            :class="[{ 'is-drop-target': item.id === dropTargetId }, wires?.targetClass(item)]"
+            :class="[
+              {
+                'is-drop-target': item.id === dropTargetId,
+                'is-under-review':
+                  item.kind === 'page' &&
+                  selected?.kind === 'review' &&
+                  item.pageId === selected.review.pageId,
+              },
+              wires?.targetClass(item),
+            ]"
             :title="itemTitle(item)"
             :meta="itemMeta(item)"
             :crop="itemCrop(item)"
@@ -1375,6 +1412,7 @@ defineExpose({
             :layers-open="layersOpen"
             :resizable="!areaMode && !placement"
             @locate-note="locateNote(item)"
+            @review-ai="emit('reviewAi', item.id)"
             @wire="(event, side) => wires?.start(event, item, side)"
             @preview-blocking="previewBlocking(item.id, $event)"
             @obstacle="obstacleTool = $event ? { cardId: item.id, id: $event } : undefined"
@@ -1470,6 +1508,7 @@ defineExpose({
             @rename="beginRename(toolItem)"
             @duplicate="duplicateItems([toolItem])"
             @note="commands.addNote(toolItem)"
+            @review="commands.addReview(toolItem)"
             @export="exportItem(toolItem)"
             @toggle-lock="commands.toggleLock(toolItem)"
             @remove="deleteSelection"

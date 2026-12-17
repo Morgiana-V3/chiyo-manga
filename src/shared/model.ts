@@ -1,6 +1,8 @@
 import {
   boardSchema,
   namedBoardSchema,
+  maxBoardItems,
+  maxProjectBoards,
   boardNameSchema,
   boardPlacementSchema,
   boardItemSchema,
@@ -558,12 +560,17 @@ export const projectFontSchema = z
   })
   .refine((f) => f.path === `fonts/${f.id}.${f.format}`, '字体归档路径无效')
 export type ProjectFont = z.infer<typeof projectFontSchema>
-export const maxPageVersions = 300
-export const maxProjectAssets = 2000
+// Leave space for a version or a source image at every possible board position.
+// Removing a board must not reduce capacity or invalidate retained artwork.
+export const maxPageVersions = maxProjectBoards * maxBoardItems
+export const maxProjectAssets = maxProjectBoards * maxBoardItems
 export const maxBookPages = 100
 export const projectSchema = z.object({
   board: boardSchema.optional(),
-  boards: z.array(namedBoardSchema).max(199).optional(),
+  boards: z
+    .array(namedBoardSchema)
+    .max(maxProjectBoards - 1)
+    .optional(),
   schema: z.literal(1),
   id: identifier,
   name: z.string().min(1).max(200),
@@ -1041,6 +1048,7 @@ export interface Proposal {
 }
 export interface HostState {
   documentSession?: number
+  syncedFromSession?: number
   updatedBalloons?: number
   project: Project
   activities: Activity[]
@@ -1051,6 +1059,10 @@ export interface HostState {
   canRedo: boolean
   filePath: string | null
   dirty: boolean
+  fileSha256?: string
+  fileIssue?: { kind: 'review' | 'unavailable'; message: string }
+  fileReview?: import('./file-review').FileReview
+  pendingDrafts?: number
   runtime: { root: string; dataDirectory: string; mode: string; mcpConfig: string }
 }
 export interface CommandRequest {
@@ -1071,6 +1083,7 @@ export interface PsdPreview {
 }
 
 export interface ChiyoApi {
+  decideFile(ticket: string, choice: import('./file-review').FileDecision): void
   previewPsd(): Promise<PsdPreview | null>
   importPsd(ticket: string, mode: 'layers' | 'merged'): Promise<HostState>
   boardRunGptImage(cardId: string): Promise<HostState>
@@ -1279,19 +1292,19 @@ export function validateProject(project: Project): void {
   }
   if ([...groups.values()].some((count) => count !== 1))
     throw new Error('同一方案组必须恰好有一个正式采用页')
+  const assets = new Map(project.assets.map((asset) => [asset.id, asset]))
   for (const asset of project.assets) {
-    if (
-      asset.matte &&
-      !project.assets.some(
-        (a) =>
-          a.id === asset.matte?.sourceId &&
-          a.sha256 === asset.matte.sourceHash &&
-          !a.matte &&
-          a.width === asset.width &&
-          a.height === asset.height,
+    if (asset.matte) {
+      const source = assets.get(asset.matte.sourceId)
+      if (
+        !source ||
+        source.sha256 !== asset.matte.sourceHash ||
+        source.matte ||
+        source.width !== asset.width ||
+        source.height !== asset.height
       )
-    )
-      throw new Error('透明前景的原始画稿缺失或不匹配')
+        throw new Error('透明前景的原始画稿缺失或不匹配')
+    }
     if (
       asset.panelSample &&
       (asset.width !== asset.panelSample.rect.width ||
@@ -1320,13 +1333,10 @@ export function validateProject(project: Project): void {
   }
   for (const page of project.pages) {
     if (page.approvedDraft) {
-      const draft = project.assets.find((a) => a.id === page.approvedDraft?.assetId)
+      const draft = assets.get(page.approvedDraft.assetId)
       if (!draft || draft.sha256 !== page.approvedDraft.sha256)
         throw new Error('已确认底稿缺失或校验不符')
-      if (
-        page.approvedDraft.styleId &&
-        !project.assets.some((a) => a.id === page.approvedDraft!.styleId)
-      )
+      if (page.approvedDraft.styleId && !assets.has(page.approvedDraft.styleId))
         throw new Error('底稿画风母版缺失')
     }
     const annotations = page.annotations ?? []
@@ -1337,19 +1347,18 @@ export function validateProject(project: Project): void {
       if (a.panelId && !page.layers.some((l) => l.kind === 'panel' && l.id === a.panelId))
         throw new Error('批注画格不存在')
       for (const ref of a.references) {
-        const asset = project.assets.find((asset) => asset.id === ref.assetId)
+        const asset = assets.get(ref.assetId)
         if (!asset || (ref.viewId && !asset.referenceViews?.some((v) => v.id === ref.viewId)))
           throw new Error('批注参考素材或局部取景不存在')
       }
       for (const id of [...a.candidateAssetIds, a.adoptedAssetId, a.sourceSnapshotAssetId]) {
-        if (id && !project.assets.some((asset) => asset.id === id))
-          throw new Error('批注候选素材不存在')
+        if (id && !assets.has(id)) throw new Error('批注候选素材不存在')
       }
     }
     const proofs = page.proofs ?? []
     if (new Set(proofs.map((proof) => proof.id)).size !== proofs.length)
       throw new Error('成页核对记录编号重复')
-    if (proofs.some((proof) => !project.assets.some((asset) => asset.id === proof.referenceId)))
+    if (proofs.some((proof) => !assets.has(proof.referenceId)))
       throw new Error('成页核对记录引用的设计稿不存在')
     if (page.margin * 2 >= Math.min(page.width, page.height)) {
       throw new Error('安全边距必须小于页面短边的一半')
@@ -1364,7 +1373,7 @@ export function validateProject(project: Project): void {
         if (tail.anchor) {
           const anchor = tail.anchor
           const image = page.layers.find((l) => l.id === anchor.layerId && l.kind === 'image')
-          const asset = project.assets.find((a) => a.id === anchor.assetId)
+          const asset = assets.get(anchor.assetId)
           if (
             layer.kind !== 'balloon' ||
             !image ||
@@ -1383,9 +1392,7 @@ export function validateProject(project: Project): void {
         throw new Error('拟声字需要 1 至 96 个单行字符')
       if (
         layer.screenPhoto &&
-        (layer.kind !== 'image' ||
-          !layer.assetId ||
-          !project.assets.some((a) => a.id === layer.screenPhoto?.assetId))
+        (layer.kind !== 'image' || !layer.assetId || !assets.has(layer.screenPhoto.assetId))
       )
         throw new Error('屏内照片必须引用已有画稿和照片')
       if (
@@ -1407,13 +1414,10 @@ export function validateProject(project: Project): void {
       ) {
         throw new Error('细节明暗需要带有取景和有效轮廓的贴片')
       }
-      if (
-        layer.sceneCamera &&
-        (layer.kind !== 'panel' || !project.assets.some((a) => a.id === layer.sceneCamera?.assetId))
-      )
+      if (layer.sceneCamera && (layer.kind !== 'panel' || !assets.has(layer.sceneCamera.assetId)))
         throw new Error('场景机位必须绑定在画格上，并引用工程中的素材')
       if (layer.sample) {
-        const a = project.assets.find((a) => a.id === layer.assetId)
+        const a = layer.assetId && assets.get(layer.assetId)
         const { dx, dy } = layer.sample
         if (
           layer.kind !== 'image' ||
@@ -1483,7 +1487,7 @@ export function validateProject(project: Project): void {
         ...(layer.imageVersions ?? []),
         ...(layer.regions ?? []).flatMap((region) => region.referenceIds),
       ]) {
-        if (!project.assets.some((asset) => asset.id === id)) {
+        if (!assets.has(id)) {
           throw new Error('图层引用的素材不存在')
         }
       }

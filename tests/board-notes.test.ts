@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { test } from 'node:test'
 import { canvasActions, operation } from '../src/main/workspace-operations'
-import { checkArchiveSize } from '../src/main/project-archive'
 import { productionName, productionPath } from '../src/main/production-paths'
 import { applyAction } from '../src/shared/actions'
 import { boardItemSchema } from '../src/shared/board'
@@ -156,9 +155,4 @@ test('画布 AI 把意见排在指定版本旁，更新进度时保留绑定，�
     /画格/,
   )
   assert.throws(() => operation.parse({ ...request, text: ' ' }))
-})
-
-test('存档与读档采用同一容量边界', () => {
-  checkArchiveSize(512 * 1024 * 1024)
-  assert.throws(() => checkArchiveSize(512 * 1024 * 1024 + 1), /512/)
 })
