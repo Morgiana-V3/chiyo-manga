@@ -22,7 +22,13 @@ function quad(
   mesh.colors.push(color, color)
 }
 
-function silhouette(mesh: CameraMesh, actor: BlockingActor, heading: number, span: number) {
+function silhouette(
+  mesh: CameraMesh,
+  actor: BlockingActor,
+  heading: number,
+  span: number,
+  guides: boolean,
+) {
   const [originX, , originZ] = worldPoint(actor, 0, span)
   const sin = Math.sin((heading - 180) * radians)
   const cos = Math.cos((heading - 180) * radians)
@@ -96,10 +102,34 @@ function silhouette(mesh: CameraMesh, actor: BlockingActor, heading: number, spa
     head.push([1.58 + 0.14 * Math.sin(angle), 0.113 * radius, 0.117 * radius])
   }
   shape(head, 20)
+  if (guides) {
+    // Project two construction lines on the front half of the head. The
+    // depth buffer hides the far side and any parts behind other actors.
+    for (const vertical of [false, true]) {
+      for (let i = 0; i <= 32; i++) {
+        const angle = (i / 32 - 0.5) * Math.PI
+        for (const offset of [-0.012, 0.012]) {
+          const longitude = vertical ? offset : angle
+          const latitude = vertical ? angle : offset
+          const px = 0.114 * Math.sin(longitude) * Math.cos(latitude)
+          const pz = 0.118 * Math.cos(longitude) * Math.cos(latitude)
+          mesh.points.push([
+            originX + px * cos - pz * sin,
+            1.58 + 0.141 * Math.sin(latitude),
+            originZ + px * sin + pz * cos,
+          ])
+        }
+        if (i > 0) {
+          const end = mesh.points.length
+          quad(mesh, actor.slot, 0x645e70, end - 4, end - 3, end - 1, end - 2)
+        }
+      }
+    }
+  }
   shape(
     [
       [1.54, 0, 0, 0, 0.106],
-      [1.554, 0.022, 0.041, 0, 0.112],
+      [1.554, 0.022, guides ? 0.019 : 0.041, 0, 0.112],
       [1.6, 0, 0, 0, 0.108],
     ],
     8,
@@ -160,12 +190,12 @@ function scenery(mesh: CameraMesh, layout: BlockingLayout) {
   }
 }
 
-export function stageMesh(layout: BlockingLayout) {
+export function stageMesh(layout: BlockingLayout, { faceGuides = false } = {}) {
   const mesh: CameraMesh = { points: [], indices: [], ids: [], colors: [] }
   const span = layout.stage?.span ?? stageMetres
   scenery(mesh, layout)
   for (const actor of layout.lens?.backgroundOnly ? [] : layout.actors) {
-    silhouette(mesh, actor, actorHeading(actor, layout.actors), span)
+    silhouette(mesh, actor, actorHeading(actor, layout.actors), span, faceGuides)
   }
   for (const prop of layout.obstacles ?? []) {
     const [x, , z] = worldPoint(prop, 0, span)

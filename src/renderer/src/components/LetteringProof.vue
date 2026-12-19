@@ -133,6 +133,7 @@ function pick(event: PointerEvent, layer: Layer) {
           />
           <ArtworkSurface
             :layers="previewLayers"
+            :storyboard-view="page.storyboard ? 'preview' : undefined"
             interactive
             @down="pick"
           />

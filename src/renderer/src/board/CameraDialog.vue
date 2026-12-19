@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
-import { Camera, Check, Copy, Download, Grid3X3, RotateCcw, X } from 'lucide-vue-next'
+import {
+  Camera,
+  Check,
+  Copy,
+  Download,
+  Grid3X3,
+  PanelsTopLeft,
+  RotateCcw,
+  X,
+} from 'lucide-vue-next'
 import { cameraScene, type CameraCard } from '../../../shared/board'
 import {
   cameraAngle,
@@ -17,6 +26,10 @@ import { useAnimatedDialog } from '../backdrop-close'
 import { error, execute, state } from '../editor'
 import AppSelect from '../components/AppSelect.vue'
 import CameraPreview from './CameraPreview.vue'
+import LinkedPanelPreview from './LinkedPanelPreview.vue'
+import { defaultBinding } from '../../../shared/book-spreads'
+import type { Layer } from '../../../shared/model'
+import { readingPanels } from '../../../shared/panel-order'
 import CameraControls from './CameraControls.vue'
 import { drawStudio } from './camera-render'
 import { subjectColor } from './nai-v5'
@@ -45,6 +58,28 @@ const ratios = Object.keys(cameraRatios).map((value) => ({
   value: value as Lens['ratio'],
   label: value,
 }))
+const showPanel = ref(true)
+const linkedPanels = computed(() => {
+  const project = state.value!.project
+  const direction = (project.binding ?? defaultBinding).direction
+  return project.pages.flatMap((page) => {
+    const linked = (layer: Layer) => layer.storyboardShot?.cameraId === props.card.id
+    if (!page.storyboard || !page.layers.some(linked)) return []
+    return readingPanels(page, direction).flatMap((panel, index) =>
+      linked(panel)
+        ? [
+            {
+              value: page.id + '/' + panel.id,
+              label: page.name + ' · 第 ' + (index + 1) + ' 格',
+              page,
+              panel,
+            },
+          ]
+        : [],
+    )
+  })
+})
+const panelVisible = computed(() => showPanel.value && linkedPanels.value.length > 0)
 const grid = ref(false)
 const labels = ref(true)
 // Local background studies never change the lens, generation wires or AI inputs.
@@ -163,6 +198,15 @@ onMounted(() => dialog.value?.showModal())
       <Camera :size="17" />
       <h2>{{ card.title || '3D 镜头' }}</h2>
       <button
+        v-if="linkedPanels.length"
+        class="subtle"
+        :aria-pressed="showPanel"
+        title="对照分镜裁切，导出仍使用原镜头画幅"
+        @click="showPanel = !showPanel"
+      >
+        <PanelsTopLeft :size="14" />分镜预览
+      </button>
+      <button
         class="subtle"
         :disabled="saving"
         @click="reset"
@@ -227,23 +271,34 @@ onMounted(() => dialog.value?.showModal())
             />
           </div>
         </div>
-        <div class="monitor">
-          <div
-            class="frame"
-            :style="{ '--ratio': cameraRatios[lens.ratio] }"
-            :class="{ thirds: grid }"
-          >
-            <CameraPreview
-              large
-              :scene="scene"
-              :interactive="!saving"
-              :hide-labels="!labels"
-              :ink="ink"
-              @adjust="preview = $event"
-              @cancel="preview = undefined"
-              @commit="adjust"
-            />
+        <div
+          class="camera-monitors"
+          :class="{ linked: panelVisible }"
+        >
+          <div class="monitor">
+            <div
+              class="frame"
+              :style="{ '--ratio': cameraRatios[lens.ratio] }"
+              :class="{ thirds: grid }"
+            >
+              <CameraPreview
+                large
+                :scene="scene"
+                :interactive="!saving"
+                :hide-labels="!labels"
+                :ink="ink"
+                @adjust="preview = $event"
+                @cancel="preview = undefined"
+                @commit="adjust"
+              />
+            </div>
           </div>
+          <LinkedPanelPreview
+            v-if="panelVisible"
+            :camera-id="card.id"
+            :scene="scene"
+            :choices="linkedPanels"
+          />
         </div>
         <div class="guide">
           <span
@@ -342,3 +397,22 @@ onMounted(() => dialog.value?.showModal())
 </template>
 
 <style scoped lang="less" src="./camera-dialog.less"></style>
+
+<style scoped lang="less">
+.camera-monitors {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  gap: 8px;
+}
+
+.camera-monitors.linked {
+  grid-template-columns: minmax(0, 1fr) 35%;
+}
+
+header button[aria-pressed='true'] {
+  background: #3c3f4d;
+  color: var(--text);
+}
+</style>

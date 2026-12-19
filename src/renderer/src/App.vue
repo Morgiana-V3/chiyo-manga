@@ -334,6 +334,7 @@ onMounted(async () => {
       if (['edit-frame', 'hand'].some((tool) => tool === options.tool))
         throw new Error('当前画布不支持此工具')
       if (!composition.itemId) throw new Error('请先打开画布中的构图')
+      if (options.tool === 'layout' && !page.value?.storyboard) throw new Error('请先打开分镜稿')
       if (isRegionTool(options.tool)) {
         if (!regionReady.value || regionBusy.value) throw new Error('请先选择可编辑的原始画稿')
         if (

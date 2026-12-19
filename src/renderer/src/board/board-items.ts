@@ -27,7 +27,8 @@ export const elementTypeLabels = {
 } as const
 export type CanvasItem = BoardElement
 export type Point = [number, number]
-export type PlacementKind = Exclude<BoardElement['kind'], 'page'> | 'composition' | 'group' | 'note'
+export type PlacementKind =
+  Exclude<BoardElement['kind'], 'page'> | 'composition' | 'storyboard' | 'group' | 'note'
 export const defaultGroupSize = { width: 320, height: 200 }
 export type Placement = { kind: PlacementKind; assetId?: string }
 export interface OutlineEntry {

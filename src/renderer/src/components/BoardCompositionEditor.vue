@@ -10,6 +10,7 @@ import {
   ScanLine,
   CircleCheck,
   Layers3,
+  LayoutDashboard,
   Lasso,
   ListOrdered,
   MapPin,
@@ -337,6 +338,7 @@ const tools = [
   { id: 'select', key: 'v', label: '选择', icon: MousePointer2 },
   { id: 'panel', key: 'f', label: '画格', icon: PanelsTopLeft },
   { id: 'knife', key: 'k', label: '切分画格', icon: Scissors },
+  { id: 'layout', key: 'g', label: '调整版式', icon: LayoutDashboard },
   { id: 'nodes', key: 'n', label: '调整节点', icon: Spline },
   { id: 'balloon', key: 'b', label: '气泡', icon: MessageCircle },
   { id: 'text', key: 't', label: '文字', icon: Type },
@@ -347,6 +349,7 @@ const tools = [
 const availableTools = computed(() =>
   tools.filter((entry) => {
     if (entry.id === 'region') return regionReady.value
+    if (entry.id === 'layout') return page.value?.storyboard && visiblePanels.value.length > 0
     if (entry.id === 'knife') {
       return !!activePanel.value
     }
@@ -487,7 +490,7 @@ function handleKey(event: KeyboardEvent): void {
     if (!event.repeat) void removeRegion()
     return
   }
-  if (regionMode.value && canvas.value?.activeGesture) {
+  if ((regionMode.value || composition.tool === 'layout') && canvas.value?.activeGesture) {
     event.preventDefault()
     event.stopPropagation()
     return
@@ -818,6 +821,27 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
         @keydown="handleKey"
       />
       <div
+        v-if="composition.tool === 'layout'"
+        class="composition-controls frame-bar layout-bar"
+        role="toolbar"
+        aria-label="版式调整工具"
+        @keydown="handleKey"
+        @wheel.stop
+      >
+        <LayoutDashboard :size="16" />
+        <span>拖中点移动格线 · 拖端点调角度 · 按住 Alt 只调整一格</span>
+        <button
+          type="button"
+          class="text-control"
+          aria-label="返回选择"
+          data-tooltip="返回选择"
+          data-shortcut="Esc"
+          @click="chooseTool('select')"
+        >
+          <CircleCheck :size="16" /> 返回选择
+        </button>
+      </div>
+      <div
         v-if="composition.tool === 'panel'"
         class="composition-controls frame-bar"
         role="toolbar"
@@ -852,7 +876,9 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
       </div>
       <div
         v-show="
-          !canvas?.editingText && !regionMode && !['knife', 'panel'].includes(composition.tool)
+          !canvas?.editingText &&
+          !regionMode &&
+          !['knife', 'panel', 'layout'].includes(composition.tool)
         "
         class="composition-controls"
         role="toolbar"
@@ -908,12 +934,18 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
         </div>
         <button
           v-for="entry in tools.filter(
-            (t) => t.id !== 'balloon' && (t.id !== 'region' || regionReady),
+            (t) =>
+              t.id !== 'balloon' &&
+              (t.id !== 'region' || regionReady) &&
+              (t.id !== 'layout' || page?.storyboard),
           )"
           :key="entry.id"
           type="button"
+          :class="{ 'text-control': entry.id === 'layout' }"
           :aria-label="entry.label"
-          :data-tooltip="entry.label"
+          :data-tooltip="
+            entry.id === 'layout' && !visiblePanels.length ? '先绘制画格' : entry.label
+          "
           :data-shortcut="entry.key.toUpperCase()"
           :aria-pressed="composition.tool === entry.id"
           :disabled="state?.busy || !availableTools.includes(entry)"
@@ -923,6 +955,7 @@ onUnmounted(() => window.removeEventListener('keydown', sessionKey, true))
             :is="entry.icon"
             :size="16"
           />
+          <span v-if="entry.id === 'layout'">{{ entry.label }}</span>
         </button>
         <button
           type="button"

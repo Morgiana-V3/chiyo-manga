@@ -15,7 +15,9 @@ import type {
   NaiV5Reference,
   NaiV5Recipe,
 } from '../../../shared/board'
-import { execute, notice, state } from '../editor'
+import { error, execute, notice, notifyUndo, state } from '../editor'
+import { defaultBinding } from '../../../shared/book-spreads'
+import { storyboardPorts, type StoryboardPort } from './storyboard-ports'
 import Img2imgOptions from './Img2imgOptions.vue'
 import BoardReferenceOptions from './BoardReferenceOptions.vue'
 import BoardPopover from './BoardPopover.vue'
@@ -48,7 +50,14 @@ const emit = defineEmits<{
 }>()
 type Origin = { id: string; port: WirePort }
 const drag = ref<
-  Origin & { pointer: number; start: Point; moved: boolean; end: Point; target?: string }
+  Origin & {
+    pointer: number
+    start: Point
+    moved: boolean
+    end: Point
+    target?: string
+    panel?: StoryboardPort
+  }
 >()
 const picker = ref<Origin & { x: number; y: number; point?: Point }>()
 const pickerSource = computed(() =>
@@ -61,7 +70,8 @@ const pickerTitle = computed(() => {
     pickerSource.value.blocking &&
     'sourceCardId' in pickerSource.value.blocking
   )
-    return '沿用机位或连接生图节点'
+    return '沿用机位、连接画格或生图节点'
+  if (pickerSource.value?.kind === 'camera') return '连接分镜画格或生图节点'
   if (pickerSource.value?.kind === 'blocking') {
     return picker.value?.port === 'input' ? '选择上一格站位图' : '连接下一格、3D 镜头或生图节点'
   }
@@ -104,12 +114,56 @@ function openEditor(event: MouseEvent, key: string) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   editor.value = { key, x: rect.left, y: rect.bottom }
 }
+const storyboards = computed(() => {
+  const direction = (props.model.project.value?.binding ?? defaultBinding).direction
+  const pages = new Map<string, ReturnType<typeof storyboardPorts>>()
+  for (const item of props.model.items.value) {
+    if (item.kind !== 'page') continue
+    const page = props.model.pageById(item.pageId)
+    if (page?.storyboard)
+      pages.set(item.id, storyboardPorts(item, page, props.bounds(item), direction))
+  }
+  return pages
+})
+const panelChoices = computed(() =>
+  pickerSource.value?.kind === 'camera' && picker.value?.port === 'output'
+    ? [...storyboards.value.values()].flatMap((entry) => entry.ports)
+    : [],
+)
+function panelChoiceLabel(slot: StoryboardPort, cameraId: string) {
+  if (slot.locked) return '已锁定'
+  if (slot.panel.storyboardShot?.cameraId === cameraId) return '已连接'
+  return slot.panel.storyboardShot ? '替换镜头' : '连接镜头'
+}
+async function setPanelShot(slot: StoryboardPort, cameraId?: string) {
+  picker.value = undefined
+  if (state.value?.busy) return
+  if (slot.locked) {
+    notice.value = '请先解锁分镜稿和画格'
+    return
+  }
+  const old = slot.panel.storyboardShot
+  if (cameraId && old?.cameraId === cameraId) {
+    notice.value = '该镜头已连接第 ' + slot.rank + ' 格'
+    return
+  }
+  await execute({
+    type: 'layer.update',
+    pageId: slot.target.pageId,
+    id: slot.panel.id,
+    patch: { storyboardShot: cameraId ? { cameraId, subjectsOnly: old?.subjectsOnly } : null },
+  })
+  const message = old ? '已换用新镜头' : '已连接镜头'
+  if (!error.value) notifyUndo('第 ' + slot.rank + ' 格' + (cameraId ? message : '已断开镜头'))
+}
 type Link =
+  | { sourceCardId: string; panelPort: StoryboardPort }
   | GptImageReference
   | NaiV5Reference
   | NonNullable<NaiV5Recipe['img2img']>
   | Extract<import('../../../shared/scene-blocking').BlockingLink, { sourceCardId: string }>
 function wireKey(id: string, reference: Link) {
+  if ('panelPort' in reference) return id + '/panel/' + reference.panelPort.panel.id
   if (!('assetId' in reference)) {
     return id + '/blocking/' + reference.sourceCardId
   }
@@ -121,22 +175,34 @@ const wires = computed(() => {
   const items = props.model.items.value
   const occupied = [...cardBounds.value]
   return items.flatMap((target) => {
-    if (!('recipe' in target) && target.kind !== 'blocking' && target.kind !== 'camera') {
+    if (
+      !('recipe' in target) &&
+      target.kind !== 'blocking' &&
+      target.kind !== 'camera' &&
+      target.kind !== 'page'
+    ) {
       return []
     }
     const links: Link[] = 'recipe' in target ? [...target.recipe.references] : []
     if (target.kind === 'nai-v5' && target.recipe.img2img) {
       links.push(target.recipe.img2img)
     }
-    const plan = target.kind === 'blocking' ? target.previous : target.blocking
-    if (plan && 'sourceCardId' in plan) {
-      links.push(plan)
+    if (target.kind === 'page') {
+      for (const panelPort of storyboards.value.get(target.id)?.ports ?? []) {
+        const shot = panelPort.panel.storyboardShot
+        if (shot) links.push({ sourceCardId: shot.cameraId, panelPort })
+      }
+    } else {
+      const plan = target.kind === 'blocking' ? target.previous : target.blocking
+      if (plan && 'sourceCardId' in plan) links.push(plan)
     }
     const connected = links.flatMap((reference, index) => {
       const sourceKey = wireKey(target.id, reference)
       const key = sourceKey + ':' + index
       let source: BoardElement | undefined
-      if (!('assetId' in reference)) {
+      if ('panelPort' in reference) {
+        source = items.find((item) => item.kind === 'camera' && item.id === reference.sourceCardId)
+      } else if (!('assetId' in reference)) {
         source = items.find(
           (item) =>
             (item.kind === 'blocking' || item.kind === 'camera') &&
@@ -155,7 +221,7 @@ const wires = computed(() => {
       const offset = (shared.indexOf(wire) - (shared.length - 1) / 2) * 34
       const route = referenceWireRoute(
         props.bounds(wire.source),
-        props.bounds(target),
+        'panelPort' in wire.reference ? wire.reference.panelPort.anchor : props.bounds(target),
         offset,
         occupied,
       )
@@ -165,7 +231,13 @@ const wires = computed(() => {
   })
 })
 const editing = computed(() => wires.value.find((wire) => wire.key === editor.value?.key))
+const editorPanel = computed(() =>
+  editing.value && 'panelPort' in editing.value.reference
+    ? editing.value.reference.panelPort
+    : undefined,
+)
 const editorTitle = computed(() => {
+  if (editorPanel.value) return '分镜稿 · 第 ' + editorPanel.value.rank + ' 格'
   if (editing.value?.source.kind === 'camera') return '3D 镜头连线'
   if (editing.value?.target.kind === 'camera') return '取景站位'
   if (editing.value?.target.kind === 'blocking') return '前后格对照'
@@ -197,6 +269,11 @@ const dragOrigin = computed(() => {
   const id = drag.value?.id
   return id ? props.model.items.value.find((item) => item.id === id) : undefined
 })
+const panelHighlight = computed(() => {
+  if (drag.value) return drag.value.panel
+  const wire = visibleWires.value.find((wire) => wire.editingWire || wire.inspecting)
+  return wire && 'panelPort' in wire.reference ? wire.reference.panelPort : undefined
+})
 const preview = computed(() => {
   const gesture = drag.value
   const origin = dragOrigin.value
@@ -204,10 +281,12 @@ const preview = computed(() => {
   const target = props.model.items.value.find((item) => item.id === gesture.target)
   if (target) {
     const [source, sink] = gesture.port === 'output' ? [origin, target] : [target, origin]
-    return referenceWireRoute(props.bounds(source), props.bounds(sink), 0, [
-      ...cardBounds.value,
-      ...detours(),
-    ]).path
+    return referenceWireRoute(
+      props.bounds(source),
+      gesture.panel?.anchor ?? props.bounds(sink),
+      0,
+      [...cardBounds.value, ...detours()],
+    ).path
   }
   return gesture.port === 'output'
     ? wireCurve(...port(origin, true), ...gesture.end).path
@@ -244,6 +323,7 @@ function saveGpt(target: GptImageCard, references: GptImageReference[]) {
 }
 type Wire = (typeof wires.value)[number]
 function wireName(wire: Wire) {
+  if ('panelPort' in wire.reference) return '分镜 · 第 ' + wire.reference.panelPort.rank + ' 格'
   if (wire.target.kind === 'blocking') return '前后格'
   const ref = wire.reference
   if (!('assetId' in ref)) return wire.source.kind === 'camera' ? '3D 镜头' : '站位图'
@@ -284,6 +364,10 @@ function disconnect(wire: Wire, freeze = false) {
     return
   }
   editor.value = undefined
+  if ('panelPort' in wire.reference) {
+    void setPanelShot(wire.reference.panelPort)
+    return
+  }
   if (wire.target.kind === 'blocking' && wire.source.kind === 'blocking') {
     void execute({
       type: 'board.item.update',
@@ -511,7 +595,12 @@ function move(event: PointerEvent) {
   if (!origin) return cancel()
   const { other } = locate(event, origin, gesture.port)
   const pair = other && wireTarget(origin, other, gesture.port)
-  gesture.target = pair && !pair.issue ? other?.id : undefined
+  gesture.panel =
+    other && origin.kind === 'camera' && gesture.port === 'output'
+      ? storyboards.value.get(other.id)?.at(props.world(event.clientX, event.clientY))
+      : undefined
+  gesture.target =
+    (pair && !pair.issue) || (gesture.panel && !gesture.panel.locked) ? other?.id : undefined
   gesture.end =
     other && gesture.target
       ? port(other, gesture.port === 'input')
@@ -533,6 +622,19 @@ function drop(event: PointerEvent) {
       y: event.clientY,
       point: gesture.moved ? props.world(event.clientX, event.clientY) : undefined,
     }
+    return
+  }
+  if (gesture.panel) {
+    void setPanelShot(gesture.panel, origin.id)
+    return
+  }
+  if (
+    other &&
+    origin.kind === 'camera' &&
+    gesture.port === 'output' &&
+    storyboards.value.has(other.id)
+  ) {
+    notice.value = '请把镜头连线拖到分镜稿的画格内'
     return
   }
   if (other) void connect(origin, other, gesture.port)
@@ -689,6 +791,28 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
       :d="preview"
     />
   </svg>
+  <svg
+    v-if="panelHighlight"
+    class="storyboard-drop"
+    :class="{ 'is-locked': panelHighlight.locked }"
+    :style="{
+      left: panelHighlight.box.x + 'px',
+      top: panelHighlight.box.y + 'px',
+      width: panelHighlight.box.width + 'px',
+      height: panelHighlight.box.height + 'px',
+    }"
+    :viewBox="
+      [
+        panelHighlight.box.x,
+        panelHighlight.box.y,
+        panelHighlight.box.width,
+        panelHighlight.box.height,
+      ].join(' ')
+    "
+    aria-hidden="true"
+  >
+    <polygon :points="panelHighlight.points" />
+  </svg>
   <button
     v-for="wire in visibleWires"
     :key="wire.key"
@@ -760,6 +884,18 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
       </template>
       <template v-if="!picker.point">
         <button
+          v-for="slot in panelChoices"
+          :key="slot.target.id + '/' + slot.panel.id"
+          type="button"
+          :disabled="
+            slot.locked || state?.busy || slot.panel.storyboardShot?.cameraId === picker.id
+          "
+          @click="setPanelShot(slot, picker.id)"
+        >
+          <span>{{ model.itemTitle(slot.target) }} · 第 {{ slot.rank }} 格</span>
+          <small>{{ panelChoiceLabel(slot, picker.id) }}</small>
+        </button>
+        <button
           v-for="choice in choices"
           :key="choice.other.id"
           type="button"
@@ -793,10 +929,17 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
       :disabled="
         state?.busy ||
         editing.target.locked ||
+        editorPanel?.locked ||
         ('recipe' in editing.target && isGenerating(editing.target))
       "
     >
-      <template v-if="editing.target.kind === 'blocking'">
+      <p
+        v-if="editorPanel"
+        class="blocking-note"
+      >
+        画面跟随 3D 镜头，按第 {{ editorPanel.rank }} 格的形状裁切。拖入其他镜头可替换此连线。
+      </p>
+      <template v-else-if="editing.target.kind === 'blocking'">
         <p class="blocking-note">
           按角色编号比较两格。修改上一格只更新对照起点，本格站位保持独立。
         </p>
@@ -871,6 +1014,22 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
   </BoardPopover>
 </template>
 <style scoped lang="less">
+.storyboard-drop {
+  position: absolute;
+  z-index: 100002;
+  overflow: hidden;
+  color: var(--board-selection);
+  pointer-events: none;
+  fill: currentcolor;
+  fill-opacity: 0.18;
+  stroke: currentcolor;
+  stroke-width: calc(2px * var(--board-tool-scale));
+}
+
+.storyboard-drop.is-locked {
+  color: #e39758;
+}
+
 .board-wires {
   --color-wire: #8da5ff;
   --color-wire-idle: #6c6c6c;

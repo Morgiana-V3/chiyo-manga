@@ -1,3 +1,4 @@
+import { newStoryboardPage } from '../../../shared/storyboard-page'
 import { emptyShotPanels, planPanelShots } from './panel-shots'
 import { selectionLayout, type LayoutAxis, type LayoutMode } from './selection-layout'
 import { toRaw } from 'vue'
@@ -607,6 +608,14 @@ export function useBoardCommands(
       )
       delete page.variantGroupId
       delete page.adopted
+      for (const panel of page.layers) {
+        const shot = panel.storyboardShot
+        if (!shot) continue
+        const cameraId = planIds.get(shot.cameraId) ?? shot.cameraId
+        panel.storyboardShot = items.value.some((c) => c.kind === 'camera' && c.id === cameraId)
+          ? { ...shot, cameraId }
+          : null
+      }
       const { id, x, y, width, height, z, title } = item
       await execute({
         type: 'page.add',
@@ -678,6 +687,8 @@ export function useBoardCommands(
       await addBlocking(point)
     } else if (kind === 'camera') {
       await addCamera(point)
+    } else if (kind === 'storyboard') {
+      await addStoryboard(point)
     } else if (kind === 'composition') {
       await addComposition(point, undefined, false)
     } else if (kind === 'gpt-image') {
@@ -913,6 +924,35 @@ export function useBoardCommands(
     }
   }
 
+  async function addStoryboard(point = insertionPoint(), source?: Page) {
+    if (!project.value || state.value?.busy) return
+    const page = newStoryboardPage(source)
+    const id = crypto.randomUUID()
+    await execute({
+      type: 'page.add',
+      draftOf: 'standalone',
+      activate: false,
+      page,
+      boardPlacement: {
+        boardId,
+        id,
+        x: limitCoordinate(point[0]),
+        y: limitCoordinate(point[1]),
+        ...compositionSize(page.width, page.height),
+        z: nextZ(),
+      },
+    })
+    const item = items.value.find((c) => c.id === id)
+    if (!item) return
+    selection.selectElement(id)
+    camera.focusBox(displayBounds(item), 68, 1.25)
+    notifyUndo(
+      page.layers.length
+        ? '已复制格框。将 3D 镜头的输出端拖到画格上。'
+        : '双击分镜稿绘制画格，再从 3D 镜头连线到格内。',
+    )
+  }
+
   async function addComposition(
     point = insertionPoint(),
     asset?: Asset,
@@ -1116,6 +1156,7 @@ export function useBoardCommands(
     addGpt,
     reorder,
     addComposition,
+    addStoryboard,
     addText,
     addNote,
     addReview,

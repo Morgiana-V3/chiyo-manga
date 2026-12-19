@@ -124,6 +124,7 @@ export async function renderPrintPage(
         continue
       }
       const href = image.getAttribute('href')!
+      if (href.startsWith('data:image/png;base64,')) continue
       const data = assets.get(href) ?? (await inlineAsset(href))
       assets.set(href, data)
       image.setAttribute('href', data)

@@ -1,3 +1,4 @@
+import { storyboardView } from './board'
 import type { Layer, Page, Project } from './model'
 import { orderedLayers, visiblePrintLayers } from './layers'
 import { panelVertices, layerPaperPoint, type Point } from './panel-geometry'
@@ -93,7 +94,8 @@ function members(page: Page) {
   return { layers, result }
 }
 
-function snapshot(page: Page, targets: Set<string>, direction: 'rtl' | 'ltr') {
+function snapshot(project: Project, page: Page, targets: Set<string>) {
+  const direction = project.binding?.direction ?? 'rtl'
   const { layers, result } = members(page)
   const order = new Map(readingPanels(page, direction).map((p, i) => [p.id, i]))
   const panels = new Map<string, Record<Part, string[]>>()
@@ -117,6 +119,7 @@ function snapshot(page: Page, targets: Set<string>, direction: 'rtl' | 'ltr') {
         panel.readingOrder,
         order.get(panel.id),
         panel.storyboardTechniques,
+        storyboardView(project, page, panel),
         panel.prompt,
         panel.sceneCamera,
       ]),
@@ -171,8 +174,8 @@ export function refreshPanelReviews(before: Project, after: Project, affected?: 
     )
     if (!approved.size) continue
     const targets = new Set(approved.keys())
-    const prior = snapshot(old, targets, before.binding?.direction ?? 'rtl')
-    const next = snapshot(page, targets, after.binding?.direction ?? 'rtl')
+    const prior = snapshot(before, old, targets)
+    const next = snapshot(after, page, targets)
     for (const panel of page.layers) {
       const was = approved.get(panel.id)
       const status = panel.panelStatus

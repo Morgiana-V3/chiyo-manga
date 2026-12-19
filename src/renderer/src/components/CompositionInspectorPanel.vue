@@ -40,6 +40,7 @@ import {
 import { renderPrintPage } from '../print-page'
 import AppSelect from './AppSelect.vue'
 import AnnotationInspector from './AnnotationInspector.vue'
+import StoryboardShotControl from './StoryboardShotControl.vue'
 import PanelShotControl from './PanelShotControl.vue'
 import FontInspector from './FontInspector.vue'
 import ArtLayerInspector from './ArtLayerInspector.vue'
@@ -575,8 +576,22 @@ function changeFont(event: Event): void {
               @change="patch({ compactPunctuation: !textLayer.compactPunctuation })"
             />挤压竖排点号</label
           >
+          <StoryboardShotControl
+            v-if="layer.kind === 'panel' && activePage.storyboard"
+            :key="layer.id"
+            :panel="layer"
+            :board-id="boardId"
+            :disabled="
+              disabled ||
+              locked ||
+              composition.transforming ||
+              !!composition.templatePreview ||
+              !!composition.activeGesture
+            "
+            @patch="patch"
+          />
           <PanelShotControl
-            v-if="layer.kind === 'panel' && !drafts.has(layer.id) && visible"
+            v-else-if="layer.kind === 'panel' && !drafts.has(layer.id) && visible"
             :key="layer.id"
             :page="activePage"
             :panel="layer"

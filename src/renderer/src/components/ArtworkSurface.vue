@@ -8,6 +8,7 @@ const props = defineProps<{
   layers: Layer[]
   clipPanels?: Layer[]
   interactive?: boolean
+  storyboardView?: 'edit' | 'preview' | 'print'
   storyboardGuides?: boolean
   exportPanel?: string
 }>()
@@ -33,6 +34,7 @@ const panels = computed(() => props.layers.filter((l) => l.kind === 'panel'))
       :clip-prefix="prefix"
       :interactive="interactive"
       :storyboard-guides="storyboardGuides"
+      :storyboard-view="storyboardView"
       @down="(event, l) => emit('down', event, l)"
     />
   </template>

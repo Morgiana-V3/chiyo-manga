@@ -60,6 +60,9 @@ const sampleSchema = z.object({
 const point = z.tuple([z.number().min(-4).max(5), z.number().min(-4).max(5)])
 export const layerSchema = z.object({
   draftFrame: draftFrameSchema.optional(),
+  storyboardShot: z
+    .strictObject({ cameraId: identifier, subjectsOnly: z.boolean().optional() })
+    .nullish(),
   storyboardTechniques: z
     .array(
       z.object({
@@ -388,6 +391,7 @@ const scriptCorrection = z.discriminatedUnion('mode', [
 ])
 export type ScriptCorrection = z.infer<typeof scriptCorrection>
 const pageFields = z.object({
+  storyboard: z.boolean().optional(),
   chapter: z
     .union([z.literal('cover'), z.object({ title: z.string().trim().min(1).max(60) })])
     .nullish(),
@@ -855,6 +859,15 @@ export const actionSchema = z.discriminatedUnion('type', [
     id: identifier,
     sourceAssetId: identifier,
     assetId: identifier,
+  }),
+  z.object({
+    type: z.literal('panel.adjust-layout'),
+    pageId: identifier,
+    panelId: identifier,
+    edge: z.number().int().min(0).max(31),
+    handle: z.enum(['middle', 'start', 'end']),
+    delta: z.tuple([z.number().finite(), z.number().finite()]),
+    solo: z.boolean().default(false),
   }),
   z.object({
     type: z.literal('panel.adjust-gutter'),

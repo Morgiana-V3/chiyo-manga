@@ -1,4 +1,5 @@
 import {
+  Film,
   AtSign,
   MapPin,
   StickyNote,
@@ -65,7 +66,7 @@ export function useBoardMenus(
     stopComposition: () => void
     openItem: (item: CanvasItem, focus: boolean) => Promise<void>
     beginRename: (item: CanvasItem) => void
-    exportItem: (item: CanvasItem) => Promise<void>
+    exportItem: (item: CanvasItem, noText?: boolean) => Promise<void>
   },
 ) {
   const { items } = model
@@ -114,6 +115,7 @@ export function useBoardMenus(
           },
           { label: '图片', icon: ImageIcon, disabled, run: () => commands.addEmptyImage(point) },
           { label: '站位图', icon: MapPin, disabled, run: () => commands.addBlocking(point) },
+          { label: '分镜稿', icon: Film, disabled, run: () => commands.addStoryboard(point) },
           { label: '3D 镜头', icon: Camera, disabled, run: () => commands.addCamera(point) },
           {
             label: '验收单',
@@ -428,7 +430,22 @@ export function useBoardMenus(
               })
           }
           if (item.kind === 'page' && !editing) {
-            const count = commands.pendingPanels(item).length
+            const source = model.pageById(item.pageId)
+            if (source && !source.storyboard)
+              entries.push({
+                label: '复制格框为分镜稿',
+                icon: Film,
+                disabled,
+                run: () => commands.addStoryboard([item.x + item.width + 40, item.y], source),
+              })
+            if (source?.storyboard)
+              entries.push({
+                label: '导出无字分镜 PNG',
+                icon: Download,
+                disabled,
+                run: () => exportItem(item, true),
+              })
+            const count = source?.storyboard ? 0 : commands.pendingPanels(item).length
             if (count)
               entries.push({
                 label: '为空画格建 V5 节点（' + count + '）',
@@ -496,7 +513,15 @@ export function useBoardMenus(
         item.kind === 'blocking' ||
         item.kind === 'camera'
       ) {
-        entries.push({ label: '导出 PNG', icon: Download, disabled, run: () => exportItem(item) })
+        entries.push({
+          label:
+            item.kind === 'page' && model.pageById(item.pageId)?.storyboard
+              ? '导出分镜稿 PNG'
+              : '导出 PNG',
+          icon: Download,
+          disabled,
+          run: () => exportItem(item),
+        })
       }
     }
     const ids = selection.selectedItems.value.map((entry) => entry.id)

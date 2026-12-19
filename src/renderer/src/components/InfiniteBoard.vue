@@ -123,6 +123,7 @@ function toggleObstacleTool(cardId: string) {
 // Transient pointer moves should update connected previews without creating
 // history entries, saving the project or altering a queued request.
 const blockingPreviews = shallowReactive(new Map<string, BlockingLayout>())
+provide('storyboardPreviews', blockingPreviews)
 function previewBlocking(id: string, layout?: BlockingLayout) {
   if (layout) {
     blockingPreviews.set(id, layout)
@@ -400,6 +401,7 @@ function openCompositionMenu() {
     y: anchor?.bottom ?? bounds.top,
     items: [
       { label: '新建单页方案', run: () => addComposition() },
+      { label: '新建分镜稿', run: () => commands.addStoryboard() },
       { label: '新建跨页方案', run: () => addSpread(point) },
     ],
   }

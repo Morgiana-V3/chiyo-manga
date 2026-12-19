@@ -12,7 +12,7 @@ import { cameraSetup, cameraSetupSchema, lensSchema, type CameraScene } from './
 import { bindStage, unpackStage } from './stage-model'
 import { pageAnnotationSchema } from './annotations'
 import { z } from 'zod'
-import type { Project } from './model'
+import type { Layer, Page, Project } from './model'
 
 const id = z.string().uuid()
 const unit = z.number().min(0).max(1)
@@ -403,6 +403,17 @@ export function resolveBlocking(project: Project, link?: BlockingLink): Blocking
   }
 }
 
+// Compare the rendered camera setup, not the card position or the ID of an
+// equivalent camera. Stage geometry is already identified by its content hash.
+export function storyboardView(project: Project, page: Page, layer: Layer) {
+  const shot = layer.storyboardShot
+  if (!page.storyboard || !shot) return
+  return {
+    subjectsOnly: !!shot.subjectsOnly,
+    scene: resolveBlocking(project, { sourceCardId: shot.cameraId }),
+  }
+}
+
 // Each plan owns its current layout. A link points back one shot and never
 // rewrites the destination, even when several continuations share a source.
 export function blockingCycle(
@@ -438,6 +449,14 @@ export function freezeRemovedBlocking(project: Project, removed: BoardElement[])
   }
   if (!layouts.size) {
     return
+  }
+  // A storyboard is a live camera binding. Removing the source leaves an
+  // empty panel with its original outline, ready to connect another shot.
+  for (const page of project.pages) {
+    for (const layer of page.layers) {
+      if (layer.storyboardShot && layouts.has(layer.storyboardShot.cameraId))
+        delete layer.storyboardShot
+    }
   }
   for (const item of allBoardItems(project)) {
     if (item.kind === 'blocking' && item.previous && 'sourceCardId' in item.previous) {
@@ -563,13 +582,17 @@ export function validateBoard(project: Project) {
     throw new Error('画布编号重复')
   }
   const items = allBoardItems(project)
-  if (!items.length) {
-    return
-  }
   const plans = new Map(
     items.filter((item) => item.kind === 'blocking').map((item) => [item.id, item]),
   )
   const cameras = new Set(items.filter((item) => item.kind === 'camera').map((item) => item.id))
+  for (const page of project.pages) {
+    for (const layer of page.layers) {
+      if (!layer.storyboardShot) continue
+      if (layer.kind !== 'panel') throw new Error('只有画格可以绑定分镜镜头')
+      if (!cameras.has(layer.storyboardShot.cameraId)) throw new Error('画格绑定的 3D 镜头不存在')
+    }
+  }
   const ids = new Set<string>()
   const pageIds = new Set(project.pages.map((page) => page.id))
   const assets = new Map(project.assets.map((asset) => [asset.id, asset]))

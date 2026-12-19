@@ -1013,6 +1013,7 @@ function describeAction(action: Action): string {
     'image.patch': '只贴回选区内候选画稿',
     'image.replace': '采用画稿版本',
     'panel.apply-template': '套用分镜模板',
+    'panel.adjust-layout': '调整分镜版式',
     'panel.adjust-gutter': '调整公共沟槽',
     'balloon.merge': '组成连体泡',
     'board.annotation.add': '添加卡片批注',

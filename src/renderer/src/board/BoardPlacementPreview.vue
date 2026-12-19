@@ -17,6 +17,7 @@ import {
   SquareArrowOutUpRight,
   ImageUp,
   Image as ImageIcon,
+  Film,
   PanelsTopLeft,
   StickyNote,
   Type,
@@ -59,6 +60,7 @@ const preview = computed(() => {
     text: textSize,
     note: noteSize,
     image: asset ? imageSize(asset) : emptyImageSize,
+    storyboard: compositionSize(defaultCompositionSize.width, defaultCompositionSize.height),
     composition: compositionSize(defaultCompositionSize.width, defaultCompositionSize.height),
   }
   const titles = {
@@ -72,6 +74,7 @@ const preview = computed(() => {
     text: '文字',
     note: '备注',
     image: asset?.name ?? '图片',
+    storyboard: '分镜稿',
     composition: '未命名构图',
   }
   const icons = {
@@ -85,6 +88,7 @@ const preview = computed(() => {
     text: Type,
     note: StickyNote,
     image: ImageIcon,
+    storyboard: Film,
     composition: PanelsTopLeft,
   }
   const { width, height } = sizes[ghost.kind]
@@ -108,7 +112,10 @@ const preview = computed(() => {
     <article
       v-if="preview"
       class="board-placement-preview"
-      :class="{ 'is-page': preview.kind === 'composition', 'is-group': preview.kind === 'group' }"
+      :class="{
+        'is-page': preview.kind === 'composition' || preview.kind === 'storyboard',
+        'is-group': preview.kind === 'group',
+      }"
       :style="preview.style"
       aria-hidden="true"
     >
@@ -149,7 +156,7 @@ const preview = computed(() => {
           点击输入文字
         </p>
         <div
-          v-else-if="preview.kind === 'composition'"
+          v-else-if="preview.kind === 'composition' || preview.kind === 'storyboard'"
           class="board-preview-paper"
         />
         <div

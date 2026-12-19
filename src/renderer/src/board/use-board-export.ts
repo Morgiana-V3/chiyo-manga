@@ -1,3 +1,4 @@
+import { withoutStoryboardText } from '../../../shared/storyboard-page'
 import { outputAsset } from './nai-v5'
 import { h, ref, render } from 'vue'
 import BlockingMap from './BlockingMap.vue'
@@ -14,7 +15,7 @@ export function useBoardExport(
 ) {
   const { items, pageById, itemTitle, itemCrop } = model
   const exporting = ref(false)
-  async function itemImageUrl(item: CanvasItem): Promise<string> {
+  async function itemImageUrl(item: CanvasItem, noText = false): Promise<string> {
     if (item.kind === 'camera' && state.value) {
       const canvas = document.createElement('canvas')
       drawStudio(canvas, cameraScene(state.value.project, item), 1920)
@@ -42,7 +43,7 @@ export function useBoardExport(
       if (!page) {
         throw new Error('找不到这张构图')
       }
-      return renderPrintPage(page)
+      return renderPrintPage(noText ? withoutStoryboardText(page) : page)
     }
     if (item.kind === 'text') {
       const canvas = makeCanvas(Math.ceil(item.width), Math.ceil(item.height))
@@ -109,12 +110,12 @@ export function useBoardExport(
     }
   }
 
-  async function exportItem(item: CanvasItem): Promise<void> {
+  async function exportItem(item: CanvasItem, noText = false): Promise<void> {
     await runExport(async () => {
-      const url = await itemImageUrl(item)
+      const url = await itemImageUrl(item, noText)
       const crop = itemCrop(item)
       if (!crop) {
-        await savePng(url, itemTitle(item))
+        await savePng(url, itemTitle(item) + (noText ? ' · 无字参考' : ''))
         return
       }
       const image = await loadImage(url)

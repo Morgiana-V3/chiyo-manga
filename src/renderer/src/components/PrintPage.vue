@@ -35,6 +35,7 @@ const layers = computed(() =>
       :clip-panels="page.layers.filter((l) => l.kind === 'panel')"
       :layers="layers"
       :export-panel="exportPanel"
+      :storyboard-view="page.storyboard ? 'print' : undefined"
     />
     <g
       v-if="guide"

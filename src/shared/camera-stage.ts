@@ -166,7 +166,10 @@ function viewAxes(yaw: number, pitch: number, roll: number) {
 
 // Fit the chosen portion of each subject inside the safe area, taking
 // perspective into account. Changing focal length keeps the chosen shot size.
-export function cameraView({ actors, obstacles, camera, lens, stage }: CameraScene) {
+export function cameraView(
+  { actors, obstacles, camera, lens, stage }: CameraScene,
+  ratio = cameraRatios[lens.ratio],
+) {
   const focus = actors.find((actor) => actor.slot === lens.focus)
   const subjects = focus ? [focus] : actors
   const yaw = lens.fixed ? lens.yaw : wrapYaw(lens.yaw + cameraEdges[camera].angle)
@@ -186,7 +189,6 @@ export function cameraView({ actors, obstacles, camera, lens, stage }: CameraSce
     const points = [...marks, ...corners].map((mark) => mark[index])
     pivot[index] = (Math.min(...points) + Math.max(...points)) / 2
   }
-  const ratio = cameraRatios[lens.ratio]
   const fx = lens.focalMm / (36 * Math.min(1, ratio))
   const fy = fx * ratio
   let fit = 0.3

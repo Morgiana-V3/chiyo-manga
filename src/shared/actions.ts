@@ -29,6 +29,7 @@ import { letteringBlocks, letteringParts, speakerDesign, speakerName } from './l
 import { applyImageAction } from './region-actions'
 import { placeSpread } from './book-spreads'
 import { adjustGutter } from './shared-gutter'
+import { layoutDividers, moveDivider } from './storyboard-layout'
 import { mergeBalloons } from './balloon-geometry'
 import { startTransform, transformedLayers } from './free-transform'
 import { applyPanelSplit, applyTemplate } from './panel-actions'
@@ -102,6 +103,15 @@ export function applyBoardEditStep(
   if (!edit.pageId || !items.some((item) => item.kind === 'page' && item.pageId === edit.pageId))
     throw new Error('只能修改当前画布内构图的图层')
   return mutate(draft, edit, draft.updatedAt)
+}
+
+function editsCamera(action: Action): boolean {
+  if (action.type === 'board.edit') return action.actions.some(editsCamera)
+  if (action.type === 'board.item.update') {
+    const patch = action.patch
+    return !!(patch.lens || patch.setup || patch.layout || 'blocking' in patch)
+  }
+  return action.type === 'board.item.remove' || action.type === 'board.remove'
 }
 
 export function applyAction(
@@ -213,6 +223,11 @@ export function applyAction(
       for (const p of affected) p.layers = p.layers.map((l) => anchoredLayer(p, project.assets, l))
       editedPage.layers = orderedLayers(editedPage.layers)
     }
+  }
+  if (editsCamera(action)) {
+    for (const page of input.pages)
+      if (page.storyboard && page.layers.some((layer) => layer.storyboardShot))
+        reviewPages.add(page.id)
   }
   if (reviewPages.size) refreshPanelReviews(input, project, reviewPages)
   if (
@@ -631,6 +646,19 @@ function mutate(
   } else if (action.type === 'panel.apply-template') {
     const id = applyTemplate(page, action)
     if (editingActivePage) project.selectedId = id
+  } else if (action.type === 'panel.adjust-layout') {
+    if (!page.storyboard) throw new Error('仅分镜稿支持调整版式')
+    const divider = layoutDividers(page.layers).find((line) =>
+      line.edges.some((edge) => edge.panelId === action.panelId && edge.index === action.edge),
+    )
+    if (!divider) throw new Error('格线已变化，请重新选择')
+    page.layers = moveDivider(
+      page.layers,
+      divider,
+      action.handle,
+      action.delta,
+      action.solo ? action.panelId : undefined,
+    )
   } else if (action.type === 'panel.adjust-gutter') {
     page.layers = adjustGutter(page.layers, action.before, action.after, action.axis, action.delta)
   } else if (action.type === 'dialogue.sync-speaker-style') {

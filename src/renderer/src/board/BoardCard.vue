@@ -125,7 +125,8 @@ const previous = computed(() => {
   return resolveBlocking(state.value.project, card.previous)
 })
 function portLabel(side: WirePort) {
-  if (props.item.kind === 'camera') return side === 'input' ? '选择站位图' : '连接到生图节点'
+  if (props.item.kind === 'camera')
+    return side === 'input' ? '选择站位图' : '连接到分镜画格或生图节点'
   if (props.item.kind === 'blocking') {
     return side === 'input' ? '选择上一格站位图' : '连接下一格或生图节点'
   }
@@ -192,6 +193,8 @@ const pageMark = computed(() => {
   }
   const p = props.page
   if (!p) return ''
+  if (p.storyboard && p.adopted === false)
+    return '分镜稿 · ' + p.layers.filter((layer) => layer.kind === 'panel').length + ' 格'
   const n = pageNumbers.value.get(p.id)?.folio
   if (p.adopted === false) return n ? n + ' 备选' : '独立草稿'
   return (n ?? '') + ' 正稿'
@@ -515,7 +518,21 @@ defineExpose({ startEditing, placeAsset, hoverAsset, activeActor, updateBlocking
           :height="page!.height"
           fill="#ffffff"
         />
-        <ArtworkSurface :layers="resolvedArtwork(page!, state?.project.assets ?? [], 'final')" />
+        <ArtworkSurface
+          :layers="resolvedArtwork(page!, state?.project.assets ?? [], 'final')"
+          :storyboard-view="page.storyboard ? 'edit' : undefined"
+        />
+        <text
+          v-if="page.storyboard && !page.layers.length"
+          x="50%"
+          y="50%"
+          fill="#657985"
+          text-anchor="middle"
+          :font-size="page.width / 26"
+          pointer-events="none"
+        >
+          双击绘制画格 · 拖入 3D 镜头
+        </text>
         <LayerOutline
           v-if="inspected"
           :page="page"

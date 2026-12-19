@@ -1,4 +1,4 @@
-import { allBoardItems } from './board'
+import { allBoardItems, storyboardView } from './board'
 import { visiblePrintLayers, orderedLayers } from './layers'
 import { publicationPages, type Page, type Project } from './model'
 import { pageSlot } from './page-workspaces'
@@ -20,7 +20,7 @@ export function reviewContext(project: Project, pageId: string) {
 
 // Compare what the reader sees. Moving a board card, editing a prompt, locking
 // a layer, or checking a panel off must not itself invalidate an approval.
-function visual(page: Page) {
+function visual(project: Project, page: Page) {
   const art: string[] = []
   const dialogue: string[] = []
   for (const layer of orderedLayers(visiblePrintLayers(page))) {
@@ -40,6 +40,7 @@ function visual(page: Page) {
         panelStatus: undefined,
         sceneCamera: undefined,
         storyboardTechniques: undefined,
+        storyboardShot: storyboardView(project, page, layer),
       }),
     )
   }
@@ -56,8 +57,8 @@ function affectedChecks(before: Project, after: Project, edited?: ReadonlySet<st
     if (!a || !b || (edited && !edited.has(a.id))) return { art: false, dialogue: false }
     const saved = cache.get(a.id)
     if (saved) return saved
-    const from = visual(a)
-    const to = visual(b)
+    const from = visual(before, a)
+    const to = visual(after, b)
     const result = { art: from.art !== to.art, dialogue: from.dialogue !== to.dialogue }
     cache.set(a.id, result)
     return result

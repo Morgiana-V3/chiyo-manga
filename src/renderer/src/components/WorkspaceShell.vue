@@ -5,6 +5,7 @@ import {
   Crop,
   SquareArrowOutUpRight,
   Group,
+  Film,
   PanelsTopLeft,
   ImagePlus,
   MapPin,
@@ -56,6 +57,7 @@ const selectedIds = ref<string[]>([])
 const armedTool = ref<PlacementKind>()
 const creationTools = [
   { kind: 'composition', label: '添加构图', icon: PanelsTopLeft },
+  { kind: 'storyboard', label: '添加分镜稿', icon: Film },
   { kind: 'text', label: '添加文字', icon: Type },
   { kind: 'note', label: '添加备注', icon: StickyNote },
   { kind: 'image', label: '添加图片', icon: ImagePlus },

@@ -54,6 +54,7 @@ onBeforeUnmount(() => observer?.disconnect())
       :layers="layers"
       :clip-panels="page.layers.filter((layer) => layer.kind === 'panel')"
       :storyboard-guides="storyboardGuides"
+      :storyboard-view="page.storyboard ? 'preview' : undefined"
     />
   </svg>
 </template>

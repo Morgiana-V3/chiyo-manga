@@ -9,6 +9,7 @@ export type CompositionTool =
   | 'select'
   | 'panel'
   | 'knife'
+  | 'layout'
   | 'nodes'
   | 'balloon'
   | 'text'

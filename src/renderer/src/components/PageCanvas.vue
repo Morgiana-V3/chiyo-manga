@@ -12,7 +12,7 @@ import {
   type LetteringEdit,
 } from '../board/page-lettering'
 import { cloneEditorSnapshot } from '../editor'
-import { computed, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
+import { computed, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, watch } from 'vue'
 import {
   resolvedArtwork,
   translationTargets,
@@ -54,6 +54,9 @@ import { layerMenu, openMenu, pasteMenuItem, type MenuItem } from '../context-me
 import { isRegionTool } from '../board/art-region'
 import PaperRegion from './PaperRegion.vue'
 import ShapeHandles from './ShapeHandles.vue'
+import StoryboardLayout from './StoryboardLayout.vue'
+import { layoutDrag, previewLayout, type LayoutDrag } from '../board/layout-drag'
+import type { LayoutDivider, LayoutHandle } from '../../../shared/storyboard-layout'
 import { moveShapeHandle, type ShapeHandle } from '../canvas-geometry'
 import {
   localPoint,
@@ -175,6 +178,8 @@ async function finishText(commit: boolean, step = 0, returnFocus = true) {
 watch(
   () => page.value?.id,
   () => {
+    if (gesture.value?.layout) cancel()
+    committingLayout.value = undefined
     editingText.value = undefined
   },
 )
@@ -199,6 +204,7 @@ const gesture = ref<{
   frameOnly?: boolean
   movingIds?: Set<string>
   blocked?: boolean
+  layout?: LayoutDrag
   gutter?: SharedGutter
   delta?: number
   end?: Point
@@ -206,6 +212,11 @@ const gesture = ref<{
 }>()
 
 const gutterLayers = ref<Layer[]>()
+const committingLayout = shallowRef<Layer[]>()
+provide(
+  'movingStoryboardEdges',
+  computed(() => !!gesture.value?.layout),
+)
 const session = shallowRef<TransformSession>()
 const draft = ref<Layer>()
 let transformRevision = 0
@@ -231,7 +242,9 @@ const layers = computed(() => {
   if (!page.value || !state.value) return []
   let source = props.division?.plan?.layers ?? mappedPreview.value ?? page.value.layers
   for (const { ids, dx, dy } of pendingMoves.value) source = translateLayers(source, ids, dx, dy)
-  if (gesture.value?.gutter && gutterLayers.value) source = gutterLayers.value
+  if (committingLayout.value) source = committingLayout.value
+  else if ((gesture.value?.gutter || gesture.value?.layout) && gutterLayers.value)
+    source = gutterLayers.value
   else if (session.value && draft.value) {
     const updates = new Map(
       transformedLayers(session.value, preview.value ?? draft.value).map((l) => [l.id, l]),
@@ -425,6 +438,38 @@ function hoverAsset(clientX?: number, clientY?: number) {
   const p = point({ clientX, clientY })
   dropPanel.value = annotationHitPanel(page.value, p.x, p.y)?.panel
   return dropPanel.value
+}
+function beginLayout(e: PointerEvent, line: LayoutDivider, handle: LayoutHandle) {
+  if (
+    gesture.value ||
+    !e.isPrimary ||
+    e.button ||
+    !page.value?.storyboard ||
+    !state.value ||
+    state.value.busy ||
+    !canvas.value
+  )
+    return
+  const p = point(e)
+  const layout = layoutDrag(line, handle, [p.x, p.y], e.altKey, selected.value?.id)
+  try {
+    gutterLayers.value = previewLayout(page.value.layers, layout, [0, 0])
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : String(err)
+    return
+  }
+  viewport.value?.closest<HTMLElement>('.board-composition-editor')?.focus({ preventScroll: true })
+  canvas.value.setPointerCapture(e.pointerId)
+  window.chiyo.setEditing(true)
+  gesture.value = {
+    pointerId: e.pointerId,
+    mode: 'layout',
+    layout,
+    pageId: page.value.id,
+    startX: p.x,
+    startY: p.y,
+    revision: state.value.project.revision,
+  }
 }
 function beginGutter(e: PointerEvent, g: SharedGutter) {
   if (gesture.value || !e.isPrimary || e.button || !page.value || !state.value || state.value.busy)
@@ -794,6 +839,15 @@ function applyMove(event: PointerEvent): void {
     return
   }
   const location = point(event)
+  if (current.layout && page.value) {
+    const delta: Point = [location.x - current.startX, location.y - current.startY]
+    try {
+      gutterLayers.value = previewLayout(page.value.layers, current.layout, delta)
+    } catch {
+      // Keep the last valid intersection when an edge would turn inside out.
+    }
+    return
+  }
   if (current.gutter && page.value) {
     const { axis, before, after } = current.gutter
     const delta = axis === 'x' ? location.x - current.startX : location.y - current.startY
@@ -965,11 +1019,13 @@ async function up(event: PointerEvent): Promise<void> {
   if (event.pointerId !== gesture.value?.pointerId) return
   flushMove()
   const current = gesture.value
-  if (current && ['lettering', 'create', 'knife', 'move'].includes(current.mode)) applyMove(event)
+  if (current && ['lettering', 'create', 'knife', 'move', 'layout'].includes(current.mode))
+    applyMove(event)
   const result = preview.value
   if (!current) {
     return
   }
+  if (current.layout?.delta.some(Boolean)) committingLayout.value = gutterLayers.value
   gesture.value = undefined
   clickTarget = undefined
   window.chiyo.setEditing(false)
@@ -1050,6 +1106,27 @@ async function up(event: PointerEvent): Promise<void> {
     return
   }
 
+  if (current.layout) {
+    const { panelId, edge, handle, solo, delta } = current.layout
+    if (!delta[0] && !delta[1]) return
+    try {
+      await execute(
+        {
+          type: 'panel.adjust-layout',
+          pageId: current.pageId,
+          panelId,
+          edge,
+          handle,
+          solo,
+          delta: [delta[0], delta[1]],
+        },
+        current.revision,
+      )
+    } finally {
+      committingLayout.value = undefined
+    }
+    return
+  }
   if (current.gutter) {
     const { before, after, axis } = current.gutter
     if (current.delta)
@@ -1180,6 +1257,12 @@ function cancel(): void {
   preview.value = undefined
 }
 
+watch(
+  () => props.tool,
+  (tool) => {
+    if (tool !== 'layout' && gesture.value?.layout) cancel()
+  },
+)
 function cancelGesture(): boolean {
   if (paperRegion.value?.cancel()) return true
   if (annotationOverlay.value?.cancelGesture()) return true
@@ -1278,6 +1361,7 @@ defineExpose({
         <ArtworkSurface
           :layers="layers"
           :storyboard-guides="storyboardGuides"
+          :storyboard-view="page.storyboard ? 'edit' : undefined"
           interactive
           @down="down"
         />
@@ -1427,6 +1511,22 @@ defineExpose({
           stroke="var(--board-selection)"
           :stroke-width="1.5 / interactionZoom"
           pointer-events="none"
+        />
+        <StoryboardLayout
+          v-if="
+            page.storyboard &&
+            tool === 'layout' &&
+            !composition.transforming &&
+            !composition.templatePreview
+          "
+          :page="page"
+          :direction="(state?.project.binding ?? defaultBinding).direction"
+          :selected-id="selected?.id"
+          :zoom="interactionZoom"
+          :preview="gutterLayers"
+          :drag="gesture?.layout"
+          @select="down"
+          @begin="beginLayout"
         />
         <ShapeHandles
           v-if="

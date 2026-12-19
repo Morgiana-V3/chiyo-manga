@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { Layer } from '../../../shared/model'
 import { childrenOf, paintsInPass, type ArtworkPass } from '../../../shared/layers'
+import StoryboardPanel from './StoryboardPanel.vue'
 import LayerVisual from './LayerVisual.vue'
 import StoryboardPanelGuide from './StoryboardPanelGuide.vue'
 
@@ -13,9 +14,10 @@ const props = withDefaults(
     folderId?: string | null
     clipPrefix: string
     interactive?: boolean
+    storyboardView?: 'edit' | 'preview' | 'print'
     storyboardGuides?: boolean
   }>(),
-  { folderId: null, interactive: false, exportPanel: undefined },
+  { folderId: null, interactive: false, exportPanel: undefined, storyboardView: undefined },
 )
 const emit = defineEmits<{ down: [event: PointerEvent, layer: Layer] }>()
 const children = computed(() =>
@@ -54,6 +56,7 @@ const children = computed(() =>
         :clip-prefix="clipPrefix"
         :interactive="interactive"
         :storyboard-guides="storyboardGuides"
+        :storyboard-view="storyboardView"
         @down="(event, child) => emit('down', event, child)"
       />
     </g>
@@ -72,13 +75,21 @@ const children = computed(() =>
       "
       @pointerdown="emit('down', $event, layer)"
     >
+      <StoryboardPanel
+        v-if="storyboardView && pass === 'base' && layer.kind === 'panel'"
+        :panel="layer"
+        :clip-id="clipPrefix + layer.id"
+        :view="storyboardView"
+      />
       <LayerVisual
+        v-else
         :layer="layer"
         :pass="pass"
       />
       <StoryboardPanelGuide
         v-if="
           storyboardGuides &&
+          !storyboardView &&
           pass === 'base' &&
           layer.kind === 'panel' &&
           layer.storyboardTechniques?.length &&
