@@ -5,16 +5,17 @@ import { guideById } from '../../../shared/comic-guides'
 import { relatedSkills, type ComicSkill } from '../../../shared/comic-skills'
 import { techniqueById, techniqueSources } from '../../../shared/storyboard-techniques'
 import { parseBoardMarkdown } from '../board-markdown'
+import type { WorkflowArticle } from '../workflow-article'
 import AgentMarkdown from './AgentMarkdown.vue'
 import BalloonStudy from './BalloonStudy.vue'
 import GuideComparison from './GuideComparison.vue'
 import TechniqueExample from './TechniqueExample.vue'
 
-const props = defineProps<{ item: ComicSkill }>()
+const props = defineProps<{ item: ComicSkill | WorkflowArticle }>()
 const emit = defineEmits<{ related: [entry: ComicSkill] }>()
 const guide = computed(() => guideById.get(props.item.id))
 const technique = computed(() => techniqueById.get(props.item.id))
-const related = computed(() => relatedSkills(props.item))
+const related = computed(() => (props.item.kind === 'workflow' ? [] : relatedSkills(props.item)))
 const blocks = computed(() => parseBoardMarkdown(props.item.body))
 </script>
 <template>
@@ -30,6 +31,7 @@ const blocks = computed(() => parseBoardMarkdown(props.item.body))
       :id="item.id"
     />
     <AgentMarkdown :blocks="blocks" />
+    <slot />
     <BalloonStudy v-if="item.id === 'guide-ink' || item.id === 'guide-voice'" />
     <details v-if="guide">
       <summary>引用给 AI 会检查什么</summary>

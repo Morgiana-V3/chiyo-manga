@@ -4,7 +4,7 @@ import { ArrowLeft, MessageSquarePlus, Search, FileText, Bookmark } from 'lucide
 import { skillById } from '../../../shared/comic-skills'
 import ComicSkillCatalog from './ComicSkillCatalog.vue'
 import ComicSkillReader from './ComicSkillReader.vue'
-import ProductionWorkflowDetail from './ProductionWorkflowDetail.vue'
+import { workflowArticle } from '../workflow-article'
 import {
   findWorkflows,
   workflowReference,
@@ -56,7 +56,9 @@ const startStep = computed(() => {
   )?.id
 })
 
-const current = computed(() => skillById.get(id.value))
+const current = computed(() =>
+  workflow.value ? workflowArticle(workflow.value) : skillById.get(id.value),
+)
 function scroller() {
   return root.value?.closest('.boards-overview') ?? root.value
 }
@@ -98,8 +100,9 @@ function drag(event: DragEvent, entryId: string) {
 }
 let listOffset = 0
 async function inspect(entryId: string) {
-  if (skillById.has(entryId)) {
-    section.value = 'skills'
+  const isSkill = skillById.has(entryId)
+  if (isSkill || workflowReference(entryId)) {
+    section.value = isSkill ? 'skills' : 'workflow'
     id.value = entryId
     return
   }
@@ -108,21 +111,12 @@ async function inspect(entryId: string) {
   const previous = id.value
   if (!previous) listOffset = view?.scrollTop ?? 0
   if (entryId) {
-    if (workflowReference(entryId)) section.value = 'workflow'
-    else if (entryId === stylePreset.id) section.value = 'preset'
+    if (entryId === stylePreset.id) section.value = 'preset'
     else return
   }
   id.value = entryId
   await nextTick()
   view?.scrollTo(0, entryId ? 0 : listOffset)
-  if (workflow.value && startStep.value) {
-    const step = root.value?.querySelector<HTMLButtonElement>('.step-toggle[aria-expanded="true"]')
-    if (step) {
-      step.scrollIntoView({ block: 'nearest' })
-      step.focus({ preventScroll: true })
-      return
-    }
-  }
   const result = root.value?.querySelector<HTMLButtonElement>(
     '[data-entry="' + CSS.escape(previous) + '"]',
   )
@@ -160,13 +154,14 @@ defineExpose({ inspect })
 
     <ComicSkillReader
       v-if="current"
-      :key="current.id"
+      :key="id"
       :initial="current"
+      :start="startStep"
       @close="id = ''"
       @quote="emit('quote', $event)"
       @drag="drag"
     />
-    <template v-if="presetOpen || workflow">
+    <template v-if="presetOpen">
       <div class="library-actions">
         <button
           ref="back"
@@ -179,21 +174,13 @@ defineExpose({ inspect })
           type="button"
           class="primary"
           draggable="true"
-          @dragstart="drag($event, workflow?.id ?? id)"
-          @click="emit('quote', workflow?.id ?? id)"
+          @dragstart="drag($event, id)"
+          @click="emit('quote', id)"
         >
-          <MessageSquarePlus :size="15" />{{ workflow ? '引用整套流程' : '引用到 AI' }}
+          <MessageSquarePlus :size="15" />引用到 AI
         </button>
       </div>
-      <ProductionWorkflowDetail
-        v-if="workflow"
-        :key="id"
-        :flow="workflow"
-        :start="startStep"
-        @quote="emit('quote', $event)"
-      />
-
-      <StylePresetDetail v-else-if="presetOpen" />
+      <StylePresetDetail />
     </template>
     <ComicSkillCatalog
       v-else-if="section === 'skills'"

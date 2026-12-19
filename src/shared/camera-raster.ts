@@ -12,6 +12,7 @@ export interface CameraFrame {
   surfaces: Int16Array
   silhouettes: Uint32Array
   coverage?: Uint32Array
+  inverseDepth: Float32Array
 }
 
 function intersection(a: Vertex, b: Vertex): Vertex {
@@ -21,23 +22,31 @@ function intersection(a: Vertex, b: Vertex): Vertex {
 
 export function rasterCamera(
   mesh: CameraMesh,
-  view: CameraView,
+  view: Pick<CameraView, 'cx' | 'cy' | 'fx' | 'fy' | 'local'>,
   width: number,
   height: number,
   pixels?: Uint8ClampedArray,
+  orthographic = false,
 ): CameraFrame {
   const size = width * height
   const surfaces = new Int16Array(size)
   const zBuffer = new Float32Array(size)
   // One bit per cast member (up to 22) records the complete on-screen
   // silhouettes. Only the small analysis frame needs this second pass.
-  const coverage = pixels ? undefined : new Uint32Array(size)
+  const coverage = pixels || orthographic ? undefined : new Uint32Array(size)
   const silhouettes = new Uint32Array(23)
-  const screen = (p: Vertex): Vertex => ({
-    x: width * (view.cx + (view.fx * p.x) / p.z),
-    y: height * (view.cy - (view.fy * p.y) / p.z),
-    z: 1 / p.z,
-  })
+  const screen = (p: Vertex): Vertex =>
+    orthographic
+      ? {
+          x: width * (view.cx + view.fx * p.x),
+          y: height * (view.cy - view.fy * p.y),
+          z: p.z,
+        }
+      : {
+          x: width * (view.cx + (view.fx * p.x) / p.z),
+          y: height * (view.cy - (view.fy * p.y) / p.z),
+          z: 1 / p.z,
+        }
   const points = mesh.points.map((position) => {
     const [x, y, z] = view.local(position)
     return { x, y, z }
@@ -119,7 +128,7 @@ export function rasterCamera(
       }
     }
   }
-  return { width, height, pixels, surfaces, silhouettes, coverage }
+  return { width, height, pixels, surfaces, silhouettes, coverage, inverseDepth: zBuffer }
 }
 
 export function mainOccluder(frame: CameraFrame, slot: number) {

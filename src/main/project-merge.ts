@@ -49,6 +49,7 @@ const labels: Record<string, string> = {
   pages: '页面',
   layers: '图层',
   assets: '素材',
+  stageModels: '3D 场景',
   generations: '生成记录',
   fonts: '字体',
   regions: '选区',

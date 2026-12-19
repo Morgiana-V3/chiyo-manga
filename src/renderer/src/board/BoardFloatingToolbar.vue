@@ -372,6 +372,16 @@ const toolStyle = computed(() => {
           <Camera :size="14" />打开取景器
         </button>
         <button
+          v-if="item.blocking && 'sourceCardId' in item.blocking"
+          type="button"
+          aria-label="接下一格"
+          data-tooltip="复制站位，锁定当前机位接下一格"
+          :disabled="busy"
+          @click="emit('continueShot')"
+        >
+          <StepForward :size="14" /><template v-if="!compact">接下一格</template>
+        </button>
+        <button
           type="button"
           :disabled="busy"
           @click="emit('quote')"
@@ -411,7 +421,7 @@ const toolStyle = computed(() => {
         <button
           type="button"
           aria-label="接下一格"
-          data-tooltip="复制站位并对照前后两格"
+          data-tooltip="复制站位并对照前后两格，有一个镜头时同时沿用机位"
           :disabled="busy"
           @click="emit('continueShot')"
         >

@@ -11,6 +11,7 @@ import { obstacleTypes, obstruction, normalizedPosition } from './scene-obstacle
 import { stageMesh } from './camera-mesh'
 import { mainOccluder, rasterCamera, visibleBounds } from './camera-raster'
 import type { BlockingActor } from './scene-blocking'
+import { resolvedModel, stageSurface } from './stage-model'
 
 function sideOf(x: number) {
   if (x < 1 / 3) return ['画面左侧', 'on the left of the frame']
@@ -20,7 +21,7 @@ function sideOf(x: number) {
 
 function orientationFor(scene: CameraScene, actor: BlockingActor, view: CameraView) {
   const heading = actorHeading(actor, scene.actors) * radians
-  const [x, y, z] = worldPoint(actor, 1.3)
+  const [x, y, z] = worldPoint(actor, 1.3, scene.stage?.span)
   const from = view.project([x, y, z])
   const to = view.project([x + 0.1 * Math.sin(heading), y, z - 0.1 * Math.cos(heading)])
   const dx = (to?.x ?? 0) - (from?.x ?? 0)
@@ -75,14 +76,19 @@ export function cameraComposition(scene: CameraScene) {
         ]
       : [0.5, 0.5]
     const visible = !!rect
-    const depth = view.local(worldPoint(actor, 1.23))[2]
+    const depth = view.local(worldPoint(actor, 1.23, scene.stage?.span))[2]
     const [horizontal, englishSide] = sideOf(center[0])
     const [orientation, englishFacing] = orientationFor(scene, actor, view)
     const occluded = !!total && (rect?.count ?? 0) < total * 0.94
     const cover = occluded ? mainOccluder(frame, actor.slot) : undefined
     const prop = scene.obstacles?.find((item) => -item.id === cover)
-    const occludedBy = cover && (cover > 0 ? { slot: cover } : { obstacleId: -cover })
-    const blocker = prop?.name ?? scene.actors.find((person) => person.slot === cover)?.name
+    const bySet = cover === stageSurface
+    const occludedBy = bySet
+      ? { modelId: scene.stage?.modelId }
+      : cover && (cover > 0 ? { slot: cover } : { obstacleId: -cover })
+    const blocker = bySet
+      ? '场景几何体'
+      : (prop?.name ?? scene.actors.find((person) => person.slot === cover)?.name)
     const target = facingTarget(actor, scene.actors)
     const blocked = obstruction(scene, actor, target)
     const crop =
@@ -91,7 +97,10 @@ export function cameraComposition(scene: CameraScene) {
     const fraction = rect ? (rect.bottom - rect.top + 1) / height : 0
     const hints = [englishSide, englishFacing]
     if (occluded) {
-      const object = prop ? 'the ' + obstacleTypes[prop.kind].english : 'a person in the foreground'
+      const foreground = prop
+        ? 'the ' + obstacleTypes[prop.kind].english
+        : 'a person in the foreground'
+      const object = bySet ? 'the foreground architecture' : foreground
       hints.push('partially occluded by ' + object)
     }
     if (blocked)
@@ -150,8 +159,8 @@ export function cameraComposition(scene: CameraScene) {
   let framing = ['全身', 'full body shot']
   if (shoulder) framing = ['过肩', 'over-the-shoulder shot, foreground shoulder near frame edge']
   else if (main && main.crop) {
-    const face = view.project(worldPoint(main.actor, 1.57))
-    const waist = view.project(worldPoint(main.actor, 0.88))
+    const face = view.project(worldPoint(main.actor, 1.57, scene.stage?.span))
+    const waist = view.project(worldPoint(main.actor, 0.88, scene.stage?.span))
     // With a vertical gate the face can be fully framed while the waist
     // is below the bottom edge. Use the projected crop, not just aspect.
     framing =
@@ -176,7 +185,7 @@ export function cameraComposition(scene: CameraScene) {
         ' degrees',
     )
   }
-  const rows = roles.map((role) => {
+  const rows = (lens.backgroundOnly ? [] : roles).map((role) => {
     const { actor, target, horizontal, orientation, layer, occluded, blocked } = role
     const label = actor.name + '（' + actor.slot + '号）'
     if (!role.visible)
@@ -196,6 +205,11 @@ export function cameraComposition(scene: CameraScene) {
     if (occluded) body.push('身体部分被' + (role.blocker ?? '前景') + '遮挡')
     return body.filter(Boolean).join('，') + '。'
   })
+  if (scene[resolvedModel]) rows.unshift('保持建筑的比例、开口位置和遮挡关系。')
+  if (lens.backgroundOnly) {
+    rows.unshift('仅画场景，不画人物。')
+    cues.push('empty location, no people')
+  }
   for (const prop of scene.obstacles ?? []) {
     const rect = bounds.get(-prop.id)
     if (!rect) continue
@@ -212,7 +226,7 @@ export function cameraComposition(scene: CameraScene) {
     }
   }
   const description = [
-    title.join(' · ') + '。以观众视角为准，保持人物身份和方向，勿镜像。',
+    title.join(' · ') + (lens.backgroundOnly ? '。以观众视角为准，勿镜像。' : '。以观众视角为准，保持人物身份和方向，勿镜像。'),
     ...rows,
   ].join('\n')
   return { roles, visible, view, description, framing: framing[0], instruction: cues.join(', ') }

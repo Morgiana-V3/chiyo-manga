@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { findGptImageCard, resolveBlocking, type GptImageCard } from '../shared/board'
 import { blockingDescription } from '../shared/scene-blocking'
+import { stageGuideImage } from './stage-guide'
 import { cleanCredential, parseBaseUrl } from './ai-settings'
 import { BoardImageQueue, readBoundedResponse, type QueueOptions } from './nai-v5'
 import type { ProjectStore } from './project-store'
@@ -245,9 +246,17 @@ export class GptImageQueue extends BoardImageQueue<GptImageCard> {
           throw new Error('请填写生图提示词')
         }
         const layout = resolveBlocking(project, card.blocking)
-        const prompt = layout
-          ? card.recipe.prompt + '\n\n' + blockingDescription(layout)
-          : card.recipe.prompt
+        const useGuide = !!card.blocking?.sceneGuide
+        if (useGuide && references.length >= 16)
+          throw new Error('请为灰模取景图留出一张参考图的位置')
+        const prompt = [
+          card.recipe.prompt,
+          layout && blockingDescription(layout),
+          useGuide &&
+            '最后一张图是灰模取景图。只沿用建筑结构、透视、人物落点与遮挡。人物和画风以其他设定为准，不画出灰模或彩色占位人。',
+        ]
+          .filter(Boolean)
+          .join('\n\n')
         const base = parseBaseUrl(settings.gptImageBaseUrl).href.replace(/\/+$/, '')
         const sources = references.map((ref) => {
           const asset = project.assets.find((asset) => asset.id === ref.assetId)
@@ -257,10 +266,11 @@ export class GptImageQueue extends BoardImageQueue<GptImageCard> {
           }
           return { path: path(asset.id), crop }
         })
+        const provenance = sources.length ? 'GPT 参考图编辑' : 'GPT 文生图'
         return {
           token,
           name: 'GPT 生图工作稿',
-          provenance: sources.length ? 'GPT 参考图编辑' : 'GPT 文生图',
+          provenance: useGuide ? 'GPT 灰模参考图编辑' : provenance,
           async generate(fetchImpl, signal) {
             const fields = { model, prompt, ...(size === 'auto' ? {} : { size }) }
             const images: Buffer[] = []
@@ -274,6 +284,7 @@ export class GptImageQueue extends BoardImageQueue<GptImageCard> {
               images.push(await image.png().toBuffer())
             }
 
+            if (useGuide) images.push(await stageGuideImage(layout))
             return requestGptImage(base, token, fields, images, fetchImpl, signal)
           },
         }

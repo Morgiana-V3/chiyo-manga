@@ -9,6 +9,7 @@ import {
   type BlockingLink,
 } from './scene-blocking'
 import { cameraSetup, cameraSetupSchema, lensSchema, type CameraScene } from './camera-stage'
+import { bindStage, unpackStage } from './stage-model'
 import { pageAnnotationSchema } from './annotations'
 import { z } from 'zod'
 import type { Project } from './model'
@@ -383,7 +384,7 @@ export function cameraScene(
       }
     }
   }
-  return { ...(layout ?? cameraSetup(card.setup)), lens: card.lens }
+  return bindStage({ ...(layout ?? cameraSetup(card.setup)), lens: card.lens }, project)
 }
 
 export function resolveBlocking(project: Project, link?: BlockingLink): BlockingLayout | undefined {
@@ -391,11 +392,11 @@ export function resolveBlocking(project: Project, link?: BlockingLink): Blocking
     return
   }
   if ('snapshot' in link) {
-    return link.snapshot
+    return bindStage(link.snapshot, project)
   }
   const source = allBoardItems(project).find((item) => item.id === link.sourceCardId)
   if (source?.kind === 'blocking') {
-    return source.layout
+    return bindStage(source.layout, project)
   }
   if (source?.kind === 'camera') {
     return cameraScene(project, source)
@@ -452,7 +453,11 @@ export function freezeRemovedBlocking(project: Project, removed: BoardElement[])
     ) {
       const layout = layouts.get(item.blocking.sourceCardId)
       if (layout) {
-        item.blocking = { snapshot: structuredClone(layout) }
+        const guide = item.blocking.sceneGuide
+        item.blocking = {
+          snapshot: structuredClone(layout),
+          ...(guide ? { sceneGuide: guide } : {}),
+        }
       }
     }
   }
@@ -534,6 +539,12 @@ export function boardAssetIds(project: Project, boardId?: string) {
 }
 
 export function validateBoard(project: Project) {
+  const models = new Set<string>()
+  for (const model of project.stageModels ?? []) {
+    if (models.has(model.id)) throw new Error('工程中存在重复的 3D 场景')
+    unpackStage(model)
+    models.add(model.id)
+  }
   for (const board of allBoards(project)) {
     if (!board.groups?.length) continue
     const available = new Set(board.items.map((item) => item.id))
@@ -574,6 +585,12 @@ export function validateBoard(project: Project) {
     }
     ids.add(item.id)
     const plan = item.kind === 'blocking' ? item.previous : undefined
+    const link = 'blocking' in item ? item.blocking : plan
+    const snapshot = link && 'snapshot' in link ? link.snapshot : undefined
+    for (const placement of [item.kind === 'blocking' && item.layout.stage, snapshot?.stage]) {
+      if (placement && !models.has(placement.modelId))
+        throw new Error('站位图或固定快照仍在引用此 3D 场景')
+    }
     const input = item.kind === 'camera' ? item.blocking : plan
     if (input && 'snapshot' in input && input.snapshot.lens) {
       throw new Error('站位图输入不能包含 3D 镜头')

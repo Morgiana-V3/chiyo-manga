@@ -95,7 +95,8 @@ onBeforeUnmount(() => {
       <span v-else
         >{{ cameraAngle(lens.pitch) }} · {{ Math.round(Math.abs(lens.pitch)) }}°<template
           v-if="card.width > 236"
-          >　{{ scene.actors.length }} 人</template
+          >　{{ lens.backgroundOnly ? '空镜' : scene.actors.length + ' 人'
+          }}{{ lens.fixed ? ' · 锁定' : '' }}</template
         ></span
       >
       <button

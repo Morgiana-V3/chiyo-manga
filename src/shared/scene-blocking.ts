@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { stagePlacementSchema, type StageSource } from './stage-model'
 import { cameraEdges, lensSchema } from './camera-stage'
 import { cameraComposition } from './camera-composition'
 import { actorHeading, facingTarget } from './scene-orientation'
@@ -37,6 +38,7 @@ export const blockingLayoutSchema = z
     camera: z.enum(['bottom', 'left', 'top', 'right']),
     actors: z.array(actorSchema).min(1).max(maxActors),
     obstacles: obstaclesSchema.optional(),
+    stage: stagePlacementSchema.optional(),
   })
   .refine(({ actors }) => {
     const slots = new Set(actors.map((actor) => actor.slot))
@@ -49,11 +51,18 @@ export const blockingLayoutSchema = z
 // Only a resolved shot or a generation snapshot can contain a lens. A floor
 // plan always owns its original world coordinates.
 const sceneSchema = blockingLayoutSchema.safeExtend({ lens: lensSchema.optional() })
+// A reference belongs to one generation wire, not every use of that camera.
+const sceneGuide = z.strictObject({
+  strength: z.number().min(0.01).max(0.99),
+  noise: z.number().min(0).max(0.99).optional(),
+  // No treatment keeps existing shots (including stand-ins) unchanged.
+  treatment: z.enum(['line', 'tone']).optional(),
+}).optional()
 export const blockingLinkSchema = z.union([
-  z.strictObject({ sourceCardId: z.string().uuid() }),
-  z.strictObject({ snapshot: sceneSchema }),
+  z.strictObject({ sourceCardId: z.string().uuid(), sceneGuide }),
+  z.strictObject({ snapshot: sceneSchema, sceneGuide }),
 ])
-export type BlockingLayout = z.infer<typeof sceneSchema>
+export type BlockingLayout = z.infer<typeof sceneSchema> & StageSource
 export type BlockingLink = z.infer<typeof blockingLinkSchema>
 export type BlockingActor = z.infer<typeof actorSchema>
 export type CameraEdge = BlockingLayout['camera']
@@ -341,6 +350,7 @@ export function blockingSubjects(
 ) {
   // Match by stable number before packing the final captions. A removed marker
   // must never shift someone else's prompt to a different person.
+  if (layout.lens?.backgroundOnly) return []
   const subjects = new Map<number, ProjectedSubject>()
   recipe.subjects.forEach((subject, index) =>
     subjects.set(index + 1, { ...subject, slot: index + 1 }),

@@ -503,7 +503,20 @@ export async function startMcp(
             await new Promise((resolve) => setTimeout(resolve, parsed.step_delay_ms))
           }
           if (!result) {
-            result = { content: [{ type: 'text', text: JSON.stringify(output) }] }
+            // Geometry stays local. Agents need only the keys for placing a
+            // stage and the rendered preview from chiyo_camera_preview.
+            result = {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(output, (key, value) =>
+                    key === 'stageModels' && Array.isArray(value)
+                      ? value.map(({ id, name }) => ({ id, name }))
+                      : value,
+                  ),
+                },
+              ],
+            }
           }
         } catch (error) {
           result = {

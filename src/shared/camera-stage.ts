@@ -25,6 +25,15 @@ export const cameraAngles = [
   { label: '顶拍', pitch: 90 },
 ]
 export const lensSchema = z.strictObject({
+  // While fixed, yaw is absolute and the optical centre stays in world metres.
+  fixed: z
+    .strictObject({
+      x: z.number().min(-10000).max(10000),
+      y: z.number().min(0.01).max(10000),
+      z: z.number().min(-10000).max(10000),
+    })
+    .optional(),
+  backgroundOnly: z.boolean().optional(),
   yaw: z.number().min(-180).max(180),
   pitch: z.number().min(-60).max(90),
   roll: z.number().min(-45).max(45),
@@ -118,8 +127,12 @@ export const stageMetres = 6
 export const figureMetres = 1.72
 export const radians = Math.PI / 180
 export type Vec3 = [number, number, number]
-export function worldPoint(point: Pick<BlockingActor, 'x' | 'y'>, height = 0): Vec3 {
-  return [(point.x - 0.5) * stageMetres, height, (point.y - 0.5) * stageMetres]
+export function worldPoint(
+  point: Pick<BlockingActor, 'x' | 'y'>,
+  height = 0,
+  span: number = stageMetres,
+): Vec3 {
+  return [(point.x - 0.5) * span, height, (point.y - 0.5) * span]
 }
 
 function difference(a: Vec3, b: Vec3): Vec3 {
@@ -153,19 +166,19 @@ function viewAxes(yaw: number, pitch: number, roll: number) {
 
 // Fit the chosen portion of each subject inside the safe area, taking
 // perspective into account. Changing focal length keeps the chosen shot size.
-export function cameraView({ actors, obstacles, camera, lens }: CameraScene) {
+export function cameraView({ actors, obstacles, camera, lens, stage }: CameraScene) {
   const focus = actors.find((actor) => actor.slot === lens.focus)
   const subjects = focus ? [focus] : actors
-  const yaw = wrapYaw(lens.yaw + cameraEdges[camera].angle)
+  const yaw = lens.fixed ? lens.yaw : wrapYaw(lens.yaw + cameraEdges[camera].angle)
   const { forward, right, up } = viewAxes(yaw, lens.pitch, lens.roll)
   const bottom = { full: 0, medium: 0.83, close: 1.32 }[lens.scale]
   const pivot: Vec3 = [0, (bottom + figureMetres) / 2, 0]
-  const marks = subjects.map((actor) => worldPoint(actor))
+  const marks = subjects.map((actor) => worldPoint(actor, 0, stage?.span))
   const props = !focus && lens.scale === 'full' ? (obstacles ?? []) : []
   const corners = props.flatMap((prop) =>
     [prop.x, prop.x + prop.width].flatMap((x) =>
       [prop.y, prop.y + prop.height].flatMap((y) =>
-        [0, prop.heightCm / 100].map((h) => worldPoint({ x, y }, h)),
+        [0, prop.heightCm / 100].map((h) => worldPoint({ x, y }, h, stage?.span)),
       ),
     ),
   )
@@ -197,7 +210,9 @@ export function cameraView({ actors, obstacles, camera, lens }: CameraScene) {
   // camera above the floor even when orbiting towards a subject's feet.
   const limit = forward[1] > 0 ? (pivot[1] - 0.06) / forward[1] : Infinity
   const distance = Math.min(Math.max(fit / lens.zoom, 0.28), limit)
-  const eye = combine(pivot, forward, -distance)
+  const eye: Vec3 = lens.fixed
+    ? [lens.fixed.x, lens.fixed.y, lens.fixed.z]
+    : combine(pivot, forward, -distance)
   const cx = 0.5 + lens.panX
   const cy = 0.5 + lens.panY
   function local(point: Vec3): Vec3 {
@@ -224,10 +239,43 @@ export function cameraView({ actors, obstacles, camera, lens }: CameraScene) {
     distance,
     local,
     project,
-    limited: distance === limit,
+    limited: !lens.fixed && distance === limit,
   }
 }
 export type CameraView = ReturnType<typeof cameraView>
+
+export function toggleFixedLens(scene: CameraScene): Lens {
+  const { lens, camera } = scene
+  if (lens.fixed)
+    return { ...lens, fixed: undefined, yaw: wrapYaw(lens.yaw - cameraEdges[camera].angle) }
+  const {
+    eye: [x, y, z],
+    yaw,
+  } = cameraView(scene)
+  return { ...lens, fixed: { x, y, z }, yaw }
+}
+
+export function locationLens(span: number, edge: BlockingLayout['camera'] = 'bottom'): Lens {
+  const angle = cameraEdges[edge].angle
+  const rad = angle * radians
+  const x = -0.16 * span
+  const z = 0.43 * span
+  return {
+    ...initialLens(),
+    fixed: {
+      x: x * Math.cos(rad) - z * Math.sin(rad),
+      y: 1.55,
+      z: z * Math.cos(rad) + x * Math.sin(rad),
+    },
+    yaw: wrapYaw(19 + angle),
+    pitch: -6,
+    focalMm: 28,
+  }
+}
+
+export function planLens(layout: BlockingLayout) {
+  return layout.stage ? locationLens(layout.stage.span, layout.camera) : initialLens()
+}
 
 // Keep both reverse shots on the same side of the line of action. Offset the
 // foreground shoulder towards the edge, then aim at the other person's eyes.
@@ -235,7 +283,7 @@ export function shoulderShot(scene: CameraScene, reverse: boolean): Lens | undef
   if (scene.actors.length !== 2) return
   const near = scene.actors[reverse ? 1 : 0]
   const far = scene.actors[reverse ? 0 : 1]
-  const gap = Math.hypot(near.x - far.x, near.y - far.y) * stageMetres
+  const gap = Math.hypot(near.x - far.x, near.y - far.y) * (scene.stage?.span ?? stageMetres)
   if (gap < 0.4) return
   const side = reverse ? -1 : 1
   const heading = Math.atan2(far.x - near.x, near.y - far.y) / radians

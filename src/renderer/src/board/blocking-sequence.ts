@@ -1,5 +1,7 @@
 import {
   allBoardItems,
+  cameraScene,
+  type CameraCard,
   isGenerationCard,
   outputAsset,
   type BlockingCard,
@@ -8,12 +10,16 @@ import {
 import { defaultBinding } from '../../../shared/book-spreads'
 import { readingPanels } from '../../../shared/panel-order'
 import type { Project } from '../../../shared/model'
+import { bindStage } from '../../../shared/stage-model'
+import { planLens } from '../../../shared/camera-stage'
 import type { BlockingLayout, BlockingLink } from '../../../shared/scene-blocking'
 
 export type BlockingStep = {
   title: string
   layout?: BlockingLayout
   unavailable?: string
+  trial?: boolean
+  choices?: { value: string; label: string; layout: BlockingLayout }[]
 }
 export type BlockingSequence = {
   id: string
@@ -24,7 +30,11 @@ export type BlockingSequence = {
 
 // Follow only the chosen branch. A fork represents alternatives, never two
 // consecutive cuts. A frozen predecessor deliberately ends the live chain.
-function linkedSequence(plans: Map<string, BlockingCard>, current: BlockingCard) {
+function linkedSequence(
+  plans: Map<string, BlockingCard>,
+  current: BlockingCard,
+  resolve: (layout: BlockingLayout, id?: string) => Partial<BlockingStep>,
+) {
   const nodes = [current]
   const seen = new Set([current.id])
   let first = current
@@ -54,30 +64,76 @@ function linkedSequence(plans: Map<string, BlockingCard>, current: BlockingCard)
   }
   const steps: BlockingStep[] = []
   if (first.previous && 'snapshot' in first.previous) {
-    steps.push({ title: '已固定的上一格', layout: first.previous.snapshot })
+    steps.push({ title: '已固定的上一格', ...resolve(first.previous.snapshot) })
   }
   const index = Math.max(1, steps.length + nodes.indexOf(current))
   for (const node of nodes) {
-    steps.push({ title: node.title || '第 ' + (steps.length + 1) + ' 格', layout: node.layout })
+    steps.push({
+      title: node.title || '第 ' + (steps.length + 1) + ' 格',
+      ...resolve(node.layout, node.id),
+    })
   }
   return { id: 'chain', name: '站位连线', steps, index }
 }
 
 // Page order comes from the manuscript, including its custom reading order.
 // Never bridge a missing shot or silently pick one of several conflicting drafts.
-export function blockingSequences(project: Project, card: BlockingCard, draft: BlockingLayout) {
+export function blockingSequences(
+  project: Project,
+  card: BlockingCard,
+  draft: BlockingLayout,
+  selectedCameraId?: string,
+) {
   const all = allBoardItems(project)
   const plans = new Map(
     all.filter((item) => item.kind === 'blocking').map((item) => [item.id, item]),
   )
   const current = { ...card, layout: draft }
   plans.set(current.id, current)
+  const cameras = new Map<string, CameraCard>()
+  const byPlan = new Map<string, CameraCard[]>()
+  for (const item of all) {
+    if (item.kind !== 'camera') continue
+    cameras.set(item.id, item)
+    if (!item.blocking || !('sourceCardId' in item.blocking)) continue
+    const id = item.blocking.sourceCardId
+    const batch = byPlan.get(id) ?? []
+    batch.push(item)
+    byPlan.set(id, batch)
+  }
   const list: BlockingSequence[] = []
-  const chain = linkedSequence(plans, current)
+  const chain = linkedSequence(plans, current, (layout, id) => {
+    const attached = id ? byPlan.get(id) : undefined
+    if (attached?.length === 1) return { layout: cameraScene(project, attached[0], layout) }
+    if (attached?.length) {
+      const choices = attached.map((camera, i) => ({
+        value: camera.id,
+        label: i + 1 + ' · ' + (camera.title || '镜头'),
+        layout: cameraScene(project, camera, layout),
+      }))
+      const selected =
+        id === current.id ? choices.find((item) => item.value === selectedCameraId) : undefined
+      return { layout: selected?.layout, choices, unavailable: '请选择取景镜头' }
+    }
+    if (layout.stage && !layout.lens)
+      return { layout: bindStage({ ...layout, lens: planLens(layout) }, project), trial: true }
+    return { layout: bindStage(layout, project) }
+  })
   if (chain.steps.length > 1) list.push(chain)
 
   function source(link?: BlockingLink) {
-    return link && 'sourceCardId' in link ? link.sourceCardId : undefined
+    if (!link || !('sourceCardId' in link)) return
+    const camera = cameras.get(link.sourceCardId)
+    if (!camera) return link.sourceCardId
+    if (camera.blocking && 'sourceCardId' in camera.blocking) return camera.blocking.sourceCardId
+  }
+  function layoutFor(link: BlockingLink) {
+    if ('snapshot' in link) return bindStage(link.snapshot, project)
+    const camera = cameras.get(link.sourceCardId)
+    const id = source(link)
+    const plan = id && plans.get(id)
+    if (camera) return cameraScene(project, camera, plan ? plan.layout : undefined)
+    return plan ? bindStage(plan.layout, project) : undefined
   }
   const pageIds = new Set<string>()
   const shots = new Map<string, GenerationCard[]>()
@@ -103,17 +159,24 @@ export function blockingSequences(project: Project, card: BlockingCard, draft: B
       )
       const adopted = batch.filter((shot) => images.some((l) => l.assetId === outputAsset(shot)))
       const matches = batch.filter((shot) => source(shot.blocking) === current.id)
-      let use = adopted.length ? adopted : batch
-      if (matches.length) {
-        use = matches
-        if (anchor < 0) anchor = i
-      }
+      const candidates = matches.length ? matches : batch
+      const selected =
+        selectedCameraId && matches.length
+          ? matches.filter(
+              (shot) =>
+                shot.blocking &&
+                'sourceCardId' in shot.blocking &&
+                shot.blocking.sourceCardId === selectedCameraId,
+            )
+          : []
+      const used = candidates.filter((shot) => adopted.includes(shot))
+      const use = [selected,used].find(group=>group.length) ?? candidates
+      if (matches.length && anchor < 0) anchor = i
       const layouts = use.flatMap((shot) => {
         const link = shot.blocking
         if (!link) return []
-        if ('snapshot' in link) return [link.snapshot]
-        const plan = plans.get(link.sourceCardId)
-        return plan ? [plan.layout] : []
+        const layout = layoutFor(link)
+        return layout ? [layout] : []
       })
       if (layouts.length === 0) return { title, unavailable: '本格尚未关联站位图' }
       if (
@@ -126,7 +189,7 @@ export function blockingSequences(project: Project, card: BlockingCard, draft: B
       }
       return { title, layout: layouts[0] }
     })
-    if (anchor < 0 || steps.length < 2 || steps.filter((s) => s.layout).length < 2) continue
+    if (anchor < 0 || steps.length < 2) continue
     let index = Math.max(1, anchor)
     if (!steps[index - 1].layout && steps[index + 1]?.layout) index++
     list.push({ id: page.id, name: '漫画页 · ' + page.name, steps, index })

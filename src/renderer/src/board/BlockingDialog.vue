@@ -14,6 +14,12 @@ import {
   X,
 } from 'lucide-vue-next'
 import { resolveBlocking, type BlockingCard } from '../../../shared/board'
+import { linkedStageCameras } from '../../../shared/stage-shots'
+import { cameraComposition } from '../../../shared/camera-composition'
+import { planLens } from '../../../shared/camera-stage'
+import { bindStage } from '../../../shared/stage-model'
+import StageFields from './StageFields.vue'
+import CameraPreview from './CameraPreview.vue'
 import {
   blockingDescription,
   blockingLayoutSchema,
@@ -63,11 +69,32 @@ const previous = computed(
 const review = ref(false)
 const comparison = ref<InstanceType<typeof BlockingCompare>>()
 const sequences = computed(() =>
-  state.value ? blockingSequences(state.value.project, props.card, draft.value) : [],
+  state.value
+    ? blockingSequences(state.value.project, props.card, draft.value, chosenShot.value)
+    : [],
 )
 const reviewing = computed(() => review.value && sequences.value.length > 0)
 const preview = shallowRef<BlockingLayout>()
 const current = computed(() => preview.value ?? draft.value)
+const stageEditing = ref(false)
+const linkedShots = computed(() =>
+  state.value ? linkedStageCameras(state.value.project, props.boardId, props.card.id) : [],
+)
+const chosenShot = ref('')
+const activeShot = computed(
+  () => linkedShots.value.find((s) => s.id === chosenShot.value) ?? linkedShots.value[0],
+)
+const shotChoices = computed(() =>
+  linkedShots.value.map((s, i) => ({ value: s.id, label: i + 1 + ' · ' + (s.title || '镜头') })),
+)
+const stageShot = computed(() => {
+  const { stage } = current.value
+  const project = state.value?.project
+  if (!stage || !project || !project.stageModels?.some((m) => m.id === stage.modelId)) return
+  const lens = activeShot.value?.lens ?? planLens(current.value)
+  return bindStage({ ...current.value, lens }, project)
+})
+const stageComposition = computed(() => stageShot.value && cameraComposition(stageShot.value))
 const slot = ref(props.initialSlot ?? draft.value.actors[0].slot)
 const drawing = ref(false)
 const obstacleId = ref(props.initialObstacle)
@@ -116,6 +143,20 @@ const overlap = computed(() => {
   }
   if (blocked) {
     return '与' + selected.value.target?.name + '之间的视线被' + blocked.item.name + '挡住'
+  }
+  if (stageComposition.value) {
+    if (stageShot.value?.lens.backgroundOnly) return '当前为空镜，人物只在站位图上显示'
+    const role = stageComposition.value.roles.find((r) => r.actor.slot === actor.value.slot)
+    if (role?.occluded)
+      return (
+        actor.value.name +
+        (role.visible ? '部分' : '完全') +
+        '被' +
+        (role.blocker ?? '前景') +
+        '遮挡'
+      )
+    if (!role?.visible) return actor.value.name + '在画外'
+    return ''
   }
   if (covers.length) {
     return covers[0].part + '被「' + covers[0].item.name + '」挡住'
@@ -230,11 +271,17 @@ function setTarget(value: string) {
 }
 
 function chooseActor(id: number) {
+  stageEditing.value = false
   drawing.value = false
   obstacleId.value = undefined
   slot.value = id
 }
+function chooseStage() {
+  chooseActor(actor.value.slot)
+  stageEditing.value = true
+}
 function chooseObstacle(id?: number) {
+  stageEditing.value = false
   drawing.value = !id
   obstacleId.value = id
 }
@@ -248,6 +295,7 @@ function deleteObstacle() {
   }
 }
 function toggleDraw() {
+  stageEditing.value = false
   drawing.value = !drawing.value
 }
 
@@ -344,7 +392,7 @@ function key(event: KeyboardEvent) {
 
 async function copyDescription() {
   try {
-    await navigator.clipboard.writeText(blockingDescription(draft.value))
+    await navigator.clipboard.writeText(blockingDescription(stageShot.value ?? draft.value))
     copied.value = true
     failure.value = ''
   } catch {
@@ -468,7 +516,27 @@ onMounted(() => dialog.value?.showModal())
               <SquareDashed :size="14" />{{ drawing ? '取消绘制' : '画阻挡物' }}
             </button>
           </div>
-          <div class="camera">
+          <div
+            v-if="stageShot && activeShot && (linkedShots.length > 1 || activeShot.lens.fixed)"
+            class="camera"
+          >
+            <AppSelect
+              v-if="linkedShots.length > 1"
+              class="shot-choice"
+              aria-label="预览已连接的镜头"
+              :model-value="activeShot.id"
+              :options="shotChoices"
+              @update:model-value="chosenShot = $event"
+            />
+            <span
+              >{{ activeShot.lens.fixed ? '机位锁定' : '自动取景' }} ·
+              {{ activeShot.lens.focalMm }} mm</span
+            >
+          </div>
+          <div
+            v-else
+            class="camera"
+          >
             机位
             <div
               class="segmented"
@@ -489,6 +557,7 @@ onMounted(() => dialog.value?.showModal())
         <div class="floor-map">
           <BlockingMap
             :layout="draft"
+            :lens="stageShot?.lens"
             :previous="previous"
             :active="obstacle || drawing ? undefined : actor.slot"
             :active-obstacle="obstacle?.id"
@@ -529,7 +598,7 @@ onMounted(() => dialog.value?.showModal())
             aria-label="编辑对象"
           >
             <button
-              :aria-pressed="!obstacle && !drawing"
+              :aria-pressed="!stageEditing && !obstacle && !drawing"
               @click="chooseActor(actor.slot)"
             >
               角色 {{ draft.actors.length }}
@@ -540,16 +609,28 @@ onMounted(() => dialog.value?.showModal())
             >
               阻挡物 {{ objects.length }}
             </button>
+            <button
+              :aria-pressed="stageEditing"
+              @click="chooseStage"
+            >
+              场景
+            </button>
           </div>
           <button
+            v-if="!stageEditing"
             :disabled="draft.actors.length === maxActors"
             @click="add"
           >
             <Plus :size="14" />添加角色
           </button>
         </div>
+        <StageFields
+          v-if="stageEditing"
+          :stage="draft.stage"
+          @change="change({ ...draft, stage: $event })"
+        />
         <ObstacleFields
-          v-if="obstacle"
+          v-else-if="obstacle"
           :item="obstacle"
           :items="objects"
           @choose="chooseObstacle"
@@ -685,14 +766,26 @@ onMounted(() => dialog.value?.showModal())
             class="projection"
             aria-live="polite"
           >
-            {{ projection }}
+            {{
+              stageShot
+                ? activeShot
+                  ? '跟随 · ' + (activeShot.title || '3D 镜头')
+                  : '场景试拍 · 连接 3D 镜头可调整机位'
+                : projection
+            }}
           </p>
           <p
             v-if="showText"
             class="description"
           >
-            {{ blockingDescription(current) }}
+            {{ blockingDescription(stageShot ?? current) }}
           </p>
+          <div
+            v-else-if="stageShot"
+            class="stage-preview"
+          >
+            <CameraPreview :scene="stageShot" />
+          </div>
           <BlockingPreview
             v-else
             :layout="current"

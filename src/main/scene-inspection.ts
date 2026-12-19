@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { cameraScene, findCanvasBoard, type BoardElement } from '../shared/board'
 import { analyzeCamera } from '../shared/camera-analysis'
 import { renderStudio, studioLabels } from '../shared/camera-render'
-import { initialLens, type CameraScene } from '../shared/camera-stage'
+import { planLens, type CameraScene } from '../shared/camera-stage'
+import { bindStage } from '../shared/stage-model'
 import type { Project } from '../shared/model'
 import { adjustLens, comparison, shotOptions } from './scene-operations'
 
@@ -71,7 +72,7 @@ function priorShot(items: BoardElement[], id: string) {
     if ('snapshot' in previous)
       return {
         source: 'previous_snapshot',
-        snapshot: { ...previous.snapshot, lens: initialLens() },
+        snapshot: { ...previous.snapshot, lens: planLens(previous.snapshot) },
       }
     if (items.some((card) => card.id === previous.sourceCardId && card.kind === 'blocking'))
       return { source: 'previous_plan', id: previous.sourceCardId }
@@ -104,7 +105,8 @@ export function inspectShot(
   function frame(id: string): CameraScene {
     const item = items.find((candidate) => candidate.id === id)
     if (item?.kind === 'camera') return cameraScene(project, item)
-    if (item?.kind === 'blocking') return { ...item.layout, lens: initialLens() }
+    if (item?.kind === 'blocking')
+      return bindStage({ ...item.layout, lens: planLens(item.layout) }, project)
     throw new Error('需要当前画布上的镜头或站位图')
   }
   const base = frame(query.id)
@@ -117,7 +119,7 @@ export function inspectShot(
   else if (trial) comparisonSource = 'trial'
   const analysis = analyzeCamera(
     scene,
-    compareTo ? frame(compareTo) : inferred?.snapshot,
+    compareTo ? frame(compareTo) : inferred?.snapshot && bindStage(inferred.snapshot, project),
     query.pair,
   )
   return {

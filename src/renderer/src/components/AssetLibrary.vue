@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, watch } from 'vue'
 import AssetQuickPreview from './AssetQuickPreview.vue'
+import StageLibrary from './StageLibrary.vue'
 import {
   Plus,
   Search,
@@ -53,7 +54,13 @@ const emit = defineEmits<{
   assetPointer: [event: PointerEvent, assetId: string]
 }>()
 const createGpt = inject<(assetId: string) => void>('board-create-gpt')
-const scope = ref<'reference' | 'work'>(props.workspace ? 'work' : 'reference')
+const scope = ref<'reference' | 'work' | 'stage'>(props.workspace ? 'work' : 'reference')
+watch(
+  () => props.placementSelection,
+  (picking) => {
+    if (picking && scope.value === 'stage') scope.value = 'work'
+  },
+)
 const filter = ref<Asset['kind'] | 'all'>('all')
 const query = ref('')
 const inspectedId = ref<string>()
@@ -286,6 +293,10 @@ async function exportAsset(asset: Asset) {
   })
 }
 function blankMenu(event: MouseEvent) {
+  if (scope.value === 'stage') {
+    event.preventDefault()
+    return
+  }
   const isWork = scope.value === 'work'
   const entries: MenuItem[] = [
     {
@@ -438,9 +449,21 @@ function importSelected(): void {
         >
           {{ workspace ? '全局素材' : '参考设定' }}
         </button>
+        <button
+          v-if="workspace && !placementSelection"
+          type="button"
+          :aria-pressed="scope === 'stage'"
+          :class="{ active: scope === 'stage' }"
+          @click="scope = 'stage'"
+        >
+          3D 场景
+        </button>
       </div>
 
-      <div class="search-field">
+      <div
+        v-if="scope !== 'stage'"
+        class="search-field"
+      >
         <Search :size="14" />
         <input
           v-model="query"
@@ -450,7 +473,10 @@ function importSelected(): void {
         />
       </div>
 
-      <div class="asset-category">
+      <div
+        v-if="scope !== 'stage'"
+        class="asset-category"
+      >
         <AppSelect
           v-model="filter"
           aria-label="素材分类"
@@ -458,7 +484,7 @@ function importSelected(): void {
         />
       </div>
       <button
-        v-if="workspace"
+        v-if="workspace && scope !== 'stage'"
         type="button"
         class="icon-button"
         aria-label="导入图片"
@@ -470,7 +496,11 @@ function importSelected(): void {
       </button>
     </div>
 
-    <div class="asset-results">
+    <StageLibrary v-if="scope === 'stage'" />
+    <div
+      v-else
+      class="asset-results"
+    >
       <div
         v-if="!assets.length"
         class="empty-state"
@@ -816,8 +846,10 @@ function importSelected(): void {
 }
 
 .is-workspace .scope-switch {
-  grid-area: 1 / 1;
+  grid-area: 1 / 1 / 2 / -1;
   display: flex;
+  padding-right: 30px;
+  flex-wrap: wrap;
   gap: 2px;
   margin: 0;
 }

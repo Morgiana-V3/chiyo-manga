@@ -11,9 +11,12 @@ import {
 } from 'lucide-vue-next'
 import { skillMarkdown, type ComicSkill } from '../../../shared/comic-skills'
 import { useAnimatedDialog } from '../backdrop-close'
+import type { WorkflowArticle } from '../workflow-article'
 import ComicSkillDetail from './ComicSkillDetail.vue'
+import ProductionWorkflowDetail from './ProductionWorkflowDetail.vue'
 
-const props = defineProps<{ initial: ComicSkill }>()
+type Article = ComicSkill | WorkflowArticle
+const props = defineProps<{ initial: Article; start?: string }>()
 const emit = defineEmits<{
   close: []
   quote: [id: string]
@@ -23,17 +26,26 @@ const dialog = ref<HTMLDialogElement>()
 const reader = ref<HTMLElement>()
 const source = ref<HTMLElement>()
 const item = shallowRef(props.initial)
-const trail = shallowReactive<{ item: ComicSkill; top: number }[]>([])
+const trail = shallowReactive<{ item: Article; top: number }[]>([])
 const raw = ref(false)
-const markdown = computed(() => skillMarkdown(item.value))
+const markdown = computed(() =>
+  item.value.kind === 'workflow' ? item.value.markdown : skillMarkdown(item.value),
+)
 const copyStatus = ref<'copied' | 'error'>()
 const close = useAnimatedDialog(dialog, () => emit('close'))
 
 onMounted(() => {
   dialog.value?.showModal()
+  if (item.value.kind === 'workflow' && props.start) {
+    const step = reader.value?.querySelector<HTMLElement>(
+      '[data-step="' + CSS.escape(props.start) + '"]',
+    )
+    step?.scrollIntoView({ block: 'start' })
+    step?.focus({ preventScroll: true })
+  }
 })
 
-async function read(entry: ComicSkill, top = 0, returnTo?: string) {
+async function read(entry: Article, top = 0, returnTo?: string) {
   item.value = entry
   copyStatus.value = undefined
   await nextTick()
@@ -81,16 +93,15 @@ async function copy() {
   }
 }
 
-function quote() {
-  const id = item.value.id
+function quote(id: string) {
   close(() => {
     emit('close')
     emit('quote', id)
   })
 }
 
-function drag(event: DragEvent) {
-  emit('drag', event, item.value.id)
+function drag(event: DragEvent, id: string) {
+  emit('drag', event, id)
   // Wait until Chromium captures the drag image before releasing the canvas.
   requestAnimationFrame(() => {
     if (event.defaultPrevented || !dialog.value?.open) {
@@ -167,8 +178,8 @@ function drag(event: DragEvent) {
           class="primary"
           aria-label="引用到 AI"
           draggable="true"
-          @dragstart="drag"
-          @click="quote"
+          @dragstart="drag($event, item.id)"
+          @click="quote(item.id)"
         >
           <MessageSquarePlus :size="15" />
           <span>引用到 AI</span>
@@ -195,7 +206,14 @@ function drag(event: DragEvent) {
           :key="item.id"
           :item="item"
           @related="follow"
-        />
+        >
+          <ProductionWorkflowDetail
+            v-if="item.kind === 'workflow'"
+            :steps="item.steps"
+            @quote="quote"
+            @drag="drag"
+          />
+        </ComicSkillDetail>
       </div>
       <div
         v-show="raw"

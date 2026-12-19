@@ -77,6 +77,33 @@ main {
   overflow: auto;
 }
 
+.monitor-bar {
+  flex-wrap: wrap;
+}
+.treatments {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: #16171c;
+  border-radius: 8px;
+
+  button {
+    height: 24px;
+    padding: 0 9px;
+    background: transparent;
+    border: 0;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  button:hover {
+    color: var(--text);
+  }
+  button[aria-pressed='true'] {
+    color: var(--accent);
+    background: #3f343b;
+  }
+}
+
 .monitor-bar strong {
   white-space: nowrap;
   margin-right: 4px;

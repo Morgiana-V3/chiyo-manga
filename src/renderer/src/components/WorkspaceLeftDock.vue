@@ -35,6 +35,12 @@ const emit = defineEmits<{
   insert: [id: string]
   assetPointer: [event: PointerEvent, id: string]
 }>()
+const panels = [
+  { id: 'layers', name: '图层' },
+  { id: 'elements', name: '元素' },
+  { id: 'assets', name: '素材' },
+  { id: 'library', name: '资料库' },
+] as const
 const library = ref<InstanceType<typeof TechniqueLibrary>>()
 defineExpose({ inspectTechnique: (id: string) => library.value?.inspect(id) })
 </script>
@@ -44,6 +50,21 @@ defineExpose({ inspectTechnique: (id: string) => library.value?.inspect(id) })
     class="workspace-left-dock"
     aria-label="工作区侧栏"
   >
+    <div
+      class="panel-tabs"
+      role="group"
+      aria-label="素材管理分类"
+    >
+      <button
+        v-for="entry in panels"
+        :key="entry.id"
+        type="button"
+        :aria-pressed="panel === entry.id"
+        @click="panel !== entry.id && emit('switch', entry.id)"
+      >
+        {{ entry.name }}
+      </button>
+    </div>
     <CompositionSidebar
       v-if="panel === 'layers'"
       :editing="editing"
@@ -103,5 +124,35 @@ defineExpose({ inspectTechnique: (id: string) => library.value?.inspect(id) })
   overflow: hidden;
   background: var(--surface);
   border-right: 1px solid var(--line);
+}
+
+.panel-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  flex: none;
+  gap: 2px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.panel-tabs button {
+  min-width: 0;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  font-size: 12px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.panel-tabs button:hover {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.panel-tabs button[aria-pressed='true'] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 </style>

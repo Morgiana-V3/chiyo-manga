@@ -337,6 +337,10 @@ export function useBoardMenus(
                     disabled,
                     run: () => commands.addCamera(undefined, item),
                   },
+                ]
+              : []),
+            ...(item.kind === 'blocking' || (item.blocking && 'sourceCardId' in item.blocking)
+              ? [
                   {
                     label: '接下一格',
                     icon: StepForward,

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Pin, Unlink, Link2 } from 'lucide-vue-next'
+import { Pin, Unlink, Link2, Lock, LockOpen, Box } from 'lucide-vue-next'
 import {
   cameraAngle,
   cameraAngles,
   cameraScales,
   cameraSetups,
   shoulderShot,
+  toggleFixedLens,
   wrapYaw,
   type CameraScene,
   type CameraSetup,
@@ -23,6 +24,22 @@ const emit = defineEmits<{
   disconnect: []
 }>()
 const lens = computed(() => props.scene.lens)
+const coordinates = [
+  { key: 'x', label: '左右' },
+  { key: 'y', label: '高度' },
+  { key: 'z', label: '前后' },
+] as const
+function moveCamera(axis: 'x' | 'y' | 'z', event: Event) {
+  const fixed = lens.value.fixed
+  if (!fixed) return
+  const input = event.target as HTMLInputElement
+  const value = input.valueAsNumber
+  const next = Number.isFinite(value)
+    ? Math.max(axis === 'y' ? 0.01 : -10000, Math.min(10000, value))
+    : fixed[axis]
+  input.value = String(next)
+  change({ fixed: { ...fixed, [axis]: next } })
+}
 const live = computed(() => props.blocking && 'sourceCardId' in props.blocking)
 const cast = computed(() => [
   { value: '', label: '全体人物' },
@@ -75,7 +92,7 @@ const canCut = computed(() => !!shoulderShot(props.scene, false))
           ><component
             :is="live ? Link2 : Pin"
             :size="14"
-          />{{ live ? '跟随站位图' : '已固定站位' }} · {{ scene.actors.length }} 人</span
+          />{{ live ? '跟随站位图' : '已固定站位' }} · {{ lens.backgroundOnly ? '空镜' : scene.actors.length + ' 人' }}</span
         >
         <button
           v-if="live"
@@ -102,13 +119,61 @@ const canCut = computed(() => !!shoulderShot(props.scene, false))
     </section>
     <section>
       <div class="line">
+        <h3>机位</h3>
+        <button
+          class="lock"
+          :aria-pressed="!!lens.fixed"
+          title="保留当前相机位置和方向，人物走动时不自动重新取景"
+          @click="emit('change', toggleFixedLens(scene))"
+        >
+          <component
+            :is="lens.fixed ? Lock : LockOpen"
+            :size="13"
+          />{{ lens.fixed ? '已锁定机位' : '锁定机位' }}
+        </button>
+      </div>
+      <div
+        v-if="lens.fixed"
+        class="camera-coordinates"
+      >
+        <label
+          v-for="axis in coordinates"
+          :key="axis.key"
+          >{{ axis.label }} (m)
+          <input
+            type="number"
+            :aria-label="'相机' + axis.label"
+            :value="Number(lens.fixed[axis.key].toFixed(3))"
+            :min="axis.key === 'y' ? 0.01 : -10000"
+            max="10000"
+            step="0.1"
+            @change="moveCamera(axis.key, $event)"
+          />
+        </label>
+      </div>
+      <div
+        v-if="scene.stage || lens.backgroundOnly"
+        class="line"
+      >
+        <span class="stage-name"><Box :size="13" />场景灰模</span>
+        <button
+          class="lock"
+          :aria-pressed="!!lens.backgroundOnly"
+          @click="change({ backgroundOnly: !lens.backgroundOnly || undefined })"
+        >
+          空镜
+        </button>
+      </div>
+    </section>
+    <section>
+      <div class="line">
         <h3>拍摄角度</h3>
         <button
           class="quiet"
-          title="绕到对侧，人物左右关系会改变"
+          :title="lens.fixed ? '相机留在原地，转身 180°' : '绕到对侧，人物左右关系会改变'"
           @click="change({ yaw: wrapYaw(lens.yaw + 180) })"
         >
-          转到对侧
+          {{ lens.fixed ? '原地转身' : '转到对侧' }}
         </button>
       </div>
       <div
@@ -125,38 +190,40 @@ const canCut = computed(() => !!shoulderShot(props.scene, false))
           {{ angle.label }}
         </button>
       </div>
-      <div class="line">
-        <h3>取景主体</h3>
-        <div class="focus-select">
-          <AppSelect
-            :model-value="focus"
-            :options="cast"
-            aria-label="取景主体"
-            @update:model-value="compose({ focus: Number($event) || undefined })"
-          />
+      <template v-if="!lens.fixed && !lens.backgroundOnly">
+        <div class="line">
+          <h3>取景主体</h3>
+          <div class="focus-select">
+            <AppSelect
+              :model-value="focus"
+              :options="cast"
+              aria-label="取景主体"
+              @update:model-value="compose({ focus: Number($event) || undefined })"
+            />
+          </div>
         </div>
-      </div>
-      <div
-        class="choice"
-        role="group"
-        aria-label="取景范围"
-      >
-        <button
-          v-for="(label, scale) in cameraScales"
-          :key="scale"
-          :aria-pressed="lens.scale === scale"
-          @click="compose({ scale })"
+        <div
+          class="choice"
+          role="group"
+          aria-label="取景范围"
         >
-          {{ label }}
-        </button>
-      </div>
-      <div
-        v-if="canCut"
-        class="line cuts"
-      >
-        <button @click="shoulder(false)">过肩看 {{ scene.actors[1].slot }} 号</button>
-        <button @click="shoulder(true)">反打看 {{ scene.actors[0].slot }} 号</button>
-      </div>
+          <button
+            v-for="(label, scale) in cameraScales"
+            :key="scale"
+            :aria-pressed="lens.scale === scale"
+            @click="compose({ scale })"
+          >
+            {{ label }}
+          </button>
+        </div>
+        <div
+          v-if="canCut"
+          class="line cuts"
+        >
+          <button @click="shoulder(false)">过肩看 {{ scene.actors[1].slot }} 号</button>
+          <button @click="shoulder(true)">反打看 {{ scene.actors[0].slot }} 号</button>
+        </div>
+      </template>
     </section>
     <section>
       <label
@@ -164,10 +231,10 @@ const canCut = computed(() => !!shoulderShot(props.scene, false))
         :key="control.key"
         class="control"
       >
-        <span>{{ control.label }}</span>
+        <span>{{ lens.fixed && control.key === 'yaw' ? '转向' : control.label }}</span>
         <input
           type="range"
-          :aria-label="control.label"
+          :aria-label="lens.fixed && control.key === 'yaw' ? '转向' : control.label"
           :min="control.min"
           :max="control.max"
           :value="lens[control.key]"
@@ -282,6 +349,41 @@ output {
   color: var(--text);
 }
 
+.lock[aria-pressed='true'] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.stage-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.camera-coordinates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.camera-coordinates label {
+  margin: 0;
+  gap: 3px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.camera-coordinates input {
+  height: 28px;
+  padding: 3px 6px;
+  width: 100%;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
 .control {
   display: grid;
   margin: 0;
@@ -292,7 +394,7 @@ output {
   font-size: 12px;
 }
 
-input {
+input[type='range'] {
   min-width: 0;
   height: 20px;
   padding: 0;

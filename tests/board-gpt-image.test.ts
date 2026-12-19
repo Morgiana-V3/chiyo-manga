@@ -9,6 +9,8 @@ import sharp from 'sharp'
 import { GptImageQueue } from '../src/main/gpt-image'
 import { ProjectStore } from '../src/main/project-store'
 import { aiSettingsSchema } from '../src/shared/annotations'
+import { cameraSetup, initialLens } from '../src/shared/camera-stage'
+import { packStage, placeStage } from '../src/shared/stage-model'
 import {
   boardAssetIds,
   findCanvasBoard,
@@ -135,6 +137,51 @@ test('无图走 generations；单图及多图走 edits，保留裁切、画幅�
   assert.throws(() =>
     gptImageRecipeSchema.parse({ references: Array(17).fill({ assetId: first.id }) }),
   )
+})
+
+test('GPT 仅在主动勾选后追加本地灰模取景图，原图顺序和构图快照不变', async (t) => {
+  const { store, settings, command, add, card, png } = await setup(t)
+  const model = packStage('原始文件名.glb', [-1, 0, -2, 1, 0, -2, 0, 2, -2], [0, 1, 2])
+  command({ type: 'board.scene.add', model })
+  const snapshot = { ...cameraSetup('single'), stage: placeStage(model), lens: initialLens() }
+  const asset = await store.importImage(png, 'artwork', { libraryRole: 'work' })
+  assert.ok(asset)
+  for (const guided of [false, true]) {
+    const id = add([{ assetId: asset.id }])
+    const blocking = { snapshot, ...(guided ? { sceneGuide: { strength: 0.7 } } : {}) }
+    command({ type: 'board.item.update', id, patch: { blocking } })
+    const fetchImpl: typeof fetch = async (url, init) => {
+      assert.equal(url, 'https://relay.example/v1/images/edits')
+      assert.ok(Buffer.isBuffer(init?.body))
+      const form = await new Response(init.body, { headers: init.headers }).formData()
+      const prompt = String(form.get('prompt'))
+      assert.equal(prompt.includes('最后一张图是灰模取景图'), guided)
+      assert.doesNotMatch(prompt, /原始文件名/)
+      const images = form.getAll(guided ? 'image[]' : 'image')
+      assert.equal(images.length, guided ? 2 : 1)
+      const sizes = await Promise.all(
+        images.map(async (image) => {
+          assert.ok(image instanceof Blob)
+          const meta = await sharp(Buffer.from(await image.arrayBuffer())).metadata()
+          return [meta.width, meta.height]
+        }),
+      )
+      assert.deepEqual(
+        sizes,
+        guided
+          ? [
+              [64, 96],
+              [1280, 720],
+            ]
+          : [[64, 96]],
+      )
+      return Response.json({ data: [{ b64_json: png.toString('base64') }] })
+    }
+    new GptImageQueue(store, { settings, fetchImpl }).runCard(id)
+    await until(() => card(id).status === 'idle' || card(id).status === 'failed')
+    assert.equal(card(id).status, 'idle', card(id).errorMessage ?? '')
+    assert.deepEqual(card(id).blocking, blocking)
+  }
 })
 
 test('双并发、撤销、删除中止和恢复均隔离迟到的结果', async (t) => {

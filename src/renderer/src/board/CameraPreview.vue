@@ -4,12 +4,14 @@ import { cameraRatios, wrapYaw, type Lens } from '../../../shared/camera-stage'
 import type { BlockingLayout } from '../../../shared/scene-blocking'
 import { stageMesh } from '../../../shared/camera-mesh'
 import { drawStudio } from './camera-render'
+import type { StageInk } from '../../../shared/stage-ink'
 
 const props = defineProps<{
   scene: BlockingLayout
   interactive?: boolean
   large?: boolean
   hideLabels?: boolean
+  ink?: StageInk
 }>()
 const emit = defineEmits<{ adjust: [lens: Lens]; commit: [lens: Lens]; cancel: [] }>()
 const canvas = ref<HTMLCanvasElement>()
@@ -40,20 +42,36 @@ function schedule() {
     frame = 0
     const scene = props.scene
     if (!canvas.value || !scene.lens || !visible.value) return
-    const shape = JSON.stringify([scene.actors, scene.obstacles])
-    const edge = props.large ? 1280 : 640
-    const resolution = moving.value ? Math.min(edge, 576) : edge
-    const key = shape + JSON.stringify([scene.camera, scene.lens, resolution, props.hideLabels])
+    const shape = JSON.stringify([
+      scene.actors,
+      scene.obstacles,
+      scene.stage,
+      scene.lens.backgroundOnly,
+    ])
+    const largeEdge = props.ink ? 960 : 1280
+    const edge = props.large ? largeEdge : 640
+    const resolution = moving.value ? Math.min(edge, props.ink ? 384 : 576) : edge
+    const key =
+      shape + JSON.stringify([scene.camera, scene.lens, resolution, props.hideLabels, props.ink])
     if (key === lastRender) return
-    if (!mesh || shape !== geometry) {
+    if (!props.ink && (!mesh || shape !== geometry)) {
       mesh = stageMesh(scene)
       geometry = shape
     }
-    drawStudio(canvas.value, { ...scene, lens: scene.lens }, resolution, mesh, !props.hideLabels)
+    drawStudio(
+      canvas.value,
+      { ...scene, lens: scene.lens },
+      resolution,
+      mesh,
+      !props.hideLabels,
+      props.ink,
+    )
     lastRender = key
   })
 }
-watch([() => props.scene, () => props.hideLabels, visible, moving], schedule, { deep: true })
+watch([() => props.scene, () => props.hideLabels, () => props.ink, visible, moving], schedule, {
+  deep: true,
+})
 onMounted(() => {
   observer = new IntersectionObserver((entries) => {
     visible.value = entries.some((entry) => entry.isIntersecting)
@@ -143,6 +161,11 @@ function wheel(event: WheelEvent) {
   if (!props.large || !props.interactive || !lens || gesture) return
   event.stopPropagation()
   event.preventDefault()
+  if (lens.fixed) {
+    const focalMm = Math.min(120, Math.max(16, lens.focalMm - Math.sign(event.deltaY) * 2))
+    emit('commit', { ...lens, focalMm })
+    return
+  }
   const zoom = Math.max(
     0.25,
     Math.min(5, Math.round(lens.zoom * Math.exp(-Math.sign(event.deltaY) * 0.08) * 100) / 100),

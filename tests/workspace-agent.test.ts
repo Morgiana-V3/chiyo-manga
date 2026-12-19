@@ -1280,6 +1280,33 @@ test('引用 AI 流程或单步时只发送对应的操作与验收条件，示�
   )
 })
 
+test('只引用双模型流程的 V5 步骤也会收到逐页审核和免费额度约定', async (t) => {
+  const store = await workspace(t)
+  const before = structuredClone(store.project)
+  const agent = new WorkspaceAgent(store, {
+    settings,
+    fetchImpl: async (_url, options) => {
+      const parts = JSON.parse(String(options?.body)).messages.at(-1).content
+      assert.equal(parts.length, 2)
+      const ref = JSON.parse(parts[0].text).reference
+      assert.equal(ref.step.id, 'v5')
+      assert.match(ref.rules.join(' '), /作者明确通过.*免费额度/)
+      assert.equal(ref.steps, undefined)
+      assert.equal(ref.step.practice, undefined)
+      assert.equal(parts[1].text, '只检查本格的取景')
+      return completion({ reply: '等待本格画面。' })
+    },
+  })
+  await agent.send(
+    message(store, {
+      messages: [
+        { role: 'user', text: '只检查本格的取景', techniqueIds: ['workflow-dual-page/v5'] },
+      ],
+    }),
+  )
+  assert.deepEqual(store.project, before)
+})
+
 test('引用纯文字漫画技巧只附一份 Markdown，不读图也不改漫画', async (t) => {
   const store = await workspace(t)
   const before = structuredClone(store.project)

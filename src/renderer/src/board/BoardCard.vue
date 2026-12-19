@@ -6,6 +6,7 @@ import PortalPreview from './PortalPreview.vue'
 import { pageNumbers } from '../session'
 import BoardV5Artwork from './BoardV5Artwork.vue'
 import BlockingMap from './BlockingMap.vue'
+import { linkedStageCameras } from '../../../shared/stage-shots'
 import CameraCardView from './CameraCardView.vue'
 import type { BlockingLayout } from '../../../shared/scene-blocking'
 import { isGenerating } from './nai-v5'
@@ -146,6 +147,12 @@ function selectObstacle(id: number) {
   emit('select')
   emit('obstacle', id)
 }
+const planLens = computed(() => {
+  const card = props.item
+  if (card.kind !== 'blocking' || !card.layout.stage || !state.value) return
+  const [first] = linkedStageCameras(state.value.project, props.boardId, card.id)
+  return first && (props.blockingPreviews.get(first.id)?.lens ?? first.lens)
+})
 const pendingLayout = ref<BlockingLayout>()
 async function updateBlocking(layout: BlockingLayout) {
   if (props.item.kind !== 'blocking' || props.item.locked || state.value?.busy) {
@@ -430,6 +437,7 @@ defineExpose({ startEditing, placeAsset, hoverAsset, activeActor, updateBlocking
       <BlockingMap
         v-else-if="item.kind === 'blocking'"
         :layout="pendingLayout ?? item.layout"
+        :lens="planLens"
         :previous="previous"
         :interactive="resizable && !item.locked && !state?.busy"
         :active="selected && !obstacleTool ? activeActor : undefined"

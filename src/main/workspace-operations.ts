@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { initialLens } from '../shared/camera-stage'
+import { initialLens, planLens } from '../shared/camera-stage'
 import { adjustLens, editLayout, sceneInputs } from './scene-operations'
 import { voiceTypes, voiceStyle } from '../shared/manga-fonts'
 import { balloonFit } from '../shared/balloon-fit'
@@ -410,6 +410,7 @@ export function canvasActions(
           !command.actors &&
           !command.obstacles &&
           !command.camera &&
+          command.stage === undefined &&
           !command.removeActors &&
           !command.removeObstacles
         )
@@ -431,7 +432,7 @@ export function canvasActions(
             kind: 'camera',
             z: nextZ(),
             setup: command.setup ?? 'dialogue',
-            lens: initialLens(),
+            lens: source ? planLens(source.layout) : initialLens(),
             ...cardPosition(command, items(), source, lensSize),
             title: command.title ?? '3D 镜头',
           }

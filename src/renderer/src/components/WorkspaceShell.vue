@@ -37,6 +37,9 @@ provide(openCompositionEditor, async (id) => {
   if (composition.itemId !== id) await board.value?.editComposition(id)
 })
 provide('board-create-gpt', (id: string) => board.value?.createGptFromAsset(id))
+provide('board-create-stage', (id: string, sourceId?: string) =>
+  board.value?.addStage(id, sourceId),
+)
 const agentRef = ref<InstanceType<typeof WorkspaceAgent>>()
 const dockContent = ref<InstanceType<typeof WorkspaceLeftDock>>()
 async function inspectTechnique(id: string) {

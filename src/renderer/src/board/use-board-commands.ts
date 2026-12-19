@@ -1,7 +1,8 @@
 import { emptyShotPanels, planPanelShots } from './panel-shots'
 import { selectionLayout, type LayoutAxis, type LayoutMode } from './selection-layout'
 import { toRaw } from 'vue'
-import { cameraOutput, initialLens } from '../../../shared/camera-stage'
+import { cameraOutput, initialLens, planLens } from '../../../shared/camera-stage'
+import { continuedShot, stageShots, stageStart } from '../../../shared/stage-shots'
 import { defaultBinding } from '../../../shared/book-spreads'
 import {
   initialBlocking,
@@ -161,6 +162,77 @@ export function useBoardCommands(
     }
   }
 
+  async function addStage(modelId: string, sourceId?: string) {
+    const model = project.value?.stageModels?.find((m) => m.id === modelId)
+    if (!model || state.value?.busy) return
+    const source =
+      sourceId && project.value
+        ? stageShots(project.value).find((s) => s.value === sourceId)?.scene
+        : undefined
+    if (sourceId && source?.stage?.modelId !== modelId) {
+      notice.value = '来源镜头已改变，请重新选择'
+      return
+    }
+    await insertShotPair(model.name, stageStart(model, source))
+  }
+
+  async function insertShotPair(
+    title: string,
+    start: ReturnType<typeof stageStart> | NonNullable<ReturnType<typeof continuedShot>>,
+    point?: Point,
+  ) {
+    const next = 'previous' in start ? start : undefined
+    if (items.value.length > 298) {
+      notice.value = '请给站位图和镜头留出两个节点'
+      return
+    }
+    const lensBox = { x: blockingSize.width + 68, y: 0, width: 520, height: 336 }
+    const { offsetX: x, offsetY: y } = pasteOffset(
+      [{ x: 0, y: 0, ...blockingSize }, lensBox],
+      items.value.map((item) => {
+        const box = displayBounds(item)
+        return { x: box.x - 36, y: box.y - 46, width: box.width + 72, height: box.height + 92 }
+      }),
+      ...(point ?? next?.position ?? insertionPoint()),
+    )
+    const plan = {
+      kind: 'blocking' as const,
+      id: crypto.randomUUID(),
+      x,
+      y,
+      z: nextZ(),
+      ...blockingSize,
+      title: title + ' · 站位',
+      layout: start.layout,
+      previous: next?.previous,
+    }
+    const lens = {
+      kind: 'camera' as const,
+      id: crypto.randomUUID(),
+      x: x + lensBox.x,
+      y,
+      z: Math.min(100000, plan.z + 1),
+      width: lensBox.width,
+      height: lensBox.height,
+      title: title + ' · 取景',
+      setup: next?.setup ?? ('single' as const),
+      lens: start.lens,
+      blocking: { sourceCardId: plan.id },
+    }
+    await execute({
+      type: 'board.edit',
+      boardId,
+      actions: [
+        { type: 'board.item.add', item: plan },
+        { type: 'board.item.add', item: lens },
+      ],
+    })
+    if (!error.value) {
+      setSelection([plan.id, lens.id])
+      focusPair(plan, lens)
+    }
+  }
+
   async function addCamera(point?: Point, source?: CanvasItem) {
     if (state.value?.busy || (source && source.kind !== 'blocking')) return
     if (items.value.length >= 300) {
@@ -173,7 +245,7 @@ export function useBoardCommands(
       id,
       kind: 'camera' as const,
       setup: 'dialogue' as const,
-      lens: initialLens(),
+      lens: source?.kind === 'blocking' ? planLens(source.layout) : initialLens(),
       blocking: source ? { sourceCardId: source.id } : undefined,
       x: limitCoordinate(position[0]),
       y: limitCoordinate(position[1]),
@@ -214,7 +286,23 @@ export function useBoardCommands(
   }
 
   async function continueBlocking(source: CanvasItem, point?: Point) {
-    if (source.kind !== 'blocking' || state.value?.busy) return
+    if (
+      (source.kind !== 'blocking' && source.kind !== 'camera') ||
+      state.value?.busy ||
+      !project.value
+    )
+      return
+    try {
+      const next = continuedShot(project.value, boardId, source)
+      if (next) return await insertShotPair('下一格', next, point)
+    } catch (e) {
+      notice.value = e instanceof Error ? e.message : '无法沿用此镜头'
+      return
+    }
+    if (source.kind !== 'blocking') {
+      notice.value = '请先把镜头连接到当前画布的站位图'
+      return
+    }
     if (items.value.length >= 300) {
       notice.value = '当前画布空间不足，请先清理一些节点'
       return
@@ -472,13 +560,13 @@ export function useBoardCommands(
           const newSource = planIds.get(link.sourceCardId)
           let next: BlockingLink = link
           if (newSource) {
-            next = { sourceCardId: newSource }
+            next = { ...link, sourceCardId: newSource }
           } else if (
             copy.blockingSnapshot &&
             project.value &&
             !resolveBlocking(project.value, link)
           ) {
-            next = { snapshot: copy.blockingSnapshot }
+            next = { snapshot: copy.blockingSnapshot, sceneGuide: link.sceneGuide }
           }
           if (copy.kind === 'blocking') {
             copy.previous = next
@@ -1015,6 +1103,7 @@ export function useBoardCommands(
   return {
     addEmptyImage,
     addBlocking,
+    addStage,
     addCamera,
     continueBlocking,
     fillImage,

@@ -1,3 +1,5 @@
+import { dualPageWorkflow } from './dual-page-workflow'
+
 /** Stable IDs keep saved chat citations readable when a new production route is added. */
 export interface WorkflowStep {
   id: string
@@ -14,6 +16,8 @@ export interface ProductionWorkflow {
   id: string
   name: string
   summary: string
+  /** Applies even if only one step is quoted or copied. */
+  rules?: string[]
   models: { name: string; job: string; limit: string }[]
   steps: WorkflowStep[]
 }
@@ -191,6 +195,7 @@ export const productionWorkflows: ProductionWorkflow[] = [
       },
     ],
   },
+  dualPageWorkflow,
 ]
 
 export const workflowById = new Map(productionWorkflows.map((flow) => [flow.id, flow]))
@@ -207,11 +212,13 @@ export function workflowReference(id: string) {
       id,
       name: flow.name,
       summary: flow.summary,
+      rules: flow.rules,
       models: flow.models,
       steps: flow.steps.map(instruction),
     }
   const step = flow.steps.find((item) => item.id === stepId)
-  if (step) return { id, name: step.name, workflow: flow.name, step: instruction(step) }
+  if (step)
+    return { id, name: step.name, workflow: flow.name, rules: flow.rules, step: instruction(step) }
 }
 
 export function findWorkflows(query: string) {
@@ -220,6 +227,7 @@ export function findWorkflows(query: string) {
     const body = [
       flow.name,
       flow.summary,
+      ...(flow.rules ?? []),
       ...flow.models.flatMap((m) => [m.name, m.job, m.limit]),
       ...flow.steps.flatMap((s) => [s.name, s.tool, s.action, s.practice, s.check, s.prompt]),
     ]

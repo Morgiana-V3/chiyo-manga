@@ -11,8 +11,12 @@ import {
 } from '../../../shared/scene-blocking'
 import { subjectColor } from './nai-v5'
 import BlockingObstacles from './BlockingObstacles.vue'
+import StagePlan from './StagePlan.vue'
+import { stageFootprint } from '../../../shared/stage-shots'
+import type { Lens } from '../../../shared/camera-stage'
 import BlockingMotion from './BlockingMotion.vue'
 import { compareBlocking } from '../../../shared/scene-motion'
+import { sameStage } from '../../../shared/stage-model'
 import {
   changeObstacle,
   drawObstacle,
@@ -27,7 +31,9 @@ import {
 
 const props = defineProps<{
   layout: BlockingLayout
+  lens?: Lens
   previous?: BlockingLayout
+  crossings?: Map<number, { x: number; y: number }>
   interactive?: boolean
   active?: number
   placeOnClick?: boolean
@@ -47,8 +53,20 @@ const span = 420 - 2 * inset
 const svg = ref<SVGSVGElement>()
 const preview = shallowRef<BlockingLayout>()
 const plan = computed(() => preview.value ?? props.layout)
-const motion = computed(() => props.previous && compareBlocking(props.previous, plan.value))
+const motion = computed(() =>
+  props.previous && sameStage(props.previous, plan.value)
+    ? compareBlocking(props.previous, plan.value)
+    : undefined,
+)
 const camera = computed(() => cameraEdges[plan.value.camera].angle)
+const footprint = computed(() =>
+  plan.value.stage && props.lens ? stageFootprint({ ...plan.value, lens: props.lens }) : undefined,
+)
+const priorView=computed(()=>{
+  const prev=props.previous
+  if(!footprint.value || !prev?.lens || !sameStage(prev,plan.value))return
+  return stageFootprint({...prev,lens:prev.lens})
+})
 const sides = computed(() => {
   const labels = ['后景', '右', '机位', '左']
   return [
@@ -59,7 +77,9 @@ const sides = computed(() => {
   ].map(([x, y], index) => ({
     x,
     y,
-    label: labels[(index + 4 - camera.value / 90) % 4],
+    label: footprint.value
+      ? ['−Z', '+X', '+Z', '−X'][index]
+      : labels[(index + 4 - camera.value / 90) % 4],
   }))
 })
 function position(value: number) {
@@ -160,7 +180,7 @@ const markerLayout = computed(() => {
     .reverse()
   return { markers, occupied }
 })
-const markers = computed(() => markerLayout.value.markers)
+const markers = computed(() => plan.value.lens?.backgroundOnly ? [] : markerLayout.value.markers)
 
 type Gesture =
   | { kind: 'actor'; actor: BlockingActor; turn: boolean; dx: number; dy: number }
@@ -387,8 +407,10 @@ onBeforeUnmount(cancel)
     role="img"
     :tabindex="placeOnClick ? 0 : undefined"
     :aria-label="
-      '俯视站位图，机位在' +
-      cameraEdges[plan.camera].label +
+      '俯视站位图，' +
+      (footprint
+        ? '机位转向 ' + Math.round(footprint.yaw) + '°'
+        : '机位在' + cameraEdges[plan.camera].label) +
       '，' +
       (plan.obstacles?.length ?? 0) +
       ' 个阻挡物' +
@@ -421,7 +443,62 @@ onBeforeUnmount(cancel)
         :d="'M' + position(i / 10) + ' 46v328M46 ' + position(i / 10) + 'h328'"
       />
     </g>
-    <g :transform="'rotate(' + camera + ' 210 210)'">
+    <StagePlan
+      v-if="plan.stage"
+      :stage="plan.stage"
+    />
+    <g v-if="priorView" pointer-events="none" stroke="#efa5b9">
+      <polygon v-if="priorView.points.length>=3" :points="priorView.points.map(([x,y])=>position(x)+','+position(y)).join(' ')" fill="#efa5b9" fill-opacity=".06" stroke-dasharray="3 5"/>
+      <g :transform="'translate('+position(priorView.x)+' '+position(priorView.y)+') rotate('+priorView.yaw+')'">
+        <circle r="9" fill="#20232a" stroke-width="2" stroke-dasharray="4 3"/>
+        <path d="M-6 -11L0 -19L6 -11Z" fill="#efa5b9"/>
+      </g>
+    </g>
+    <g
+      v-if="footprint"
+      pointer-events="none"
+      stroke="#a7dcca"
+    >
+      <title>绿色范围为离地 0.6 米处的取景截面，实际遮挡请看镜头预览</title>
+      <polygon
+        v-if="footprint.points.length >= 3"
+        :points="footprint.points.map(([x, y]) => position(x) + ',' + position(y)).join(' ')"
+        fill="#a7dcca"
+        fill-opacity=".09"
+        stroke-opacity=".7"
+        stroke-dasharray="5 4"
+      />
+      <g
+        :transform="
+          'translate(' +
+          position(footprint.x) +
+          ' ' +
+          position(footprint.y) +
+          ') rotate(' +
+          footprint.yaw +
+          ')'
+        "
+      >
+        <circle
+          r="9"
+          fill="#20232a"
+          stroke-width="2"
+          :stroke-dasharray="footprint.outside ? '3 3' : undefined"
+        />
+        <path
+          d="M-6 -11L0 -19L6 -11Z"
+          fill="#a7dcca"
+        />
+        <circle
+          r="3"
+          fill="#a7dcca"
+        />
+      </g>
+    </g>
+    <g
+      v-else
+      :transform="'rotate(' + camera + ' 210 210)'"
+    >
       <path
         d="M46 46H374V155.3H46Z"
         fill="#88b8e8"
@@ -563,13 +640,32 @@ onBeforeUnmount(cancel)
       </g>
     </template>
     <BlockingMotion
-      v-if="previous && motion"
+      v-if="previous && motion && !plan.lens?.backgroundOnly && !previous.lens?.backgroundOnly"
       :previous="previous"
       :motion="motion"
       :inset="inset"
       :span="span"
       :active="active"
     />
+    <g
+      v-for="[slot, hit] in crossings"
+      :key="'hit-' + slot"
+      :transform="'translate(' + position(hit.x) + ' ' + position(hit.y) + ')'"
+      pointer-events="none"
+    >
+      <circle
+        r="8"
+        stroke="#ffcb7c"
+        stroke-width="1.5"
+        fill="#4e3822"
+      />
+      <path
+        d="M0 -4 V0 M0 4 V3.8"
+        stroke="#ffcb7c"
+        stroke-width="2"
+        stroke-linecap="round"
+      />
+    </g>
     <g
       v-for="marker in markers"
       :key="marker.actor.slot"

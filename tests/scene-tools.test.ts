@@ -12,6 +12,7 @@ import { findCanvasBoard, isGenerationCard, cameraScene } from '../src/shared/bo
 import { renderStudio } from '../src/shared/camera-render'
 import { analyzeCamera } from '../src/shared/camera-analysis'
 import { cameraSetup, initialLens, shoulderShot } from '../src/shared/camera-stage'
+import { packStage, placeStage } from '../src/shared/stage-model'
 
 const actors = [
   { slot: 1, name: '夏', x: 0.3, y: 0.5, face: 2 },
@@ -234,6 +235,29 @@ test('MCP 发现七个独立工具，读操作不要求写入凭据，生成图�
   assert.equal(store.past.length, 2)
   assert.equal(store.operations.size, 2)
   assert.equal(shown(), 2)
+})
+
+test('场景模型只向 MCP 暴露索引，镜头能沿用灰模、锁定机位和解除锁定', async (t) => {
+  const { call, execute, write, rpc } = await host(t)
+  const model = packStage('入口.glb', [-2, 0, -2, 2, 0, -2, 0, 3, -2], [0, 1, 2])
+  execute({ type: 'board.scene.add', model })
+  const context = await call('get_context', {})
+  assert.deepEqual(context.project.stageModels, [{ id: model.id, name: model.name }])
+  const stage = placeStage(model)
+  const plan = await write('blocking_create', { stage })
+  const next = await write('blocking_continue', { sourceCardId: plan.id })
+  const camera = await write('camera_create', { sourceCardId: next.id, lens: { focalMm: 22 } })
+  const shot = await call('camera_analyze', { id: camera.id })
+  assert.deepEqual(shot.stage, stage)
+  assert.ok(shot.lens.fixed)
+  assert.equal(shot.lens.focalMm, 22)
+  const preview = await rpc('camera_preview', { id: camera.id, labels: false })
+  assert.equal(preview.content[1].mimeType, 'image/png')
+  await write('camera_adjust', { id: camera.id, lens: { fixed: null } })
+  await write('blocking_update', { id: next.id, stage: null })
+  const unlinked = await call('camera_analyze', { id: camera.id })
+  assert.equal(unlinked.stage, undefined)
+  assert.equal(unlinked.lens.fixed, undefined)
 })
 
 test('续格独立保留道具、人物编号及对照关系，局部走位和增删只影响新格', async (t) => {

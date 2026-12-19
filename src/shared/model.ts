@@ -1,3 +1,4 @@
+import { stageModelSchema } from './stage-model'
 import {
   boardSchema,
   namedBoardSchema,
@@ -566,6 +567,7 @@ export const maxPageVersions = maxProjectBoards * maxBoardItems
 export const maxProjectAssets = maxProjectBoards * maxBoardItems
 export const maxBookPages = 100
 export const projectSchema = z.object({
+  stageModels: z.array(stageModelSchema).optional(),
   board: boardSchema.optional(),
   boards: z
     .array(namedBoardSchema)
@@ -703,6 +705,8 @@ const compositionLayerActions = [
   z.object({ type: z.literal('layer.remove'), pageId: identifier.optional(), id: identifier }),
 ] as const
 export const actionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('board.scene.add'), model: stageModelSchema }),
+  z.object({ type: z.literal('board.scene.remove'), modelId: stageModelSchema.shape.id }),
   z.object({
     type: z.literal('board.group'),
     boardId: identifier.optional(),

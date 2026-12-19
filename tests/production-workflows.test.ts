@@ -8,6 +8,7 @@ import {
   workflowReference,
 } from '../src/shared/production-workflows'
 import { libraryReferenceName } from '../src/shared/technique-reference'
+import { reviewCriteria } from '../src/shared/page-review'
 
 test('制作流程和单步的稳定编号可检索、可引用，练习与制作指令分开', () => {
   const ids = new Set<string>()
@@ -61,5 +62,46 @@ test('仅放一个流程标签也能发起对应步骤，有作者提问时优�
     segmentRequest([{ type: 'ref', id: 'target', name: '画稿节点', kind: 'page' }, tag]).includes(
       '[target]',
     ),
+  )
+})
+
+test('双模型逐页精制可按工具和规则查找，整套与每个单步都保留作者审核约定', () => {
+  const id = 'workflow-dual-page'
+  assert.equal(productionWorkflows[0].id, 'workflow-bw-panels')
+  assert.equal(productionWorkflows[1].id, id)
+  assert.equal(workflowReference('workflow-bw-panels/art')?.rules, undefined)
+  for (const query of ['双模型 逐页', 'Sunburst 2.6', '免费额度 3D', '作者未回复']) {
+    assert.deepEqual(
+      findWorkflows(query).map((flow) => flow.id),
+      [id],
+    )
+  }
+  const route = workflowReference(id)
+  assert.ok(route?.steps && route.rules)
+  const rules = route.rules.join('\n')
+  assert.match(rules, /作者明确通过这一版后，才能设为正稿并开始下一页/)
+  assert.match(rules, /打回只改本页/)
+  assert.match(rules, /整格 GPT 图不得用作正稿/)
+  assert.match(rules, /无法确认免费时停用 V5/)
+  assert.match(rules, /全部候选/)
+  for (const step of route.steps) {
+    const single = workflowReference(id + '/' + step.id)
+    assert.deepEqual(single?.rules, route.rules)
+    assert.deepEqual(single?.step, step)
+    assert.equal(single?.steps, undefined)
+  }
+})
+
+test('送审步骤跟随千代验收单的五项顺序，并明确停在本页', () => {
+  const id = 'workflow-dual-page/approval'
+  const prompt = segmentRequest([{ type: 'technique', id, name: libraryReferenceName(id)! }])
+  assert.match(prompt, /上一页已确认正稿.*GPT 预演稿.*V5 候选稿/)
+  assert.match(prompt, /等待作者明确通过或提出修改意见/)
+  assert.deepEqual(
+    prompt
+      .split('\n')
+      .filter((line) => line.startsWith('· '))
+      .map((line) => line.split(/\s+/u)[1]),
+    reviewCriteria.map((item) => item.label),
   )
 })

@@ -2,9 +2,13 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowRight, Check, ChevronLeft, ChevronRight, Copy } from 'lucide-vue-next'
 import { cameraEdges } from '../../../shared/scene-blocking'
+import { cameraAngle } from '../../../shared/camera-stage'
+import { sameStage } from '../../../shared/stage-model'
+import { pathCrossings } from '../../../shared/stage-section'
+import CameraPreview from './CameraPreview.vue'
 import { compareBlocking, motionDescription, screenChanges } from '../../../shared/scene-motion'
 import AppSelect from '../components/AppSelect.vue'
-import type { BlockingSequence } from './blocking-sequence'
+import type { BlockingSequence, BlockingStep } from './blocking-sequence'
 import BlockingMap from './BlockingMap.vue'
 import BlockingPreview from './BlockingPreview.vue'
 import { subjectColor } from './nai-v5'
@@ -13,7 +17,7 @@ const props = defineProps<{ sequences: BlockingSequence[] }>()
 const emit = defineEmits<{ back: [] }>()
 // Prefer a complete page over a single linked pair on that page.
 const chosen = ref(
-  props.sequences.find((s) => s.id !== 'chain' && s.steps.length > props.sequences[0].steps.length)
+  props.sequences.find((s) => s.id !== 'chain' && s.steps.every(step=>step.layout) && s.steps.length > props.sequences[0].steps.length)
     ?.id ?? props.sequences[0].id,
 )
 const sequence = computed(
@@ -21,30 +25,72 @@ const sequence = computed(
 )
 const index = ref(sequence.value.index)
 const sequencesList = computed(() => props.sequences.map((s) => ({ value: s.id, label: s.name })))
+function pairSuffix(a:BlockingStep,b:BlockingStep) {
+  if(a.choices || b.choices) return ' · 多机位'
+  return a.layout && b.layout ? '' : ' · 缺站位'
+}
+const unit = computed(()=>sequence.value.id==='chain'?'镜':'格')
 const pairs = computed(() =>
   sequence.value.steps.slice(1).map((step, i) => ({
     value: String(i + 1),
     label:
       '第 ' +
       (i + 1) +
-      ' 格 → 第 ' +
+      ' '+unit.value+' → 第 ' +
       (i + 2) +
-      ' 格' +
-      (step.layout && sequence.value.steps[i].layout ? '' : ' · 缺站位'),
+      ' '+unit.value +
+      pairSuffix(step, sequence.value.steps[i]),
   })),
 )
-const previous = computed(() => sequence.value.steps[index.value - 1])
-const current = computed(() => sequence.value.steps[index.value])
+const selected = ref<Record<string, string>>({})
+function resolveStep(i: number) {
+  const step = sequence.value.steps[i]
+  const key = sequence.value.id + '/' + i
+  const choice =
+    step?.choices?.find((c) => c.value === selected.value[key]) ??
+    step?.choices?.find((c) => c.layout === step.layout)
+  return { ...step, key, choice: choice?.value, layout: choice?.layout ?? step?.layout }
+}
+function caption(step: BlockingStep) {
+  const layout = step.layout
+  if (!layout) return ''
+  if (!layout.lens) return cameraEdges[layout.camera].label + '机位'
+  const type=layout.lens.backgroundOnly ? '空镜 · ': ''
+  return (
+    (step.trial ? '试拍 · ' : type) +
+    cameraAngle(layout.lens.pitch) +
+    ' · ' +
+    layout.lens.focalMm +
+    ' mm'
+  )
+}
+const previous = computed(() => resolveStep(index.value - 1))
+const current = computed(() => resolveStep(index.value))
+const empty = computed(()=>!!(previous.value.layout?.lens?.backgroundOnly && current.value.layout?.lens?.backgroundOnly))
+const mismatch = computed(() => {
+  const a = previous.value.layout;
+    const b = current.value.layout
+  return !!(a && b && !sameStage(a, b))
+})
+const crossings = computed(() => {
+  const a = previous.value.layout;
+    const b = current.value.layout
+  return a && b && !mismatch.value
+    ? pathCrossings(a, b)
+    : new Map<number, { x: number; y: number }>()
+})
 const title = computed(() => previous.value?.title + ' → ' + current.value?.title)
 const imageChanges = computed(() => {
   const before = previous.value?.layout
   const after = current.value?.layout
-  return before && after ? screenChanges(before, after) : new Map<number, string>()
+  return before && after && !mismatch.value
+    ? screenChanges(before, after)
+    : new Map<number, string>()
 })
 const motion = computed(() => {
   const from = previous.value?.layout
   const to = current.value?.layout
-  return from && to ? compareBlocking(from, to) : undefined
+  return from && to && !mismatch.value ? compareBlocking(from, to) : undefined
 })
 const angles = { before: '上一格', both: '叠加', after: '本格' } as const
 const mode = ref<keyof typeof angles>('both')
@@ -60,9 +106,13 @@ const details = computed(() => {
   return [...result.actors].sort((a, b) => Number(b.changed) - Number(a.changed))
 })
 const hint = computed(() => {
+  if (mismatch.value) return '场景、比例或摆放已变化，请分别查看两格。'
   if (!motion.value) return '两格都有关联站位时才能比较。'
   if (mode.value !== 'both') return '切换到「叠加」查看两格之间的变化。'
-  if (!motion.value.changed.length && motion.value.cameraChanged)
+  if (crossings.value.size) return '橙色标记为直线与建筑截面的交点，请核对绕行或补中间动作。'
+  if (empty.value)
+    return '粉色为上一格，绿色为本格。范围取自离地 0.6 米的水平截面。'
+  if (!motion.value.changed.length && motion.value.cameraChanged && !motion.value.propsChanged)
     return '人物位置和朝向没变，画面变化来自机位。'
   return '虚线圆代表上一格，直箭头表示位移，弧线表示转身。'
 })
@@ -141,7 +191,9 @@ defineExpose({ key, title })
         <BlockingMap
           v-if="layout"
           :layout="layout"
-          :previous="mode === 'both' ? previous.layout : undefined"
+          :lens="layout.lens"
+          :crossings="mode === 'both' ? crossings : undefined"
+          :previous="mode === 'both' && !mismatch ? previous.layout : undefined"
           :active="active"
         />
         <p v-else>{{ mode === 'before' ? previous.unavailable : current.unavailable }}</p>
@@ -192,35 +244,64 @@ defineExpose({ key, title })
             v-if="i"
             :size="14"
           />
-          <button
-            :class="{ showing: mode === (i ? 'after' : 'before') }"
-            type="button"
-            :title="shot.title"
-            :aria-label="(i ? '查看本格' : '查看上一格') + ' · ' + shot.title"
-            @click="mode = i ? 'after' : 'before'"
-          >
-            <BlockingPreview
-              v-if="shot.layout"
-              :layout="shot.layout"
-              :active="active"
+          <div class="shot">
+            <AppSelect
+              v-if="shot.choices"
+              :model-value="shot.choice ?? ''"
+              :aria-label="i ? '选择本格镜头' : '选择上一格镜头'"
+              :options="shot.choices.map((c) => ({ label: c.label, value: c.value }))"
+              @update:model-value="selected[shot.key] = $event"
             />
-            <span
-              v-else
-              class="missing"
-              >{{ shot.unavailable }}</span
+            <button
+              :class="{ showing: mode === (i ? 'after' : 'before') }"
+              type="button"
+              :title="shot.title"
+              :aria-label="(i ? '查看本格' : '查看上一格') + ' · ' + shot.title"
+              @click="mode = i ? 'after' : 'before'"
             >
-            <span>{{ shot.title }}</span>
-            <small v-if="shot.layout">{{ cameraEdges[shot.layout.camera].label }}机位</small>
-          </button>
+              <CameraPreview
+                v-if="shot.layout?.lens"
+                :scene="shot.layout"
+              />
+              <BlockingPreview
+                v-else-if="shot.layout"
+                :layout="shot.layout"
+                :active="active"
+              />
+              <span
+                v-else
+                class="missing"
+                >{{ shot.unavailable }}</span
+              >
+              <span>{{ shot.title }}</span>
+              <small v-if="shot.layout">{{ caption(shot) }}</small>
+            </button>
+          </div>
         </template>
       </div>
       <p
         class="summary"
         aria-live="polite"
       >
-        {{ motion?.summary || '缺少站位，无法对照这两格' }}
+        {{
+          mismatch
+            ? '场景基准不同，已暂停对照'
+            : motion?.summary ||
+              previous.unavailable ||
+              current.unavailable ||
+              '缺少站位，无法对照这两格'
+        }}
       </p>
-      <template v-if="motion">
+      <div v-if="motion && empty" class="empty-shots">
+        <strong>空镜对照</strong>
+        <div v-for="(shot,i) in [previous,current]" :key="i">
+          <span>{{i?'本格':'上一格'}}</span>
+          <span>{{shot.layout?.lens?.ratio}} · {{shot.layout?.lens?.focalMm}} mm</span>
+          <span v-if="shot.layout?.lens?.fixed">机高 {{Number(shot.layout.lens.fixed.y.toFixed(2))}} m</span>
+          <span v-else>自动取景</span>
+        </div>
+      </div>
+      <template v-else-if="motion">
         <div class="list-head"><strong>人物走位</strong><span>按编号对照 · 俯视图坐标 %</span></div>
         <div
           :key="index"
@@ -253,6 +334,11 @@ defineExpose({ key, title })
               ></small
             >
             <small
+              v-if="crossings.has(actor.slot)"
+              class="collision"
+              >直线路径经过建筑截面</small
+            >
+            <small
               v-if="imageChanges.has(actor.slot)"
               class="screen-change"
               >画面 · {{ imageChanges.get(actor.slot) }}</small
@@ -264,7 +350,13 @@ defineExpose({ key, title })
         v-else
         class="info"
       >
-        请将站位图连接到对应画格的生图节点。未记录站位的格子会保留在读序中。
+        {{
+          mismatch
+            ? '请核对两格的场景、跨度和模型摆放。'
+            : previous.choices || current.choices
+              ? '请选择需要比较的镜头。'
+              : '请将站位图或 3D 镜头连接到对应画格的生图节点。'
+        }}
       </p>
       <textarea
         v-if="textFallback"
@@ -286,7 +378,7 @@ defineExpose({ key, title })
       />{{ copied ? '已复制' : '复制走位变化' }}
     </button>
     <span class="review-tip">{{
-      pairs.length > 1 ? '← → 切换相邻两格' : '点击人物可突出显示'
+      pairs.length > 1 ? '← → 切换相邻两格' : empty ? '切换上一格和本格查看取景' : '点击人物可突出显示'
     }}</span>
     <button
       class="primary"
@@ -385,7 +477,23 @@ footer {
   color: var(--text-muted);
 }
 
-.shots button {
+.shot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.shot .camera-preview {
+  height: 74px;
+  background: #16171c;
+  border-radius: 4px;
+}
+.movement-list .collision {
+  color: #ffcb7c;
+}
+
+.shot > button {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 5px;
@@ -418,6 +526,18 @@ footer {
   border-radius: 8px;
   line-height: 1.5;
 }
+
+.empty-shots {
+  display: grid;
+  gap: 12px;
+}
+.empty-shots div {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr 1.4fr;
+  color: var(--text-muted);
+}
+.empty-shots div:first-of-type span:first-child {color: var(--accent);}
+.empty-shots div:last-of-type span:first-child {color: #a7dcca;}
 
 .list-head span,
 small,

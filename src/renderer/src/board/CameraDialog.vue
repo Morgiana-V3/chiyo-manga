@@ -5,13 +5,14 @@ import { cameraScene, type CameraCard } from '../../../shared/board'
 import {
   cameraAngle,
   cameraRatios,
-  initialLens,
+  planLens,
   lensSchema,
   type CameraSetup,
   type Lens,
 } from '../../../shared/camera-stage'
 import { cameraComposition } from '../../../shared/camera-composition'
 import type { BlockingLink } from '../../../shared/scene-blocking'
+import type { StageInk } from '../../../shared/stage-ink'
 import { useAnimatedDialog } from '../backdrop-close'
 import { error, execute, state } from '../editor'
 import AppSelect from '../components/AppSelect.vue'
@@ -46,31 +47,49 @@ const ratios = Object.keys(cameraRatios).map((value) => ({
 }))
 const grid = ref(false)
 const labels = ref(true)
+// Local background studies never change the lens, generation wires or AI inputs.
+const treatments = { clay: '灰模', line: '线稿', tone: '网点' } as const
+const treatment = ref<StageInk | 'clay'>('clay')
+const ink = computed(() =>
+  scene.value.stage && treatment.value !== 'clay' ? treatment.value : undefined,
+)
 const saving = ref(false)
 const message = ref('')
 const details = ref(false)
 const warning = computed(() => {
   if (stale.value) return '镜头已修改或锁定，请重新打开'
   if (message.value) return message.value
-  if (!shot.value.visible.length) return '没有人物入镜，可重置镜头或调整角度'
+  if (!scene.value.lens.backgroundOnly && !shot.value.visible.length)
+    return '没有人物入镜，可重置镜头或调整角度'
   if (shot.value.view.limited) return '已贴近地面，继续仰拍会推近镜头'
   return ''
 })
+function chooseTreatment(key: keyof typeof treatments) {
+  treatment.value = key
+  message.value = ''
+}
 function adjust(value: Lens) {
   message.value = ''
   lens.value = value
   preview.value = undefined
 }
 function reset() {
-  adjust({ ...initialLens(), ratio: lens.value.ratio })
+  adjust({ ...planLens(scene.value), ratio: lens.value.ratio })
 }
 function switchScene(value: CameraSetup) {
   setup.value = value
-  adjust({ ...lens.value, focus: undefined, panX: 0, panY: 0, zoom: 0.8 })
+  adjust({
+    ...lens.value,
+    backgroundOnly: undefined,
+    focus: undefined,
+    panX: 0,
+    panY: 0,
+    zoom: 0.8,
+  })
 }
 function freeze() {
-  const { actors, camera, obstacles } = scene.value
-  blocking.value = { snapshot: { actors, camera, obstacles } }
+  const { actors, camera, obstacles, stage } = scene.value
+  blocking.value = { snapshot: { actors, camera, obstacles, stage } }
 }
 function disconnect() {
   blocking.value = undefined
@@ -90,10 +109,10 @@ async function exportPng() {
   saving.value = true
   try {
     const canvas = document.createElement('canvas')
-    drawStudio(canvas, scene.value, 1920, undefined, labels.value)
+    drawStudio(canvas, scene.value, 1920, undefined, labels.value, ink.value)
     const path = await window.chiyo.exportPanelPng(
       canvas.toDataURL('image/png'),
-      props.card.title || '3D 镜头',
+      (props.card.title || '3D 镜头') + (ink.value ? ' · ' + treatments[ink.value] : ''),
     )
     if (path) message.value = '已导出取景图'
   } catch {
@@ -164,9 +183,27 @@ onMounted(() => dialog.value?.showModal())
         <div class="monitor-bar">
           <strong>{{ cameraAngle(scene.lens.pitch) }} · {{ shot.framing }}</strong>
           <span class="monitor-data">{{ scene.lens.focalMm }} mm</span>
+          <div
+            v-if="scene.stage"
+            class="treatments"
+            role="group"
+            aria-label="取景预览与 PNG 导出"
+          >
+            <button
+              v-for="(label, key) in treatments"
+              :key="key"
+              type="button"
+              :aria-pressed="treatment === key"
+              :title="key === 'clay' ? '查看场景与站位' : '仅预览和导出建筑背景，不改变生图设置'"
+              @click="chooseTreatment(key)"
+            >
+              {{ label }}
+            </button>
+          </div>
           <button
             class="subtle"
-            :aria-pressed="labels"
+            :disabled="!!ink"
+            :aria-pressed="!ink && labels"
             title="显示人物编号与阻挡物字母"
             @click="labels = !labels"
           >
@@ -201,6 +238,7 @@ onMounted(() => dialog.value?.showModal())
               :scene="scene"
               :interactive="!saving"
               :hide-labels="!labels"
+              :ink="ink"
               @adjust="preview = $event"
               @cancel="preview = undefined"
               @commit="adjust"
@@ -208,15 +246,22 @@ onMounted(() => dialog.value?.showModal())
           </div>
         </div>
         <div class="guide">
-          <span>拖动旋转　滚轮推拉　Shift + 拖动平移</span>
-          <span>{{ Math.round(scene.lens.zoom * 100) }}%</span>
+          <span
+            >拖动{{ lens.fixed ? '转向' : '旋转' }}　滚轮{{ lens.fixed ? '变焦' : '推拉' }}　Shift +
+            拖动平移</span
+          >
+          <span>{{ lens.fixed ? '机位已锁定' : Math.round(scene.lens.zoom * 100) + '%' }}</span>
         </div>
-        <div class="cast">
+        <div
+          v-if="!ink && !lens.backgroundOnly"
+          class="cast"
+        >
           <button
             v-for="role in shot.roles"
             :key="role.actor.slot"
-            :aria-pressed="lens.focus === role.actor.slot"
-            :title="'以' + role.actor.name + '为主体'"
+            :disabled="!!lens.fixed"
+            :aria-pressed="!lens.fixed && lens.focus === role.actor.slot"
+            :title="lens.fixed ? '解锁机位后可以自动跟随人物' : '以' + role.actor.name + '为主体'"
             @click="
               adjust({
                 ...lens,
@@ -237,7 +282,14 @@ onMounted(() => dialog.value?.showModal())
             </span>
           </button>
         </div>
-        <small>按 6 米见方的场地、1.72 米高的人物估算。预览用于判断构图。</small>
+        <small v-if="ink">仅导出建筑背景，不含人物、阻挡物和编号。生图仍沿用原镜头设置。</small>
+        <small v-else
+          >场地 {{ scene.stage?.span ?? 6 }} 米见方 · 人物高 1.72 米{{
+            scene.stage
+              ? ' · ' + state?.project.stageModels?.find((m) => m.id === scene.stage?.modelId)?.name
+              : ''
+          }}</small
+        >
       </main>
       <CameraControls
         :scene="scene"

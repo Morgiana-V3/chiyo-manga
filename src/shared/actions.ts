@@ -340,6 +340,15 @@ function mutate(
     const board = findCanvasBoard(project, action.boardId)
     if (!board) throw new Error('画布不存在')
     placeSpread(project, board.items, action.pageIds, action.newItemIds)
+  } else if (action.type === 'board.scene.add') {
+    project.stageModels ??= []
+    if (project.stageModels.some((m) => m.id === action.model.id))
+      throw new Error('这个场景已经在素材中')
+    project.stageModels.push(structuredClone(action.model))
+  } else if (action.type === 'board.scene.remove') {
+    const index = project.stageModels?.findIndex((m) => m.id === action.modelId) ?? -1
+    if (!project.stageModels || index < 0) throw new Error('未找到该场景')
+    project.stageModels.splice(index, 1)
   } else if (action.type === 'board.rename' || action.type === 'board.item.add') {
     if (!action.boardId) {
       project.board ??= { items: [] }

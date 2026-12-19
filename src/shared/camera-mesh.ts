@@ -1,6 +1,7 @@
 import { actorHeading, subjectColor } from './scene-orientation'
 import type { BlockingActor, BlockingLayout } from './scene-blocking'
 import { radians, stageMetres, worldPoint, type Vec3 } from './camera-stage'
+import { placedStage, stageSurface } from './stage-model'
 
 // Use the floor plan's anonymous silhouettes and stable colours, even in
 // close-ups. A positive surface id is a person, a negative id is a prop.
@@ -21,8 +22,8 @@ function quad(
   mesh.colors.push(color, color)
 }
 
-function silhouette(mesh: CameraMesh, actor: BlockingActor, heading: number) {
-  const [originX, , originZ] = worldPoint(actor)
+function silhouette(mesh: CameraMesh, actor: BlockingActor, heading: number, span: number) {
+  const [originX, , originZ] = worldPoint(actor, 0, span)
   const sin = Math.sin((heading - 180) * radians)
   const cos = Math.cos((heading - 180) * radians)
   const fill = parseInt(subjectColor(actor.slot - 1).slice(1), 16)
@@ -129,18 +130,50 @@ function box(mesh: CameraMesh, id: number, from: Vec3, to: Vec3) {
   }
 }
 
+function scenery(mesh: CameraMesh, layout: BlockingLayout) {
+  const set = placedStage(layout)
+  if (!set) return
+  const { points, indices } = set
+  const start = mesh.points.length
+  for (const p of points) mesh.points.push(p)
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = points[indices[i]]
+    const b = points[indices[i + 1]]
+    const c = points[indices[i + 2]]
+    const x = b[0] - a[0]
+    const y = b[1] - a[1]
+    const z = b[2] - a[2]
+    const u = c[0] - a[0]
+    const v = c[1] - a[1]
+    const w = c[2] - a[2]
+    const nx = y * w - z * v
+    const ny = z * u - x * w
+    const nz = x * v - y * u
+    const magnitude = Math.hypot(nx, ny, nz)
+    if (!magnitude) continue
+    // A single neutral, world-space clay light. Turning the camera does not
+    // move it or change the value of a facade.
+    const shade = Math.round(151 + (ny * 66 + nz * 35 - nx * 38) / magnitude)
+    mesh.indices.push(start + indices[i], start + indices[i + 1], start + indices[i + 2])
+    mesh.ids.push(stageSurface)
+    mesh.colors.push((shade - 3) * 65536 + shade * 256 + shade + 4)
+  }
+}
+
 export function stageMesh(layout: BlockingLayout) {
   const mesh: CameraMesh = { points: [], indices: [], ids: [], colors: [] }
-  for (const actor of layout.actors) {
-    silhouette(mesh, actor, actorHeading(actor, layout.actors))
+  const span = layout.stage?.span ?? stageMetres
+  scenery(mesh, layout)
+  for (const actor of layout.lens?.backgroundOnly ? [] : layout.actors) {
+    silhouette(mesh, actor, actorHeading(actor, layout.actors), span)
   }
   for (const prop of layout.obstacles ?? []) {
-    const [x, , z] = worldPoint(prop)
+    const [x, , z] = worldPoint(prop, 0, span)
     box(
       mesh,
       prop.id,
       [x, 0, z],
-      [x + prop.width * stageMetres, prop.heightCm / 100, z + prop.height * stageMetres],
+      [x + prop.width * span, prop.heightCm / 100, z + prop.height * span],
     )
   }
   return mesh

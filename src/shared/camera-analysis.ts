@@ -2,6 +2,8 @@ import { cameraComposition } from './camera-composition'
 import { cameraAngle, worldPoint, type CameraScene, type Vec3 } from './camera-stage'
 import { actorHeading } from './scene-orientation'
 import { compareBlocking } from './scene-motion'
+import { sameStage } from './stage-model'
+import { pathCrossings } from './stage-section'
 
 type Shot = ReturnType<typeof cameraComposition>
 
@@ -10,8 +12,8 @@ type Shot = ReturnType<typeof cameraComposition>
 function line(scene: CameraScene, pair: number[]) {
   const [a, b] = pair.map((slot) => scene.actors.find((actor) => actor.slot === slot))
   if (!a || !b) return
-  const [ax, , az] = worldPoint(a)
-  const [bx, , bz] = worldPoint(b)
+  const [ax, , az] = worldPoint(a, 0, scene.stage?.span)
+  const [bx, , bz] = worldPoint(b, 0, scene.stage?.span)
   const dx = bx - ax
   const dz = bz - az
   const length = Math.hypot(dx, dz)
@@ -55,6 +57,10 @@ function compareAxis(
     previousLeftToRight: oldOrder,
     screenReversed: order && oldOrder ? order[0] !== oldOrder[0] : null,
   })
+  if (before && !sameStage(before, scene))
+    return result('indeterminate', '两格场景或比例不同，无法比较轴线。')
+  if (before?.lens.backgroundOnly || scene.lens.backgroundOnly)
+    return result('indeterminate', '空镜不比较人物轴线。')
   const currentLine = line(scene, pair)
   if (!currentLine) return result('indeterminate', '缺少两位可对应且落点不同的人物，无法建立轴线。')
   if (!before || !previous)
@@ -81,13 +87,13 @@ export function analyzeCamera(scene: CameraScene, before?: CameraScene, pair?: n
   const warnings: string[] = []
   if (axis.crossed || axis.status === 'axis_changed') warnings.push(axis.reason)
   if (shot.view.limited) warnings.push('镜头高度受到地面限制。')
-  if (!shot.visible.length) warnings.push('当前画面没有可见人物。')
+  if (!shot.visible.length && !scene.lens.backgroundOnly) warnings.push('当前画面没有可见人物。')
   const subjects = shot.roles.map((role) => {
     const { actor, visible, occluded, blocker, blocked, crop } = role
     const label = actor.slot + ' 号 ' + actor.name
     if (occluded)
       warnings.push(label + (visible ? '部分' : '完全') + '被' + (blocker ?? '前景') + '遮挡。')
-    else if (!visible) warnings.push(label + '在画外。')
+    else if (!visible && !scene.lens.backgroundOnly) warnings.push(label + '在画外。')
     if (blocked) warnings.push(label + '的视线被' + blocked.item.name + '挡住。')
     return {
       slot: actor.slot,
@@ -107,9 +113,16 @@ export function analyzeCamera(scene: CameraScene, before?: CameraScene, pair?: n
       direction: visible ? role.orientation : undefined,
     }
   })
-  const movement = before && compareBlocking(before, scene)
+  const aligned = before && sameStage(before, scene)
+  if (before && !aligned) warnings.push('场景、比例或摆放已变化，不能直接比较人物位移。')
+  if (before && aligned) {
+    for (const slot of pathCrossings(before, scene).keys())
+      warnings.push(slot + ' 号直线路径经过灰模截面，请核对绕行或补中间动作。')
+  }
+  const movement = before && aligned ? compareBlocking(before, scene) : undefined
   return {
     camera: scene.camera,
+    stage: scene.stage,
     lens: scene.lens,
     angle: cameraAngle(scene.lens.pitch),
     yaw: shot.view.yaw,

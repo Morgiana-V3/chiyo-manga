@@ -1256,6 +1256,7 @@ defineExpose({
   fillFromAsset: commands.fillFromAsset,
   selectAll,
   createGptFromAsset: (id: string) => commands.addGpt(undefined, undefined, id),
+  addStage: commands.addStage,
   createFromAsset: (id: string) => addV5(undefined, undefined, id),
   addAsset,
   openCompositionMenu,

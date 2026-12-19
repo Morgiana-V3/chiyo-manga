@@ -187,7 +187,7 @@ function finishRename(tab: ViewTab): void {
     <WorkspacePanelBar
       :panel="panel"
       :on-board="activeTab.kind === 'board'"
-      @toggle="$emit('togglePanel', $event)"
+      @toggle="$emit('togglePanel')"
     />
     <nav
       class="doc-tabbar"

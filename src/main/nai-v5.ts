@@ -16,7 +16,7 @@ import {
 } from '../shared/board'
 import { maxProjectAssets, type AiSettings, type Project } from '../shared/model'
 import { stagedSubjects } from '../shared/standing-guide'
-import { blockingSubjects, type BlockingLayout } from '../shared/scene-blocking'
+import { blockingSubjects, type BlockingLayout, type BlockingLink } from '../shared/scene-blocking'
 import { cameraComposition } from '../shared/camera-composition'
 import { obstaclePrompt } from '../shared/scene-obstacles'
 import { draftCaptions } from '../shared/novel-draft'
@@ -24,6 +24,7 @@ import { mainFetch } from './http'
 import { serviceError } from './ai-connection-test'
 import { cleanCredential, loadAiSettings } from './ai-settings'
 import { prepareV5Image } from './reference-image'
+import { stageGuideImage } from './stage-guide'
 import type { ProjectStore } from './project-store'
 
 function referenceCaption({ role, preferSameOutfit }: NaiV5Reference) {
@@ -68,6 +69,7 @@ export async function preparePayload(
     base?: { path: string | Buffer; view?: import('../shared/model').PixelRect }
   },
   blocking?: BlockingLayout,
+  sceneGuide?: BlockingLink['sceneGuide'],
 ) {
   const { model, negative, subjects, references, width, height, steps, scale, seed } = recipe
   const images = await Promise.all(
@@ -75,8 +77,13 @@ export async function preparePayload(
       return (await prepareV5Image(path, view)).toString('base64')
     }),
   )
-  const base =
-    sources.base && (await prepareV5Image(sources.base.path, sources.base.view, { width, height }))
+  if (sceneGuide && (sources.base || recipe.img2img))
+    throw new Error('已选择 V5 底图，请先取消灰模参考或移除原底图')
+  const base = sceneGuide
+    ? await stageGuideImage(blocking, { width, height }, sceneGuide.treatment)
+    : sources.base &&
+      (await prepareV5Image(sources.base.path, sources.base.view, { width, height }))
+  const settings = sceneGuide ? { strength: sceneGuide.strength, noise: sceneGuide.noise ?? 0 } : recipe.img2img
   const effectiveSeed = seed ?? randomInt(0x100000000)
   const shot = blocking?.lens ? cameraComposition({ ...blocking, lens: blocking.lens }) : undefined
   const scenery = shot?.instruction ?? (blocking && obstaclePrompt(blocking))
@@ -109,11 +116,11 @@ export async function preparePayload(
       legacy_v3_extend: false,
       deliberate_euler_ancestral_bug: false,
       prefer_brownian: true,
-      ...(base && recipe.img2img
+      ...(base && settings
         ? {
             image: base.toString('base64'),
-            strength: recipe.img2img.strength,
-            noise: recipe.img2img.noise,
+            strength: settings.strength,
+            noise: settings.noise,
             extra_noise_seed: (effectiveSeed + 0xffffffff) >>> 0,
           }
         : {}),
@@ -500,12 +507,18 @@ export class NaiV5Queue extends BoardImageQueue<NonNullable<ReturnType<typeof fi
         }
         const sources = referenceSources(project, card.recipe, path)
         const layout = resolveBlocking(project, card.blocking)
+        const provenance = card.recipe.img2img ? 'NovelAI V5 图生图' : 'NovelAI V5 生图'
         return {
           token,
           name: 'NovelAI V5 工作稿',
-          provenance: card.recipe.img2img ? 'NovelAI V5 图生图' : 'NovelAI V5 生图',
+          provenance: card.blocking?.sceneGuide ? 'NovelAI V5 灰模图生图' : provenance,
           async generate(fetchImpl, signal) {
-            const payload = await preparePayload(card.recipe, sources, layout)
+            const payload = await preparePayload(
+              card.recipe,
+              sources,
+              layout,
+              card.blocking?.sceneGuide,
+            )
             return requestNaiV5(payload, token, fetchImpl, signal)
           },
         }

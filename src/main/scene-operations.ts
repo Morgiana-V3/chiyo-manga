@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { boardCoordinate } from '../shared/board'
+import { stagePlacementSchema } from '../shared/stage-model'
 import {
   actorHeading,
   actorSchema,
@@ -13,6 +14,7 @@ import {
   cameraSetupSchema,
   lensSchema,
   shoulderShot,
+  toggleFixedLens,
   wrapYaw,
   type CameraScene,
   type Lens,
@@ -44,6 +46,10 @@ const placement = {
   y: boardCoordinate.optional().describe('卡片在画布上的纵坐标。人物和阻挡物另用 0–1 坐标。'),
 }
 const edits = {
+  stage: stagePlacementSchema
+    .nullable()
+    .optional()
+    .describe('引用工程场景，单位米。null 解除当前站位的场景。'),
   camera,
   actors: z
     .array(actorInput.partial().required({ slot: true }))
@@ -68,11 +74,14 @@ export const shotOptions = {
   lens: lensSchema
     .partial()
     .extend({
+      fixed: lensSchema.shape.fixed
+        .nullable()
+        .describe('以米锁定绝对机位 x、y 高度、z。此时 yaw 为绝对角度。设为 null 恢复自动取景。'),
       focus: actor.slot.nullable().optional().describe('对焦人物 slot，null 恢复全体。'),
       pitch: lensSchema.shape.pitch.optional().describe('正数俯拍，0 平视，负数仰拍，90 顶拍。'),
       yaw: lensSchema.shape.yaw
         .optional()
-        .describe('相对基础机位的环绕角，正 90° 从下方转至左侧。'),
+        .describe('自动取景时相对基础机位环绕。锁定机位时为绝对转向，0° 朝 −Z，90° 朝 +X。'),
     })
     .strict()
     .optional(),
@@ -89,6 +98,7 @@ export function sceneInputs(key: z.ZodType<string>) {
   const setup = cameraSetupSchema.optional().describe('独立试拍的布局。不能和站位图来源同时设置。')
   return {
     'blocking.create': z.strictObject({
+      stage: stagePlacementSchema.optional(),
       ...placement,
       camera,
       actors: z
@@ -192,6 +202,7 @@ export function editLayout(input: PlanInput, base?: BlockingLayout): BlockingLay
   if (!actors.size) throw new Error('站位图至少需要一名人物')
   return blockingLayoutSchema.parse({
     camera: input.camera ?? base?.camera ?? 'bottom',
+    stage: input.stage === null ? undefined : (input.stage ?? base?.stage),
     actors: [...actors.values()],
     obstacles: obstacles.size ? [...obstacles.values()] : undefined,
   })
@@ -209,8 +220,14 @@ export function adjustLens(
     base = shot
   } else if (preset === 'opposite') base = { ...base, yaw: wrapYaw(base.yaw + 180) }
   else if (preset) base = { ...base, pitch: { level: 0, high: 35, low: -12, overhead: 90 }[preset] }
+  if (lens?.fixed === null && base.fixed) base = toggleFixedLens({ ...scene, lens: base })
   const focus = lens?.focus === undefined ? base.focus : (lens.focus ?? undefined)
   const exists = scene.actors.some((a) => a.slot === focus)
   if (lens?.focus && !exists) throw new Error('镜头中没有指定对焦人物 ' + lens.focus + ' 号')
-  return lensSchema.parse({ ...base, ...lens, focus: exists ? focus : undefined })
+  return lensSchema.parse({
+    ...base,
+    ...lens,
+    fixed: lens?.fixed ?? base.fixed,
+    focus: exists ? focus : undefined,
+  })
 }

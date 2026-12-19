@@ -987,6 +987,8 @@ function describeAction(action: Action): string {
   const names: Record<Action['type'], string> = {
     'dialogue.sync-speaker-style': '同步整话角色样式',
     'board.add': '新建画布',
+    'board.scene.add': '导入 3D 场景',
+    'board.scene.remove': '移除 3D 场景',
     'board.organize-pages': '按页整理画布',
     'page.assign': '选用画布页面',
     'board.remove': '删除画布',

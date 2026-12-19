@@ -1,9 +1,32 @@
 import { cameraView, worldPoint, type CameraScene, type CameraView } from './camera-stage'
 import { obstacleLetter } from './scene-obstacles'
 import { stageMesh } from './camera-mesh'
+import { stageSurface } from './stage-model'
+import { shadeSet } from './stage-light'
 import { rasterCamera, visibleBounds, type CameraFrame } from './camera-raster'
 
-function studio(view: CameraView, frame: CameraFrame) {
+// Mark creases and jumps in depth, never the internal triangulation of a wall.
+// Inverse depth is linear on a projected plane, even on a sloping pavement.
+function clay(frame: CameraFrame, index: number, x: number, y: number) {
+  const { pixels, surfaces, width, height, inverseDepth: d } = frame
+  if (!pixels) return
+  const p = index * 4
+  let edge = 0
+  for (const step of [1, width]) {
+    if (step === 1 ? x === 0 || x === width - 1 : y === 0 || y === height - 1) continue
+    const other = index + step
+    if (surfaces[other] !== stageSurface) {
+      edge = 0.5
+      break
+    }
+    const bend = Math.abs(d[other] + d[index - step] - 2 * d[index]) / d[index]
+    const crease = Math.abs(pixels[p] - pixels[other * 4]) > 18
+    if (crease || (bend > 0.005 && Math.abs(d[other] - d[index]) > d[index] * 0.003)) edge = 0.37
+  }
+  if (edge) for (let channel = 0; channel < 3; channel++) pixels[p + channel] *= 1 - edge
+}
+
+function studio(view: CameraView, frame: CameraFrame, hasSet: boolean) {
   const { pixels, surfaces, width, height } = frame
   if (!pixels) return
   const { eye, forward, up, right, cx, cy, fx, fy } = view
@@ -18,6 +41,10 @@ function studio(view: CameraView, frame: CameraFrame) {
       const index = y * width + x
       const pixel = index * 4
       const id = surfaces[index]
+      if (id === stageSurface) {
+        clay(frame, index, x, y)
+        continue
+      }
       if (id) {
         if (
           id < 0 &&
@@ -47,6 +74,14 @@ function studio(view: CameraView, frame: CameraFrame) {
         const step = Math.max(0.008, t / (fx * width))
         line = 20 * Math.min(1, 8 / t) * Math.min(1, Math.max(0, 1.4 - spacing / step / 1.8))
       }
+      if (hasSet) {
+        const value = ground ? 215 + line : 244
+        pixels[pixel] = value - 2
+        pixels[pixel + 1] = value
+        pixels[pixel + 2] = value + 3
+        pixels[pixel + 3] = 255
+        continue
+      }
       pixels[pixel] = (ground ? 35 : 26) + line
       pixels[pixel + 1] = (ground ? 39 : 28) + line
       pixels[pixel + 2] = (ground ? 47 : 34) + line
@@ -61,7 +96,8 @@ export function renderStudio(scene: CameraScene, edge: number, mesh = stageMesh(
   const height = Math.round(edge * Math.min(1, 1 / view.ratio))
   const pixels = new Uint8ClampedArray(width * height * 4)
   const frame = rasterCamera(mesh, view, width, height, pixels)
-  studio(view, frame)
+  studio(view, frame, !!scene.stage)
+  if (scene.stage) shadeSet(mesh, view, frame)
   return { ...frame, pixels, view }
 }
 
@@ -74,8 +110,9 @@ export function studioLabels(
   const edge = Math.max(width, height)
   const labels: { label: string; x: number; y: number; size: number; color: string }[] = []
   for (const [id, bounds] of visibleBounds(frame)) {
+    if (id === stageSurface) continue
     const actor = scene.actors.find((entry) => entry.slot === id)
-    const chest = actor && view.project(worldPoint(actor, 1.25))
+    const chest = actor && view.project(worldPoint(actor, 1.25, scene.stage?.span))
     const x = chest ? chest.x * width : (bounds.left + bounds.right) / 2
     const y = chest ? chest.y * height : (bounds.top + bounds.bottom) / 2
     const startSize = Math.min(

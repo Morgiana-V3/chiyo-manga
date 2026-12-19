@@ -35,8 +35,15 @@ const roles = computed(() => {
 })
 function freeze() {
   if (layout.value) {
-    link.value = { snapshot: layout.value }
+    link.value = { snapshot: layout.value, sceneGuide: link.value?.sceneGuide }
   }
+}
+type Guide = NonNullable<BlockingLink['sceneGuide']>
+const canInk = computed(() => scene.value?.stage && scene.value.lens.backgroundOnly && !scene.value.obstacles?.length)
+const guideLooks = { clay: '灰模', line: '线稿', tone: '网点' } as const
+function guide(patch?: Partial<Guide>) {
+  if (!link.value) return
+  link.value = { ...link.value, sceneGuide: patch ? { strength: 0.7, ...link.value.sceneGuide, ...patch } : undefined }
 }
 </script>
 
@@ -55,7 +62,7 @@ function freeze() {
           :is="live ? Link2 : Pin"
           :size="15"
         />
-        {{ label }} · {{ shot?.visible.length ?? layout.actors.length }} 人
+        {{ label }} · {{ scene?.lens.backgroundOnly ? '空镜' : (shot?.visible.length ?? layout.actors.length) + ' 人' }}
         <template v-if="layout.obstacles?.length">
           · {{ layout.obstacles.length }} 个阻挡物</template
         >
@@ -76,12 +83,59 @@ function freeze() {
       </button>
     </div>
     <div
+      v-if="scene?.stage || link?.sceneGuide"
+      class="stage-guide"
+    >
+      <label>
+        <input
+          type="checkbox"
+          :checked="!!link?.sceneGuide"
+          :disabled="!link?.sceneGuide && (!scene?.stage || !!recipe?.img2img)"
+          @change="guide(($event.target as HTMLInputElement).checked ? { strength: 0.7 } : undefined)"
+        />
+        {{ recipe ? '用镜头取景做 V5 底图' : '把灰模取景图加为 GPT 构图参考' }}
+      </label>
+      <small v-if="recipe?.img2img">已有底图，启用灰模前请先移除原底图。</small>
+      <small v-else-if="!scene?.stage">镜头已移除场景，请关闭灰模参考或重新关联。</small>
+      <template v-else-if="recipe && link?.sceneGuide">
+        <div v-if="canInk || link.sceneGuide.treatment" class="guide-looks" role="group" aria-label="V5 底图样式">
+          <button v-for="(text, key) in guideLooks" :key="key" type="button"
+            :aria-pressed="key === (link.sceneGuide.treatment ?? 'clay')"
+            :disabled="key !== 'clay' && !canInk"
+            @click="guide({treatment: key === 'clay' ? undefined : key})"
+          >{{ text }}</button>
+        </div>
+        <small v-if="link.sceneGuide.treatment && !canInk">线稿、网点仅用于无额外阻挡物的建筑空镜，请切回灰模。</small>
+        <div class="guide-settings">
+          <label>重绘强度
+            <input type="range" min="0.01" max="0.99" step="0.01"
+              :value="link.sceneGuide.strength"
+              @input="guide({strength: ($event.target as HTMLInputElement).valueAsNumber})"
+            />
+            {{ link.sceneGuide.strength.toFixed(2) }}
+          </label>
+          <label>噪声
+            <input type="range" min="0" max="0.99" step="0.01"
+              :value="link.sceneGuide.noise ?? 0"
+              @input="guide({noise: ($event.target as HTMLInputElement).valueAsNumber})"
+            />
+            {{ (link.sceneGuide.noise ?? 0).toFixed(2) }}
+          </label>
+        </div>
+      </template>
+      <small v-if="recipe && link?.sceneGuide">将发送底图并使用图生图，可能消耗 Anlas。</small>
+      <small v-else-if="recipe && scene?.stage && !recipe.img2img"
+        >此连线只传镜头文字，灰模不会上传。建筑细节请写入提示词。</small
+      >
+    </div>
+    <div
       v-if="open"
       class="link-summary"
     >
       <CameraPreview
         v-if="scene"
         :scene="scene"
+        :ink="recipe && canInk ? link?.sceneGuide?.treatment : undefined"
       />
       <BlockingMap
         v-else
@@ -89,7 +143,11 @@ function freeze() {
       />
       <div class="link-detail">
         <template v-if="recipe">
-          <template v-if="shot">
+          <template v-if="scene?.lens.backgroundOnly">
+            <p>建筑空镜，镜头不提供人物位置。</p>
+            <p>{{ shot?.instruction }}</p>
+          </template>
+          <template v-else-if="shot">
             <p>景别和角度跟随镜头。按编号匹配，画外和完全被挡住的角色不送入 V5。</p>
             <p>{{ shot.instruction }}</p>
           </template>
@@ -141,6 +199,64 @@ function freeze() {
   padding-left: 4px;
   margin-right: auto;
   color: var(--success-text);
+}
+
+.stage-guide,
+.stage-guide label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.stage-guide label {
+  flex-direction: row;
+  margin: 0;
+}
+
+.stage-guide {
+  margin-top: 6px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.stage-guide input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.guide-looks {
+  display: flex;
+  gap: 2px;
+}
+
+.guide-looks button {
+  min-height: 24px;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.guide-looks button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--hover);
+}
+
+.guide-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  width: 100%;
+  gap: 6px 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.guide-settings input {
+  min-width: 0;
+  flex: 1;
+}
+
+.stage-guide small {
+  color: var(--accent);
 }
 
 .link-summary {

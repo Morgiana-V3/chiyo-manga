@@ -56,6 +56,12 @@ const pickerSource = computed(() =>
 )
 const pickerTitle = computed(() => {
   if (pickerSource.value?.kind === 'camera' && picker.value?.port === 'input') return '选择站位图'
+  if (
+    pickerSource.value?.kind === 'camera' &&
+    pickerSource.value.blocking &&
+    'sourceCardId' in pickerSource.value.blocking
+  )
+    return '沿用机位或连接生图节点'
   if (pickerSource.value?.kind === 'blocking') {
     return picker.value?.port === 'input' ? '选择上一格站位图' : '连接下一格、3D 镜头或生图节点'
   }
@@ -102,7 +108,7 @@ type Link =
   | GptImageReference
   | NaiV5Reference
   | NonNullable<NaiV5Recipe['img2img']>
-  | { sourceCardId: string }
+  | Extract<import('../../../shared/scene-blocking').BlockingLink, { sourceCardId: string }>
 function wireKey(id: string, reference: Link) {
   if (!('assetId' in reference)) {
     return id + '/blocking/' + reference.sourceCardId
@@ -294,7 +300,15 @@ function disconnect(wire: Wire, freeze = false) {
       type: 'board.item.update',
       boardId: props.model.boardId,
       id: wire.target.id,
-      patch: { blocking: freeze && layout ? { snapshot: layout } : null },
+      patch: {
+        blocking:
+          freeze && layout
+            ? {
+                snapshot: layout,
+                sceneGuide: wire.reference.sceneGuide,
+              }
+            : null,
+      },
     })
     return
   }
@@ -713,7 +727,12 @@ defineExpose({ start, choose, targetClass, detours, minimapEdges })
     <div class="wire-choices">
       <template v-if="picker.port === 'output'">
         <button
-          v-if="pickerSource?.kind === 'blocking'"
+          v-if="
+            pickerSource?.kind === 'blocking' ||
+            (pickerSource?.kind === 'camera' &&
+              pickerSource.blocking &&
+              'sourceCardId' in pickerSource.blocking)
+          "
           type="button"
           @click="create('blocking')"
         >
