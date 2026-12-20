@@ -1,6 +1,9 @@
-import { publicationPages, type Page, type Project } from './model'
+/** 根据页面间的关联关系整理连续画稿序列。 */
+import type { BoardElement } from '@/shared/schema/board'
+import type { Page, Project } from '@/shared/schema/project'
+
+import { publicationPages } from './model'
 import { workspaces } from './page-workspaces'
-import type { BoardElement } from './board'
 
 type Sheet = Extract<BoardElement, { kind: 'page' }>
 type Sequence = {
@@ -14,29 +17,44 @@ type Sequence = {
   end: number
 }
 
-// Only an explicit link to a particular composition pins a neighboring version.
-// Board links follow the adopted page and should never silently change a comparison.
-export function linkedPageSequences(project: Project): Sequence[] {
+// 明确链接到某张构图才固定相邻版本。画布联动跟随正稿，不能悄悄改变对照对象。
+/**
+ * 按正式页序整理通过画布关联的连续页面。
+ * @example linkedPageSequences(project)
+ */
+export const linkedPageSequences = (project: Project): Sequence[] => {
   const boards = workspaces(project)
   const book = publicationPages(project)
   const slots = new Map(book.map(({ page }, i) => [page.variantGroupId ?? page.id, i]))
   const pages = new Map(project.pages.map((page) => [page.id, page]))
   const sources = new Map<string, { boardId?: string; pageId: string }>()
-  for (const { boardId, board } of boards)
-    for (const item of board.items)
-      if (item.kind === 'page') sources.set(item.id, { boardId, pageId: item.pageId })
+  for (const { boardId, board } of boards) {
+    for (const item of board.items) {
+      if (item.kind === 'page') {
+        sources.set(item.id, { boardId, pageId: item.pageId })
+      }
+    }
+  }
   const sequences: Sequence[] = []
   for (const { boardId, board } of boards) {
-    if (!board.groups?.length) continue
+    if (!board.groups?.length) {
+      continue
+    }
     const byId = new Map(board.items.map((item) => [item.id, item]))
     for (const group of board.groups) {
       const items = group.memberIds.map((id) => byId.get(id))
       const local = items.filter((item): item is Sheet => item?.kind === 'page')
-      if (local.length !== 1) continue
+      if (local.length !== 1) {
+        continue
+      }
       const current = pages.get(local[0].pageId)
-      if (!current) continue
+      if (!current) {
+        continue
+      }
       const i = slots.get(current.variantGroupId ?? current.id)
-      if (i === undefined || i === 0 || !book[i + 1]) continue
+      if (i === undefined || i === 0 || !book[i + 1]) {
+        continue
+      }
       const matches = items.flatMap((item) => {
         if (item?.kind !== 'portal' || !item.target.itemId) return []
         const source = sources.get(item.target.itemId)
@@ -48,7 +66,9 @@ export function linkedPageSequences(project: Project): Sequence[] {
       })
       const prev = matches.filter((m) => m.slot === i - 1)
       const next = matches.filter((m) => m.slot === i + 1)
-      if (prev.length !== 1 || next.length !== 1) continue
+      if (prev.length !== 1 || next.length !== 1) {
+        continue
+      }
       sequences.push({
         boardId,
         currentId: local[0].id,

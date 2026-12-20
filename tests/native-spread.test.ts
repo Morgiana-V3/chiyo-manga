@@ -5,13 +5,14 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { unzipSync } from 'fflate'
 import sharp from 'sharp'
-import { exportBook } from '../src/main/book-export'
-import { ProjectStore } from '../src/main/project-store'
-import { blankBookPage, bookLayout, folioLabel } from '../src/shared/book-spreads'
-import { createProject, makeLayer, manuscriptPageRows, pageSchema } from '../src/shared/model'
-import { preflight } from '../src/shared/preflight'
-import { buildTechniqueLayers } from '../src/shared/storyboard-application'
-import { techniqueById } from '../src/shared/storyboard-techniques'
+
+import { bookExportService } from '@/main/module/export'
+import { ProjectStore } from '@/main/module/project'
+import { blankBookPage, bookLayout, folioLabel } from '@/shared/book-spreads'
+import { createProject, makeLayer, manuscriptPageRows, pageSchema } from '@/shared/model'
+import { preflight } from '@/shared/preflight'
+import { buildTechniqueLayers } from '@/shared/storyboard-application'
+import { techniqueById } from '@/shared/storyboard-techniques'
 
 test('旧单页保持原样，最大纸张可创建原生跨页并作为一笔画布事务撤销', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'chiyo-native-'))
@@ -20,15 +21,24 @@ test('旧单页保持原样，最大纸张可创建原生跨页并作为一笔�
   const store = new ProjectStore(root, runtime)
   const original = store.project.pages[0]
   assert.equal('spread' in pageSchema.parse(original), false)
-  const wide = blankBookPage({ ...original, width: 6000 }, 2, true)
+  const wide = blankBookPage({ paper: { ...original, width: 6000 }, start: 2, isSpread: true })
   assert.equal(wide.width, 12000)
-  assert.equal(blankBookPage(wide, 4, false).width, 6000)
-  assert.equal(blankBookPage(wide, 4, true).width, 12000)
+  assert.equal(blankBookPage({ paper: wide, start: 4, isSpread: false }).width, 6000)
+  assert.equal(blankBookPage({ paper: wide, start: 4, isSpread: true }).width, 12000)
   const technique = techniqueById.get('double-spread')!
-  wide.layers = buildTechniqueLayers(wide, technique, 'rtl', technique.beats)
+  wide.layers = buildTechniqueLayers({
+    page: wide,
+    technique,
+    direction: 'rtl',
+    beats: technique.beats,
+  })
   assert.equal(wide.layers[0].width, wide.width - 2 * wide.margin)
   const perform = (action: unknown) =>
-    store.execute(action, store.project.revision, crypto.randomUUID())
+    store.execute({
+      input: action,
+      expectedRevision: store.project.revision,
+      operationId: crypto.randomUUID(),
+    })
   const placement = { id: crypto.randomUUID(), x: 0, y: 0, width: 480, height: 360, z: 1 }
   perform({ type: 'page.add', page: wide, boardPlacement: placement })
   assert.equal(store.project.pages.at(-1)?.spread, true)
@@ -55,11 +65,11 @@ test('旧单页保持原样，最大纸张可创建原生跨页并作为一笔�
 test('出版页码、备选和左右页序共用同一映射，首页、相邻及落单后的跨页均独占对页', () => {
   const project = createProject()
   const first = project.pages[0]
-  const wide = blankBookPage(first, 2, true)
-  const single = blankBookPage(first, 4, false)
+  const wide = blankBookPage({ paper: first, start: 2, isSpread: true })
+  const single = blankBookPage({ paper: first, start: 4, isSpread: false })
   single.variantGroupId = single.id
   const alternate = { ...single, id: crypto.randomUUID(), adopted: false }
-  const next = blankBookPage(first, 5, false)
+  const next = blankBookPage({ paper: first, start: 5, isSpread: false })
   for (const direction of ['rtl', 'ltr'] as const) {
     project.binding = { direction, firstPageSingle: true }
     project.pages = [first, wide, alternate, single, next]
@@ -76,7 +86,12 @@ test('出版页码、备选和左右页序共用同一映射，首页、相邻�
     const pair = spreads[2].slots.map((entry) => entry?.page.id)
     assert.deepEqual(pair, direction === 'rtl' ? [next.id, single.id] : [single.id, next.id])
     assert.equal(manuscriptPageRows(project).find(({ page }) => page === alternate)?.number, 4)
-    project.pages = [wide, first, blankBookPage(first, 4, true), blankBookPage(first, 6, true)]
+    project.pages = [
+      wide,
+      first,
+      blankBookPage({ paper: first, start: 4, isSpread: true }),
+      blankBookPage({ paper: first, start: 6, isSpread: true }),
+    ]
     assert.deepEqual(
       bookLayout(project).spreads.map(({ start, end }) => [start, end]),
       [
@@ -91,7 +106,7 @@ test('出版页码、备选和左右页序共用同一映射，首页、相邻�
 
 test('跨页预检按中线两侧各 6 mm 检查对白，外缘和备选不会误报', () => {
   const project = createProject()
-  const wide = blankBookPage(project.pages[0], 1, true)
+  const wide = blankBookPage({ paper: project.pages[0], start: 1, isSpread: true })
   const center = wide.width / 2
   const halfBand = (6 * wide.dpi) / 25.4
   wide.layers = [0, center - halfBand, center + halfBand - 20, wide.width - 40].map((x) =>
@@ -114,16 +129,20 @@ test('CBZ 以连续文件编号保留整张跨页 PNG 并跳过备选', async (t
   t.after(() => rm(root, { recursive: true, force: true }))
   const project = createProject()
   const single = { ...project.pages[0], width: 256, height: 320 }
-  const wide = blankBookPage(single, 2, true)
+  const wide = blankBookPage({ paper: single, start: 2, isSpread: true })
   const pages = [single, { ...single, id: crypto.randomUUID(), adopted: false }, wide]
   const path = join(root, '试读.cbz')
-  await exportBook(path, pages, (id) => {
-    const page = pages.find((page) => page.id === id)!
-    return sharp({
-      create: { width: page.width, height: page.height, channels: 3, background: '#ffffff' },
-    })
-      .png()
-      .toBuffer()
+  await bookExportService.exportBook({
+    destination: path,
+    pages,
+    renderPage: (id) => {
+      const page = pages.find((page) => page.id === id)!
+      return sharp({
+        create: { width: page.width, height: page.height, channels: 3, background: '#ffffff' },
+      })
+        .png()
+        .toBuffer()
+    },
   })
   const files = unzipSync(await readFile(path))
   assert.deepEqual(Object.keys(files), ['0001.png', '0002.png'])

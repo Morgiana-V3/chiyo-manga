@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { extractForeground, whitePaperMatte, type Matte } from '../src/shared/foreground'
+
+import { extractForeground, whitePaperMatte, type Matte } from '@/shared/foreground'
 
 test('连通白底区分两个人物、白衣和窄线缝，修正保留源透明度', () => {
   const width = 32
@@ -30,7 +31,7 @@ test('连通白底区分两个人物、白衣和窄线缝，修正保留源透�
     gap: 1,
     marks: [],
   }
-  const mask = (m: Matte) => extractForeground(pixels, width, height, m)
+  const mask = (m: Matte) => extractForeground({ rgba: pixels, width, height, recipe: m })
   const base = mask(config)
   assert.equal(base[pixel(0, 0) + 3], 0)
   assert.equal(base[pixel(9, 9) + 3], 255)
@@ -74,22 +75,32 @@ test('自动去白底按画幅封合断线，白色爪尖不随背景消失', ()
       [26, i],
       [i, 26],
     ]) {
-      if (y === 6 && x >= 14 && x <= 16) continue
+      if (y === 6 && x >= 14 && x <= 16) {
+        continue
+      }
       pixels.fill(0, at(x, y), at(x, y) + 3)
     }
   }
-  const result = extractForeground(pixels, w, h, recipe)
+  const result = extractForeground({ rgba: pixels, width: w, height: h, recipe })
   assert.equal(result[at(15, 15) + 3], 255)
   assert.equal(result[at(15, 1) + 3], 0)
-  assert.equal(extractForeground(pixels, w, h, { ...recipe, gap: 1 })[at(15, 15) + 3], 0)
+  assert.equal(
+    extractForeground({ rgba: pixels, width: w, height: h, recipe: { ...recipe, gap: 1 } })[
+      at(15, 15) + 3
+    ],
+    0,
+  )
 })
 
 test('指定背景点允许白色前景跨出纸边，触边皮肤保持不透明', () => {
   const w = 12
   const h = 8
   const pixels = new Uint8Array(w * h * 4).fill(255)
-  for (let y = 0; y < h; y++)
-    for (const x of [3, 8]) pixels.fill(0, (y * w + x) * 4, (y * w + x) * 4 + 3)
+  for (let y = 0; y < h; y++) {
+    for (const x of [3, 8]) {
+      pixels.fill(0, (y * w + x) * 4, (y * w + x) * 4 + 3)
+    }
+  }
   const recipe: Matte = {
     sourceId: '7cb7f2a2-8786-4526-b564-b30d189e3062',
     sourceHash: '0'.repeat(64),
@@ -101,8 +112,13 @@ test('指定背景点允许白色前景跨出纸边，触边皮肤保持不透�
     ],
   }
   const at = (img: Uint8Array, x: number, y: number) => img[(y * w + x) * 4 + 3]
-  const old = extractForeground(pixels, w, h, recipe)
-  const result = extractForeground(pixels, w, h, { ...recipe, onlyMarkedBackground: true })
+  const old = extractForeground({ rgba: pixels, width: w, height: h, recipe })
+  const result = extractForeground({
+    rgba: pixels,
+    width: w,
+    height: h,
+    recipe: { ...recipe, onlyMarkedBackground: true },
+  })
   assert.equal(at(old, 5, 7), 0)
   assert.equal(at(result, 5, 7), 255)
   assert.equal(at(result, 1, 4), 0)

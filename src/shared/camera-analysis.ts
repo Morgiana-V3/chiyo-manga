@@ -1,5 +1,9 @@
+/** 从镜头投影结果分析人物的可见范围、遮挡与画面构成。 */
+import type { Vec3 } from '@/shared/schema/camera'
+
+import { UserIssue } from './outcome'
 import { cameraComposition } from './camera-composition'
-import { cameraAngle, worldPoint, type CameraScene, type Vec3 } from './camera-stage'
+import { cameraAngle, worldPoint, type CameraScene } from './camera-stage'
 import { actorHeading } from './scene-orientation'
 import { compareBlocking } from './scene-motion'
 import { sameStage } from './stage-model'
@@ -7,9 +11,8 @@ import { pathCrossings } from './stage-section'
 
 type Shot = ReturnType<typeof cameraComposition>
 
-// The line of action lives in the floor plane. A change in projected screen
-// order alone can be caused by a roll, a crop, or the actors exchanging places.
-function line(scene: CameraScene, pair: number[]) {
+// 动作轴位于地面上。画面左右顺序改变也可能由滚转、裁切或人物换位引起。
+const line = (scene: CameraScene, pair: number[]) => {
   const [a, b] = pair.map((slot) => scene.actors.find((actor) => actor.slot === slot))
   if (!a || !b) return
   const [ax, , az] = worldPoint(a, 0, scene.stage?.span)
@@ -24,19 +27,25 @@ function line(scene: CameraScene, pair: number[]) {
   }
 }
 
-function screenOrder(shot: Shot, pair: number[]) {
+const screenOrder = (shot: Shot, pair: number[]) => {
   const [a, b] = pair.map((slot) => shot.visible.find(({ actor }) => actor.slot === slot))
   if (!a || !b || a.center[0] === b.center[0]) return
   return a.center[0] < b.center[0] ? pair : [...pair].reverse()
 }
 
-function compareAxis(
-  scene: CameraScene,
-  shot: Shot,
-  before?: CameraScene,
-  previous?: Shot,
-  slots?: number[],
-) {
+const compareAxis = ({
+  scene,
+  shot,
+  before,
+  previous,
+  slots,
+}: {
+  scene: CameraScene
+  shot: Shot
+  before?: CameraScene
+  previous?: Shot
+  slots?: number[]
+}) => {
   const common = scene.actors.filter((a) => !before || before.actors.some((b) => b.slot === a.slot))
   const pair =
     slots ??
@@ -44,8 +53,12 @@ function compareAxis(
       .map((a) => a.slot)
       .sort((a, b) => a - b)
       .slice(0, 2)
-  if (slots && (pair[0] === pair[1] || pair.some((id) => !scene.actors.some((a) => a.slot === id))))
-    throw new Error('请选择本镜头中两位不同人物的编号')
+  if (
+    slots &&
+    (pair[0] === pair[1] || pair.some((id) => !scene.actors.some((a) => a.slot === id)))
+  ) {
+    throw new UserIssue('请选择本镜头中两位不同人物的编号')
+  }
   const order = screenOrder(shot, pair)
   const oldOrder = previous && screenOrder(previous, pair)
   const result = (status: string, reason: string, crossed: boolean | null = null) => ({
@@ -73,28 +86,41 @@ function compareAxis(
   const old = oldLine(previous.view.eye)
   if (!now || !old) return result('on_axis', '至少一个机位落在人物轴线上。')
   if (now === old) return result('same_side', '两个机位在对应人物轴线的同一侧。', false)
-  // Test both camera positions against both lines. If moving the people alone
-  // can explain the side change, do not assert a camera crossing.
+  // 两个机位都要分别对照前后两条动作轴。仅移动人物即可解释方位变化时，不判为越轴。
   if (currentLine(previous.view.eye) !== old || oldLine(shot.view.eye) !== now)
     return result('axis_changed', '人物走位改变了轴线方向，无法单独归因为机位越轴。')
   return result('crossed', '两个机位分处人物连线两侧，有越轴风险。请核对画面左右关系。', true)
 }
 
-export function analyzeCamera(scene: CameraScene, before?: CameraScene, pair?: number[]) {
+/**
+ * 分析取景和遮挡，并根据相邻镜头与人物关系检查连续性。
+ * @example analyzeCamera(scene, before, pair)
+ */
+export const analyzeCamera = (scene: CameraScene, before?: CameraScene, pair?: number[]) => {
   const shot = cameraComposition(scene)
   const previous = before && cameraComposition(before)
-  const axis = compareAxis(scene, shot, before, previous, pair)
+  const axis = compareAxis({ scene, shot, before, previous, slots: pair })
   const warnings: string[] = []
-  if (axis.crossed || axis.status === 'axis_changed') warnings.push(axis.reason)
-  if (shot.view.limited) warnings.push('镜头高度受到地面限制。')
-  if (!shot.visible.length && !scene.lens.backgroundOnly) warnings.push('当前画面没有可见人物。')
+  if (axis.crossed || axis.status === 'axis_changed') {
+    warnings.push(axis.reason)
+  }
+  if (shot.view.limited) {
+    warnings.push('镜头高度受到地面限制。')
+  }
+  if (!shot.visible.length && !scene.lens.backgroundOnly) {
+    warnings.push('当前画面没有可见人物。')
+  }
   const subjects = shot.roles.map((role) => {
-    const { actor, visible, occluded, blocker, blocked, crop } = role
+    const { actor, visible: isVisible, occluded: isOccluded, blocker, blocked, crop: isCrop } = role
     const label = actor.slot + ' 号 ' + actor.name
-    if (occluded)
-      warnings.push(label + (visible ? '部分' : '完全') + '被' + (blocker ?? '前景') + '遮挡。')
-    else if (!visible && !scene.lens.backgroundOnly) warnings.push(label + '在画外。')
-    if (blocked) warnings.push(label + '的视线被' + blocked.item.name + '挡住。')
+    if (isOccluded) {
+      warnings.push(label + (isVisible ? '部分' : '完全') + '被' + (blocker ?? '前景') + '遮挡。')
+    } else if (!isVisible && !scene.lens.backgroundOnly) {
+      warnings.push(label + '在画外。')
+    }
+    if (blocked) {
+      warnings.push(label + '的视线被' + blocked.item.name + '挡住。')
+    }
     return {
       slot: actor.slot,
       name: actor.name,
@@ -102,22 +128,25 @@ export function analyzeCamera(scene: CameraScene, before?: CameraScene, pair?: n
       heading: actorHeading(actor, scene.actors),
       facingSlot: role.target?.slot,
       sightBlockedBy: blocked?.item.id,
-      visible,
-      occluded,
+      visible: isVisible,
+      occluded: isOccluded,
       blocker,
       occludedBy: role.occludedBy,
-      crop,
-      center: visible ? role.center : undefined,
-      horizontal: visible ? role.horizontal : undefined,
-      layer: visible ? role.layer : undefined,
-      direction: visible ? role.orientation : undefined,
+      crop: isCrop,
+      center: isVisible ? role.center : undefined,
+      horizontal: isVisible ? role.horizontal : undefined,
+      layer: isVisible ? role.layer : undefined,
+      direction: isVisible ? role.orientation : undefined,
     }
   })
   const aligned = before && sameStage(before, scene)
-  if (before && !aligned) warnings.push('场景、比例或摆放已变化，不能直接比较人物位移。')
+  if (before && !aligned) {
+    warnings.push('场景、比例或摆放已变化，不能直接比较人物位移。')
+  }
   if (before && aligned) {
-    for (const slot of pathCrossings(before, scene).keys())
+    for (const slot of pathCrossings(before, scene).keys()) {
       warnings.push(slot + ' 号直线路径经过灰模截面，请核对绕行或补中间动作。')
+    }
   }
   const movement = before && aligned ? compareBlocking(before, scene) : undefined
   return {

@@ -1,12 +1,12 @@
-// Legacy sampled patches are still loadable and exportable.
-import type { Asset, Layer } from '../../src/shared/model'
-import type { Point } from '../../src/shared/panel-geometry'
-import type { ImageMask } from '../../src/shared/regions'
+/** 构造旧版采样修复数据，验证加载与导出。 */
+import type { Asset, Layer } from '@/shared/model'
+import type { Point } from '@/shared/panel-geometry'
+import type { ImageMask } from '@/shared/regions'
 
 export type Sample = NonNullable<Layer['sample']>
 export type Offset = Pick<Sample, 'dx' | 'dy'>
 
-export function sampleGeometry(asset: Pick<Asset, 'width' | 'height'>, mask: ImageMask) {
+export const sampleGeometry = (asset: Pick<Asset, 'width' | 'height'>, mask: ImageMask) => {
   const { width, height } = asset
   const xs = mask.points.map(([x]) => x * width)
   const ys = mask.points.map(([, y]) => y * height)
@@ -28,14 +28,14 @@ export function sampleGeometry(asset: Pick<Asset, 'width' | 'height'>, mask: Ima
     Math.min(width, x1 + padding) - Math.max(0, x0 - padding),
     Math.min(height, y1 + padding) - Math.max(0, y0 - padding),
   ].join(' ')
-  function offset(dx: number, dy: number): Offset {
+  const offset = (dx: number, dy: number): Offset => {
     return {
       dx: Math.min(maxX, Math.max(minX, Math.round(dx))) || 0,
       dy: Math.min(maxY, Math.max(minY, Math.round(dy))) || 0,
     }
   }
   const pick = (x: number, y: number) => offset(x - cx, y - cy)
-  function valid({ dx, dy }: Offset) {
+  const valid = ({ dx, dy }: Offset) => {
     return (
       !mask.inverted &&
       Number.isInteger(dx) &&
@@ -58,9 +58,18 @@ export function sampleGeometry(asset: Pick<Asset, 'width' | 'height'>, mask: Ima
   return { offset, pick, valid, crop, nearby, minX, maxX, minY, maxY, cx, cy, w, h }
 }
 
-// Sample just outside the outline at roughly uniform distances. The winding
-// matters for reflected or manually drawn selections.
-export function edgePixels(width: number, height: number, points: Point[], distance = 2) {
+// 沿轮廓外侧近似等距采样。镜像和手绘选区的绕向会影响外侧判断。
+export const edgePixels = ({
+  width,
+  height,
+  points,
+  distance = 2,
+}: {
+  width: number
+  height: number
+  points: Point[]
+  distance?: number
+}) => {
   const corners = points.map(([x, y]) => [x * width, y * height])
   const edges = corners.map(([x, y], i) => {
     const [u, v] = corners[(i + 1) % corners.length]
@@ -71,12 +80,16 @@ export function edgePixels(width: number, height: number, points: Point[], dista
   const pixels: Point[] = []
   let next = step / 2
   for (const e of edges) {
-    if (!e.length) continue
+    if (!e.length) {
+      continue
+    }
     while (next < e.length) {
       const t = next / e.length
       const x = Math.floor(e.x + t * e.vx + (orientation * distance * e.vy) / e.length)
       const y = Math.floor(e.y + t * e.vy - (orientation * distance * e.vx) / e.length)
-      if (x >= 0 && x < width && y >= 0 && y < height) pixels.push([x, y])
+      if (x >= 0 && x < width && y >= 0 && y < height) {
+        pixels.push([x, y])
+      }
       next += step
     }
     next -= e.length
@@ -84,13 +97,14 @@ export function edgePixels(width: number, height: number, points: Point[], dista
   return pixels
 }
 
-// A median ignores isolated ink strokes and white highlights. Transparent
-// pixels are excluded, so an off-image sample cannot tint the entire patch.
-export function medianTone(data: Uint8ClampedArray): Sample['tone'] {
+// 取中位数以减少孤立墨线与高光的影响。排除透明像素，避免画面外的采样改变整块颜色。
+export const medianTone = (data: Uint8ClampedArray): Sample['tone'] => {
   const stride = data.length / 2
   const channels: number[][] = [[], [], []]
   for (let i = 0; i < stride; i += 4) {
-    if (data[i + 3] < 250 || data[stride + i + 3] < 250) continue
+    if (data[i + 3] < 250 || data[stride + i + 3] < 250) {
+      continue
+    }
     channels.forEach((values, k) => values.push(data[i + k] - data[stride + i + k]))
   }
   const median = (values: number[]) =>
@@ -98,8 +112,12 @@ export function medianTone(data: Uint8ClampedArray): Sample['tone'] {
   return [median(channels[0]), median(channels[1]), median(channels[2])]
 }
 
-export function createToneSampler(image: HTMLImageElement, mask: ImageMask) {
-  const pixels = edgePixels(image.naturalWidth, image.naturalHeight, mask.points)
+export const createToneSampler = (image: HTMLImageElement, mask: ImageMask) => {
+  const pixels = edgePixels({
+    width: image.naturalWidth,
+    height: image.naturalHeight,
+    points: mask.points,
+  })
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, pixels.length)
   canvas.height = 2

@@ -1,3 +1,4 @@
+/** 生成镜头预览画面及其标识，协调几何投影、着色与人物信息。 */
 import { cameraView, worldPoint, type CameraScene, type CameraView } from './camera-stage'
 import { obstacleLetter } from './scene-obstacles'
 import { stageMesh } from './camera-mesh'
@@ -5,33 +6,57 @@ import { stageSurface } from './stage-model'
 import { shadeSet } from './stage-light'
 import { rasterCamera, visibleBounds, type CameraFrame } from './camera-raster'
 
-// Mark creases and jumps in depth, never the internal triangulation of a wall.
-// Inverse depth is linear on a projected plane, even on a sloping pavement.
-function clay(frame: CameraFrame, index: number, x: number, y: number) {
+// 标记折痕与深度跳变，忽略墙面内部三角边。斜面投影上的深度倒数也呈线性变化。
+const clay = ({
+  frame,
+  index,
+  x,
+  y,
+}: {
+  frame: CameraFrame
+  index: number
+  x: number
+  y: number
+}) => {
   const { pixels, surfaces, width, height, inverseDepth: d } = frame
   if (!pixels) return
   const p = index * 4
   let edge = 0
   for (const step of [1, width]) {
-    if (step === 1 ? x === 0 || x === width - 1 : y === 0 || y === height - 1) continue
+    if (step === 1 ? x === 0 || x === width - 1 : y === 0 || y === height - 1) {
+      continue
+    }
     const other = index + step
     if (surfaces[other] !== stageSurface) {
       edge = 0.5
       break
     }
     const bend = Math.abs(d[other] + d[index - step] - 2 * d[index]) / d[index]
-    const crease = Math.abs(pixels[p] - pixels[other * 4]) > 18
-    if (crease || (bend > 0.005 && Math.abs(d[other] - d[index]) > d[index] * 0.003)) edge = 0.37
+    const isCrease = Math.abs(pixels[p] - pixels[other * 4]) > 18
+    if (isCrease || (bend > 0.005 && Math.abs(d[other] - d[index]) > d[index] * 0.003)) {
+      edge = 0.37
+    }
   }
-  if (edge) for (let channel = 0; channel < 3; channel++) pixels[p + channel] *= 1 - edge
+  if (edge) {
+    for (let channel = 0; channel < 3; channel++) {
+      pixels[p + channel] *= 1 - edge
+    }
+  }
 }
 
-function studio(view: CameraView, frame: CameraFrame, hasSet: boolean) {
+const studio = ({
+  view,
+  frame,
+  hasSet,
+}: {
+  view: CameraView
+  frame: CameraFrame
+  hasSet: boolean
+}) => {
   const { pixels, surfaces, width, height } = frame
   if (!pixels) return
   const { eye, forward, up, right, cx, cy, fx, fy } = view
-  // Intersect each empty pixel with Y=0. The grid stays attached to the
-  // floor for overhead and low views, and when the camera rolls.
+  // 让每个空像素与地面相交，俯视、仰视和镜头滚转时网格都固定在地面上。
   for (let y = 0; y < height; y++) {
     const v = (cy - (y + 0.5) / height) / fy
     const rayX = forward[0] + v * up[0]
@@ -42,7 +67,7 @@ function studio(view: CameraView, frame: CameraFrame, hasSet: boolean) {
       const pixel = index * 4
       const id = surfaces[index]
       if (id === stageSurface) {
-        clay(frame, index, x, y)
+        clay({ frame, index, x, y })
         continue
       }
       if (id) {
@@ -62,7 +87,7 @@ function studio(view: CameraView, frame: CameraFrame, hasSet: boolean) {
       const u = ((x + 0.5) / width - cx) / fx
       const directionY = rayY + u * right[1]
       let line = 0
-      const ground = directionY < 0
+      const isGround = directionY < 0
       if (directionY < -0.001) {
         const t = -eye[1] / directionY
         const wx = eye[0] + (rayX + u * right[0]) * t
@@ -75,42 +100,54 @@ function studio(view: CameraView, frame: CameraFrame, hasSet: boolean) {
         line = 20 * Math.min(1, 8 / t) * Math.min(1, Math.max(0, 1.4 - spacing / step / 1.8))
       }
       if (hasSet) {
-        const value = ground ? 215 + line : 244
+        const value = isGround ? 215 + line : 244
         pixels[pixel] = value - 2
         pixels[pixel + 1] = value
         pixels[pixel + 2] = value + 3
         pixels[pixel + 3] = 255
         continue
       }
-      pixels[pixel] = (ground ? 35 : 26) + line
-      pixels[pixel + 1] = (ground ? 39 : 28) + line
-      pixels[pixel + 2] = (ground ? 47 : 34) + line
+      pixels[pixel] = (isGround ? 35 : 26) + line
+      pixels[pixel + 1] = (isGround ? 39 : 28) + line
+      pixels[pixel + 2] = (isGround ? 47 : 34) + line
       pixels[pixel + 3] = 255
     }
   }
 }
 
-export function renderStudio(scene: CameraScene, edge: number, mesh = stageMesh(scene)) {
+/**
+ * 按目标边长渲染镜头，返回像素、投影和可见性数据。
+ * @example const preview = renderStudio(scene, 768, mesh)
+ */
+export const renderStudio = (scene: CameraScene, edge: number, mesh = stageMesh(scene)) => {
   const view = cameraView(scene)
   const width = Math.round(edge * Math.min(1, view.ratio))
   const height = Math.round(edge * Math.min(1, 1 / view.ratio))
   const pixels = new Uint8ClampedArray(width * height * 4)
-  const frame = rasterCamera(mesh, view, width, height, pixels)
-  studio(view, frame, !!scene.stage)
-  if (scene.stage) shadeSet(mesh, view, frame)
+  const frame = rasterCamera({ mesh, view, width, height, pixels })
+  studio({ view, frame, hasSet: !!scene.stage })
+  if (scene.stage) {
+    shadeSet(mesh, view, frame)
+  }
   return { ...frame, pixels, view }
 }
 
-export function studioLabels(
+/**
+ * 根据取景和文字测量结果安排角色标记。
+ * @example studioLabels(scene, frame, measure)
+ */
+export const studioLabels = (
   scene: CameraScene,
   frame: ReturnType<typeof renderStudio>,
   measure: (label: string, size: number) => number,
-) {
+) => {
   const { width, height, view, surfaces, pixels } = frame
   const edge = Math.max(width, height)
   const labels: { label: string; x: number; y: number; size: number; color: string }[] = []
   for (const [id, bounds] of visibleBounds(frame)) {
-    if (id === stageSurface) continue
+    if (id === stageSurface) {
+      continue
+    }
     const actor = scene.actors.find((entry) => entry.slot === id)
     const chest = actor && view.project(worldPoint(actor, 1.25, scene.stage?.span))
     const x = chest ? chest.x * width : (bounds.left + bounds.right) / 2
@@ -121,12 +158,13 @@ export function studioLabels(
       (bounds.bottom - bounds.top) * 0.31,
     )
     const label = actor ? String(id) : obstacleLetter(-id)
-    // Keep each number inside its visible silhouette. For a prop prefer an
-    // unbroken face so the letter stays readable at the edge of the top.
+    // 编号留在各自可见的轮廓内，道具优先选择完整表面，避免字母跨出顶面边缘。
     const offsets = actor ? [0] : [0, 0.22, -0.22]
-    let drawn = false
+    let isDrawn = false
     for (const size of [startSize, startSize * 0.76]) {
-      if (drawn || size < 7) break
+      if (isDrawn || size < 7) {
+        break
+      }
       const half = measure(label, size) / 2
       for (const offset of offsets) {
         const baseline = y + offset * (bounds.bottom - bounds.top)
@@ -135,17 +173,20 @@ export function studioLabels(
           x + half >= width ||
           baseline - size / 2 < 0 ||
           baseline + size / 2 >= height
-        )
+        ) {
           continue
+        }
         const sample = (sx: number, sy: number) => Math.floor(sy) * width + Math.floor(sx)
         const color = pixels[sample(x, baseline) * 4]
-        const fits = [x - half, x, x + half].every((sx) =>
+        const canFit = [x - half, x, x + half].every((sx) =>
           [baseline - size * 0.38, baseline, baseline + size * 0.38].every((sy) => {
             const index = sample(sx, sy)
             return surfaces[index] === id && pixels[index * 4] === color
           }),
         )
-        if (!fits) continue
+        if (!canFit) {
+          continue
+        }
         labels.push({
           label,
           x,
@@ -153,7 +194,7 @@ export function studioLabels(
           size,
           color: actor || color >= 180 ? '#1a1c22' : '#ffe2b7',
         })
-        drawn = true
+        isDrawn = true
         break
       }
     }

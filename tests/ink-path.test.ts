@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import sharp from 'sharp'
-import { ProjectStore } from '../src/main/project-store'
-import { applyAction } from '../src/shared/actions'
-import { inkRadius, pressurePath } from '../src/shared/ink-path'
-import { actionSchema, createProject, makeLayer, type Action } from '../src/shared/model'
-import { layerPaperPoint, type Point } from '../src/shared/panel-geometry'
+
+import { ProjectStore } from '@/main/module/project'
+import { applyAction } from '@/shared/actions'
+import { inkRadius, pressurePath } from '@/shared/ink-path'
+import { actionSchema, createProject, makeLayer, type Action } from '@/shared/model'
+import { layerPaperPoint, type Point } from '@/shared/panel-geometry'
+
 import {
   addInkSample,
   compactStroke,
@@ -73,10 +75,15 @@ test('格内笔画选取起笔处的可见正式格，继承文件夹且遵守�
   const at = layerPaperPoint(frame, [160, 210])
   assert.equal(inkPanel(page, at).id, frame.id)
   assert.throws(() => inkPanel(page, layerPaperPoint(frame, [1, 2])), /在画格内/)
-  const stroke = newStroke(page, { kind: 'pen', width: 10 }, at, inkPanel(page, at))
+  const stroke = newStroke({
+    paper: page,
+    brush: { kind: 'pen', width: 10 },
+    start: at,
+    panel: inkPanel(page, at),
+  })
   assert.equal(stroke.folderId, folder.id)
   assert.equal(stroke.parentId, frame.id)
-  const next = applyAction(project, { type: 'layer.add', layer: stroke })
+  const next = applyAction({ input: project, action: { type: 'layer.add', layer: stroke } })
   assert.equal(next.pages[0].layers.at(-1)?.parentId, frame.id)
   folder.locked = true
   assert.throws(() => inkPanel(page, at), /解锁/)
@@ -86,33 +93,83 @@ test('格内笔画选取起笔处的可见正式格，继承文件夹且遵守�
 
 test('手写笔采样按点保留压力，长笔画降采样不串位，鼠标和无压感设备保持原笔径', () => {
   const page = createProject().pages[0]
-  const stroke = newStroke(page, { kind: 'pen', width: 16 }, [0, 0])
+  const stroke = newStroke({ paper: page, brush: { kind: 'pen', width: 16 }, start: [0, 0] })
   const samples: Point[] = [[0, 0]]
   const pressure = [0.1]
   for (let i = 1; i < 16500; i++) {
     const p = ((i % 10) + 1) / 10
-    addInkSample(samples, [i % 10, i % 128], false, pressure, p)
+    addInkSample({
+      points: samples,
+      sample: [i % 10, i % 128],
+      isFinal: false,
+      pressures: pressure,
+      pressure: p,
+    })
   }
   assert.equal(pressure.length, samples.length)
   assert.ok(pressure.length <= 5000)
-  for (const [i, p] of samples.entries()) assert.equal((p[0] + 1) / 10, pressure[i])
-  addInkSample(samples, [900, 700], true, pressure, 0)
+  for (const [i, p] of samples.entries()) {
+    assert.equal((p[0] + 1) / 10, pressure[i])
+  }
+  addInkSample({
+    points: samples,
+    sample: [900, 700],
+    isFinal: true,
+    pressures: pressure,
+    pressure: 0,
+  })
   assert.equal(pressure.at(-1), pressure.at(-2))
-  const straight = sampledStroke(stroke, samples, pressure, true, 1, 1)
+  const straight = sampledStroke({
+    layer: stroke,
+    samples,
+    pressure,
+    isStraight: true,
+    mode: 1,
+    zoom: 1,
+  })
   assert.deepEqual(straight.points, [
     [0, 0],
     [900, 700],
   ])
   assert.deepEqual(straight.inkPressure, [0.1, 1])
-  assert.equal(sampledStroke(stroke, samples, undefined, false, 0, 1).inkPressure, undefined)
-  assert.equal(sampledStroke(stroke, [[1, 2]], [0.5], false, 0, 1).inkPressure, undefined)
+  assert.equal(
+    sampledStroke({
+      layer: stroke,
+      samples,
+      pressure: undefined,
+      isStraight: false,
+      mode: 0,
+      zoom: 1,
+    }).inkPressure,
+    undefined,
+  )
+  assert.equal(
+    sampledStroke({
+      layer: stroke,
+      samples: [[1, 2]],
+      pressure: [0.5],
+      isStraight: false,
+      mode: 0,
+      zoom: 1,
+    }).inkPressure,
+    undefined,
+  )
   assert.equal(inkRadius(16), 8)
-  const next = compactStroke(sampledStroke(stroke, samples, pressure, false, 2, 0.8))
+  const next = compactStroke(
+    sampledStroke({ layer: stroke, samples, pressure, isStraight: false, mode: 2, zoom: 0.8 }),
+  )
   const project = createProject()
-  const result = applyAction(project, actionSchema.parse({ type: 'layer.add', layer: next }))
+  const result = applyAction({
+    input: project,
+    action: actionSchema.parse({ type: 'layer.add', layer: next }),
+  })
   assert.deepEqual(result.pages[0].layers[0], next)
   assert.throws(
-    () => applyAction(result, { type: 'layer.update', id: next.id, patch: { inkPressure: [1] } }),
+    () =>
+      applyAction({
+        input: result,
+        action: { type: 'layer.update', id: next.id, patch: { inkPressure: [1] } },
+      }),
     /逐点/,
   )
   assert.throws(() =>
@@ -159,7 +216,9 @@ test('压感路径实绘验证，轻重笔径不同，点按、重叠、转弯�
   const pixels = await sharp(Buffer.from(svg)).greyscale().raw().toBuffer()
   const at = (x: number, y: number) => pixels[y * 200 + x]
   assert.ok(at(20, 23) > 250 && at(110, 23) < 5 && at(180, 23) > 250)
-  for (let x = 20; x <= 180; x++) assert.ok(at(x, 30) < 10)
+  for (let x = 20; x <= 180; x++) {
+    assert.ok(at(x, 30) < 10)
+  }
   for (let x = 20; x <= 140; x++) {
     assert.ok(at(x, 65 + Math.round(((x - 20) * 2) / 3)) < 10)
     assert.ok(at(x, 145 - Math.round(((x - 20) * 2) / 3)) < 10)
@@ -171,8 +230,9 @@ test('压感路径实绘验证，轻重笔径不同，点按、重叠、转弯�
     [175, 110],
     [175, 119],
     [177, 75],
-  ])
+  ]) {
     assert.ok(at(x, y) < 10)
+  }
   assert.equal(at(199, 158), 255)
 })
 
@@ -186,24 +246,33 @@ test('格内压感笔画经过变换、撤销重做和保存重开后保留点�
       mcpConfig: '',
     })
     const exec = (action: Action) =>
-      store.execute(action, store.project.revision, crypto.randomUUID())
+      store.execute({
+        input: action,
+        expectedRevision: store.project.revision,
+        operationId: crypto.randomUUID(),
+      })
     const panel = makeLayer('panel', { x: 40, y: 60, width: 900, height: 1000 })
     exec({ type: 'layer.add', layer: panel })
     const page = store.project.pages[0]
-    const stroke = newStroke(page, { kind: 'pen', width: 22 }, [80, 80], panel)
+    const stroke = newStroke({
+      paper: page,
+      brush: { kind: 'pen', width: 22 },
+      start: [80, 80],
+      panel,
+    })
     const layer = compactStroke(
-      sampledStroke(
-        stroke,
-        [
+      sampledStroke({
+        layer: stroke,
+        samples: [
           [80, 80],
           [220, 164],
           [500, 432],
         ],
-        [0.2, 0.96, 0.1],
-        false,
-        1,
-        1,
-      ),
+        pressure: [0.2, 0.96, 0.1],
+        isStraight: false,
+        mode: 1,
+        zoom: 1,
+      }),
     )
     exec({ type: 'layer.add', layer })
     exec({

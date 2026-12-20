@@ -1,11 +1,16 @@
-import { z } from 'zod'
-import { stagePlacementSchema, type StageSource } from './stage-model'
-import { cameraEdges, lensSchema } from './camera-stage'
+/** 管理平面站位中的人物、障碍物和机位，将布局变化同步到关联的镜头参数。 */
+import {
+  type BlockingLayout,
+  type BlockingActor,
+  maxActors,
+  obstacleTypes,
+} from '@/shared/schema/blocking'
+import type { NaiV5Recipe, NaiV5Subject } from '@/shared/schema/board'
+import { cameraEdges } from '@/shared/schema/camera'
+
 import { cameraComposition } from './camera-composition'
 import { actorHeading, facingTarget } from './scene-orientation'
-export { bearing, actorHeading } from './scene-orientation'
 import { defaultFeet, defaultPlane, standingProjection, standAt } from './standing-guide'
-import type { NaiV5Recipe, NaiV5Subject } from './board'
 import {
   cameraPosition,
   floorY,
@@ -13,61 +18,18 @@ import {
   normalizedPosition,
   obstacleCover,
   obstacleLetter,
-  obstacleTypes,
-  obstaclesSchema,
   obstruction,
   projectObstacles,
 } from './scene-obstacles'
+
+export { bearing, actorHeading } from './scene-orientation'
 export { cameraEdges, normalizedPosition }
 
-export const maxActors = 22
-const slot = z.number().int().min(1).max(maxActors)
-const unit = z.number().min(0).max(1)
-export const actorSchema = z.object({
-  slot,
-  name: z.string().trim().min(1).max(40),
-  appearance: z.string().trim().max(300).optional(),
-  x: unit,
-  y: unit,
-  heading: z.number().int().min(0).max(359),
-  face: slot.optional(),
-})
-
-export const blockingLayoutSchema = z
-  .object({
-    camera: z.enum(['bottom', 'left', 'top', 'right']),
-    actors: z.array(actorSchema).min(1).max(maxActors),
-    obstacles: obstaclesSchema.optional(),
-    stage: stagePlacementSchema.optional(),
-  })
-  .refine(({ actors }) => {
-    const slots = new Set(actors.map((actor) => actor.slot))
-    return (
-      slots.size === actors.length &&
-      actors.every((actor) => !actor.face || (actor.face !== actor.slot && slots.has(actor.face)))
-    )
-  }, '角色编号重复或朝向目标无效')
-
-// Only a resolved shot or a generation snapshot can contain a lens. A floor
-// plan always owns its original world coordinates.
-const sceneSchema = blockingLayoutSchema.safeExtend({ lens: lensSchema.optional() })
-// A reference belongs to one generation wire, not every use of that camera.
-const sceneGuide = z.strictObject({
-  strength: z.number().min(0.01).max(0.99),
-  noise: z.number().min(0).max(0.99).optional(),
-  // No treatment keeps existing shots (including stand-ins) unchanged.
-  treatment: z.enum(['line', 'tone']).optional(),
-}).optional()
-export const blockingLinkSchema = z.union([
-  z.strictObject({ sourceCardId: z.string().uuid(), sceneGuide }),
-  z.strictObject({ snapshot: sceneSchema, sceneGuide }),
-])
-export type BlockingLayout = z.infer<typeof sceneSchema> & StageSource
-export type BlockingLink = z.infer<typeof blockingLinkSchema>
-export type BlockingActor = z.infer<typeof actorSchema>
-export type CameraEdge = BlockingLayout['camera']
-
-export function initialBlocking(): BlockingLayout {
+/**
+ * 创建默认的人物站位和相机布局。
+ * @example initialBlocking()
+ */
+export const initialBlocking = (): BlockingLayout => {
   return {
     camera: 'bottom',
     actors: [
@@ -77,18 +39,26 @@ export function initialBlocking(): BlockingLayout {
   }
 }
 
-export function changeActor(
+/**
+ * 按角色标识更新指定人物的站位参数。
+ * @example changeActor(layout, id, patch)
+ */
+export const changeActor = (
   layout: BlockingLayout,
   id: number,
   patch: Partial<Omit<BlockingActor, 'slot'>>,
-) {
+) => {
   return {
     ...layout,
     actors: layout.actors.map((actor) => (actor.slot === id ? { ...actor, ...patch } : actor)),
   }
 }
 
-export function removeActor(layout: BlockingLayout, id: number): BlockingLayout {
+/**
+ * 移除指定人物并同步指向该人物的站位关系。
+ * @example removeActor(layout, id)
+ */
+export const removeActor = (layout: BlockingLayout, id: number): BlockingLayout => {
   if (layout.actors.length <= 1) {
     return layout
   }
@@ -103,12 +73,15 @@ export function removeActor(layout: BlockingLayout, id: number): BlockingLayout 
   return { ...layout, actors }
 }
 
-// The number belongs to the character, even after deleting a different marker.
-// Choose the largest free space on the floor for new actors.
-export function newActor(
+// 删除其他人物后仍保留角色编号，新增人物优先放在地面上最大的空位。
+/**
+ * 为新人物分配可用编号和避开现有对象的初始位置。
+ * @example newActor(actors, obstacles)
+ */
+export const newActor = (
   actors: BlockingActor[],
   obstacles: BlockingLayout['obstacles'] = [],
-): BlockingActor | undefined {
+): BlockingActor | undefined => {
   let id = 1
   while (actors.some((actor) => actor.slot === id)) {
     id += 1
@@ -119,7 +92,9 @@ export function newActor(
   let best = -1
   let point = { x: 0.5, y: 0.5 }
   const grid = [0.5, 0.18, 0.82, 0.34, 0.66]
-  if (obstacles.length) grid.push(0.08, 0.92, 0.26, 0.74, 0.42, 0.58)
+  if (obstacles.length) {
+    grid.push(0.08, 0.92, 0.26, 0.74, 0.42, 0.58)
+  }
   for (const x of grid) {
     for (const y of grid) {
       const gap = Math.min(
@@ -131,14 +106,16 @@ export function newActor(
           ),
         ),
       )
-      if (gap <= 0) continue
+      if (gap <= 0) {
+        continue
+      }
       if (gap > best) {
         best = gap
         point = { x, y }
       }
     }
   }
-  // If all grid points are occupied, keep the new actor accessible from the roster.
+  // 全部网格点都有占用时，新人物仍可通过角色名单选中。
   if (best < 0 && obstacles.length) return newActor(actors)
   return { slot: id, name: '角色 ' + id, ...point, heading: 180 }
 }
@@ -154,14 +131,18 @@ const facing = [
   ['朝画面左侧，略背向镜头', 'facing screen left, three-quarter back view'],
 ] as const
 
-function band(value: number) {
+const band = (value: number) => {
   if (value < 1 / 3) {
     return 0
   }
   return value > 2 / 3 ? 2 : 1
 }
 
-export function blockingPositions(layout: BlockingLayout) {
+/**
+ * 计算角色在镜头中的位置、景深和遮挡情况。
+ * @example blockingPositions(layout)
+ */
+export const blockingPositions = (layout: BlockingLayout) => {
   const barriers = projectObstacles(layout)
   return layout.actors.map((actor) => {
     const [screenX, depth] = cameraPosition(layout.camera, actor).map(normalizedPosition)
@@ -173,12 +154,11 @@ export function blockingPositions(layout: BlockingLayout) {
     const horizontal = ['画面左侧', '画面中央', '画面右侧'][side]
     const layer = ['后景', '中景', '前景'][distance]
     const target = facingTarget(actor, layout.actors)
-    // A level, uncropped shot approximates the actor's vertical centre.
-    // Retain the shot's own plane and height when it uses calibrated feet.
+    // 水平且未裁切的镜头可以近似使用人物垂直中心。已经标定脚点时沿用镜头自己的地面和身高。
     const footY = floorY(depth)
     const figure = standingProjection(defaultPlane, { ...defaultFeet, footY })
     const covers = barriers
-      .map((o) => obstacleCover(o, screenX, depth, figure))
+      .map((o) => obstacleCover({ obstacle: o, screenX, depth, figure }))
       .filter((c) => !!c)
       .sort((a, b) => b.area - a.area)
     const inside = layout.obstacles?.find((item) => footprintContains(item, actor))
@@ -189,8 +169,7 @@ export function blockingPositions(layout: BlockingLayout) {
       ['background', 'midground', 'foreground'][distance],
       english,
     ]
-    // Two actors can share a third of the frame while their order still
-    // matters for a close conversation or an over-the-shoulder shot.
+    // 近景对话或过肩镜头中，两人即使重叠三分之一画幅，前后与左右顺序仍然重要。
     if (layout.actors.length === 2) {
       const other = layout.actors[0].slot === actor.slot ? layout.actors[1] : layout.actors[0]
       const [otherX, otherDepth] = cameraPosition(layout.camera, other).map(normalizedPosition)
@@ -231,10 +210,14 @@ export function blockingPositions(layout: BlockingLayout) {
   })
 }
 
-export function blockingDescription(layout: BlockingLayout) {
+/**
+ * 将人物位置、朝向和障碍物整理为镜头描述。
+ * @example blockingDescription(layout)
+ */
+export const blockingDescription = (layout: BlockingLayout) => {
   if (layout.lens) return cameraComposition({ ...layout, lens: layout.lens }).description
   const positions = blockingPositions(layout)
-  function name(actor: BlockingActor) {
+  const name = (actor: BlockingActor) => {
     if (layout.actors.some((other) => other.slot !== actor.slot && other.name === actor.name)) {
       return actor.name + '（' + actor.slot + '号）'
     }
@@ -331,8 +314,7 @@ export function blockingDescription(layout: BlockingLayout) {
   return lines.join('\n')
 }
 
-// Resolve only for preview and generation. The original V5 prompts, centres,
-// negative captions and hand-adjusted perspective remain editable on disconnect.
+// 只在预览和生成时解析联动。断开后保留原 V5 提示词、角色中心、负面描述和手调透视。
 type BlockingPosition =
   | ReturnType<typeof blockingPositions>[number]
   | ReturnType<typeof cameraComposition>['roles'][number]
@@ -343,13 +325,16 @@ type ProjectedSubject = NaiV5Subject & {
   occluded?: boolean
 }
 
-export function blockingSubjects(
+/**
+ * 将配方中的角色与站位匹配，空镜返回空数组。
+ * @example blockingSubjects(recipe, layout, shot)
+ */
+export const blockingSubjects = (
   recipe: Pick<NaiV5Recipe, 'subjects' | 'plane'>,
   layout: BlockingLayout,
   shot = layout.lens ? cameraComposition({ ...layout, lens: layout.lens }) : undefined,
-) {
-  // Match by stable number before packing the final captions. A removed marker
-  // must never shift someone else's prompt to a different person.
+) => {
+  // 先按稳定的人物编号匹配，再压紧最终的角色描述列表。移除标记时不能把提示词错配给其他人物。
   if (layout.lens?.backgroundOnly) return []
   const subjects = new Map<number, ProjectedSubject>()
   recipe.subjects.forEach((subject, index) =>
@@ -386,7 +371,7 @@ export function blockingSubjects(
     let placed: NaiV5Subject = { ...subject, center }
     if (plane && subject.footing) {
       const footY = plane.horizon + (0.3 + depth * 0.64) * (1 - plane.horizon)
-      placed = standAt(subject, plane, center[0], { ...subject.footing, footY })
+      placed = standAt({ actor: subject, plane, x: center[0], feet: { ...subject.footing, footY } })
     }
     subjects.set(actor.slot, {
       ...placed,
@@ -398,3 +383,13 @@ export function blockingSubjects(
   }
   return [...subjects.values()].sort((a, b) => a.slot - b.slot)
 }
+
+export {
+  maxActors,
+  actorSchema,
+  blockingLayoutSchema,
+  blockingLinkSchema,
+  type BlockingLayout,
+  type BlockingLink,
+  type BlockingActor,
+} from '@/shared/schema/blocking'

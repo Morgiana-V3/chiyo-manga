@@ -1,10 +1,26 @@
+/** 从页面读序和真实格框推导逐格试读的裁切边界，保留关联对白。 */
+import type { Layer, Page } from '@/shared/schema/project'
+
 import { panelExportPolygons } from './breakout'
 import { visiblePrintLayers } from './design-features'
 import { dialoguePolygons, letteringOutline } from './lettering'
-import type { Layer, Page } from './model'
 import { layerPaperPoint, outsidePanel } from './panel-geometry'
 
-export function frameAt(page: Page, frames: Layer[], x: number, y: number) {
+/**
+ * 在指定页面坐标按叠放顺序查找可阅读的画格。
+ * @example frameAt({ page, frames, x, y })
+ */
+export const frameAt = ({
+  page,
+  frames,
+  x,
+  y,
+}: {
+  page: Page
+  frames: Layer[]
+  x: number
+  y: number
+}) => {
   const ids = new Set(frames.map((l) => l.id))
   for (let i = page.layers.length - 1; i >= 0; i--) {
     const layer = page.layers[i]
@@ -12,29 +28,41 @@ export function frameAt(page: Page, frames: Layer[], x: number, y: number) {
   }
 }
 
-// The bounding rectangle of a slanted panel can contain entire slivers of
-// its neighbours. Keep a union of separate outlines so that tails, floating
-// letters and actual breakouts survive isolation without leaking those slivers.
-export function readerOutlines(page: Page, frame: Layer, artOnly = false) {
+// 斜格的外接矩形可能带入邻格碎片。合并实际轮廓，保留尾巴、悬空文字和跨框画稿，同时排除邻格。
+/**
+ * 计算试读时要显示的画格轮廓，可选择纯画面模式。
+ * @example readerOutlines({ page, frame, isArtOnly })
+ */
+export const readerOutlines = ({
+  page,
+  frame,
+  isArtOnly = false,
+}: {
+  page: Page
+  frame: Layer
+  isArtOnly?: boolean
+}) => {
   const visible = visiblePrintLayers(page)
   const art = visible.filter((l) => l.kind !== 'balloon' && l.kind !== 'text')
   const outlines = panelExportPolygons(frame, art).map((ring) => ({
     points: ring.map((local) => layerPaperPoint(frame, local)),
     stroke: Math.max(2, frame.strokeWidth + 1),
   }))
-  if (artOnly) return outlines
+  if (isArtOnly) return outlines
   for (const layer of visible) {
-    if (!extendsFrame(frame, layer)) continue
+    if (!extendsFrame(frame, layer)) {
+      continue
+    }
     outlines.push(...letteringWindows(layer))
   }
   return outlines
 }
 
-function letteringWindows(layer: Layer) {
+const letteringWindows = (layer: Layer) => {
   const outlines: { points: [number, number][]; stroke: number }[] = []
   const stroke = Math.max(2, layer.strokeWidth + 1)
   if (layer.kind === 'balloon' && layer.balloonStyle !== 'borderless') {
-    for (const poly of dialoguePolygons(layer)) {
+    for (const poly of dialoguePolygons({ layer })) {
       for (const ring of poly) {
         outlines.push({
           points: ring.map(([x, y]) => layerPaperPoint(layer, [x * layer.width, y * layer.height])),
@@ -59,7 +87,11 @@ function letteringWindows(layer: Layer) {
   return outlines
 }
 
-export function adjacentLettering(frame: Layer, layer: Layer) {
+/**
+ * 判断排字图层是否位于当前画格附近。
+ * @example adjacentLettering(frame, layer)
+ */
+export const adjacentLettering = (frame: Layer, layer: Layer) => {
   return (
     (layer.kind === 'balloon' || layer.kind === 'text') &&
     !!layer.breakout &&
@@ -68,9 +100,12 @@ export function adjacentLettering(frame: Layer, layer: Layer) {
   )
 }
 
-// Suppress a line that belongs to a later (or earlier) frame. In the studio
-// we can omit that layer. A flattened reading copy needs its actual outline.
-export function siblingOutlines(page: Page, frame: Layer, crop = readerCrop(page, frame)) {
+// 隔离当前格时要隐藏属于其他格的文字。编辑器可以跳过对应图层，合成后的试读文件则需要真实轮廓。
+/**
+ * 在裁切范围内提取相邻画格的边界。
+ * @example siblingOutlines(page, frame, crop)
+ */
+export const siblingOutlines = (page: Page, frame: Layer, crop = readerCrop(page, frame)) => {
   return visiblePrintLayers(page)
     .filter((layer) => adjacentLettering(frame, layer))
     .flatMap(letteringWindows)
@@ -85,7 +120,7 @@ export function siblingOutlines(page: Page, frame: Layer, crop = readerCrop(page
     })
 }
 
-function extendsFrame(frame: Layer, layer: Layer) {
+const extendsFrame = (frame: Layer, layer: Layer) => {
   if (layer.kind !== 'balloon' && layer.kind !== 'text') return false
   return (
     (layer.parentId === frame.id && !!layer.breakout) ||
@@ -94,15 +129,20 @@ function extendsFrame(frame: Layer, layer: Layer) {
   )
 }
 
-// Crop the composed page, so page-level artwork, rotated frames, cutouts
-// and drawing that crosses the panel border keep their printed alignment.
-export function readerCrop(page: Page, frame: Layer) {
+// 从整页合成结果裁切，保持页级画稿、旋转格、抠图和跨格内容的印刷位置。
+/**
+ * 计算逐格试读的取景范围并纳入关联画面。
+ * @example readerCrop(page, frame)
+ */
+export const readerCrop = (page: Page, frame: Layer) => {
   const visible = visiblePrintLayers(page)
   const points = panelExportPolygons(frame, visible).flatMap((ring) =>
     ring.map((local) => layerPaperPoint(frame, local)),
   )
   for (const layer of visible) {
-    if (extendsFrame(frame, layer)) points.push(...letteringOutline(layer))
+    if (extendsFrame(frame, layer)) {
+      points.push(...letteringOutline(layer))
+    }
   }
   const { left: x, top: y, right, bottom } = extents(points)
   const pad = Math.max(4, frame.strokeWidth / 2 + 2)
@@ -116,7 +156,7 @@ export function readerCrop(page: Page, frame: Layer) {
   }
 }
 
-function extents(points: [number, number][]) {
+const extents = (points: [number, number][]) => {
   let top = Infinity
   let left = Infinity
   let bottom = -Infinity
@@ -130,7 +170,11 @@ function extents(points: [number, number][]) {
   return { left, top, right, bottom }
 }
 
-export function detailCrop(page: Page, layer: Layer) {
+/**
+ * 为画格或指定图层计算细节查看范围。
+ * @example detailCrop(page, layer)
+ */
+export const detailCrop = (page: Page, layer: Layer) => {
   if (layer.kind === 'panel') return readerCrop(page, layer)
   if (layer.kind !== 'balloon' && layer.kind !== 'text') return
   const { left, top, right, bottom } = extents(letteringOutline(layer))

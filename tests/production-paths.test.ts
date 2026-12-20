@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os'
 import sharp from 'sharp'
 import { createHash, randomUUID } from 'node:crypto'
 import { zipSync, strToU8 } from 'fflate'
-import { lineSnapshot, storyAnchor } from '../src/shared/story-links'
-import { draftFrame, panelLayers } from '../src/shared/draft-studio'
-import { applyAction } from '../src/shared/actions'
-import { artworkPages } from '../src/shared/artwork-pages'
+
+import { lineSnapshot, storyAnchor } from '@/shared/story-links'
+import { draftFrame, panelLayers } from '@/shared/draft-studio'
+import { applyAction } from '@/shared/actions'
+import { artworkPages } from '@/shared/artwork-pages'
 import {
   adoptedPages,
   assetSchema,
@@ -17,19 +18,28 @@ import {
   makeLayer,
   type Action,
   type Project,
-} from '../src/shared/model'
-import { parseStory, scriptPages } from '../src/shared/story-layout'
-import { ProjectStore } from '../src/main/project-store'
+} from '@/shared/model'
+import { parseStory, scriptPages } from '@/shared/story-layout'
+import { ProjectStore } from '@/main/module/project'
 
 test('分镜分页矩阵保留所有镜头及对白，支持连续翻页、自然满页与末页单格', () => {
-  for (const rtl of [true, false]) {
+  for (const isRtl of [true, false]) {
     for (const layout of ['grid', 'strip'] as const) {
       for (const limit of [1, 3, 6]) {
         const shots = parseStory(
           ['空镜', '「甲」「乙」', '动作', '「丙」', '全景', '停顿', '转场'].join('\n\n'),
         )
-        for (const i of [0, 2, 3, 6]) shots[i].pageBreakBefore = true
-        const pages = scriptPages(shots, createProject().pages[0], '稿', limit, layout, rtl)
+        for (const i of [0, 2, 3, 6]) {
+          shots[i].pageBreakBefore = true
+        }
+        const pages = scriptPages({
+          shots,
+          paper: createProject().pages[0],
+          title: '稿',
+          perPage: limit,
+          layout,
+          isRtl: isRtl,
+        })
         const frames = pages.map((p) => p.layers.filter((l) => l.kind === 'panel'))
         assert.deepEqual(
           frames.flat().map((l) => l.id),
@@ -43,7 +53,9 @@ test('分镜分页矩阵保留所有镜头及对白，支持连续翻页、自�
           pages.flatMap((p) => p.layers.filter((l) => l.kind === 'balloon').map((l) => l.text)),
           ['甲', '乙', '丙'],
         )
-        if (limit > 1 && layout === 'grid') assert.equal(frames[0][0].x > frames[0][1].x, rtl)
+        if (limit > 1 && layout === 'grid') {
+          assert.equal(frames[0][0].x > frames[0][1].x, isRtl)
+        }
       }
     }
   }
@@ -67,8 +79,21 @@ test('横、竖、方形稿可独立组页、排字、撤销、重做、保存�
       await store.importImage(buffer, 'artwork', { libraryRole: 'work', name: width + 'px' })
     }
     const ids = store.project.assets.map((a) => a.id)
-    const exec = (a: Action) => store.execute(a, store.project.revision, crypto.randomUUID())
-    exec(artworkPages(store.project, anchorId, [ids[2], ids[0], ids[1]], 'source', true))
+    const exec = (a: Action) =>
+      store.execute({
+        input: a,
+        expectedRevision: store.project.revision,
+        operationId: crypto.randomUUID(),
+      })
+    exec(
+      artworkPages({
+        project: store.project,
+        anchorId,
+        orderedIds: [ids[2], ids[0], ids[1]],
+        paper: 'source',
+        isBlankPageUsed: true,
+      }),
+    )
     assert.deepEqual(
       store.project.pages.map((p) => [p.width, p.height]),
       [
@@ -99,8 +124,9 @@ test('横、竖、方形稿可独立组页、排字、撤销、重做、保存�
     const expected = structuredClone(store.project)
     store.open(file)
     assert.deepEqual(store.project.pages, expected.pages)
-    for (const [i, id] of ids.entries())
+    for (const [i, id] of ids.entries()) {
       assert.deepEqual(await readFile(store.assetPath(id)), originals[i])
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -124,26 +150,44 @@ test('沿用纸张等比缩小、居中、拒绝放大；已有原文、参考�
     libraryRole: 'work',
   })
   p.assets.push(asset)
-  const make = (project: Project, blank: boolean) =>
-    artworkPages(project, page.id, [id], 'page', blank)
-  assert.throws(() => artworkPages(p, page.id, [id], 'source', true), /6000/)
-  let action = make(p, true)
+  const make = ({ project, isBlank }: { project: Project; isBlank: boolean }) =>
+    artworkPages({
+      project,
+      anchorId: page.id,
+      orderedIds: [id],
+      paper: 'page',
+      isBlankPageUsed: isBlank,
+    })
+  assert.throws(
+    () =>
+      artworkPages({
+        project: p,
+        anchorId: page.id,
+        orderedIds: [id],
+        paper: 'source',
+        isBlankPageUsed: true,
+      }),
+    /6000/,
+  )
+  let action = make({ project: p, isBlank: true })
   const layer = action.pages[0].layers[0]
   assert.deepEqual([layer.width, layer.height, layer.x, layer.y], [1200, 600, 0, 600])
   page.story = '已有原文'
-  assert.throws(() => applyAction(p, action), /空白页/)
-  assert.throws(() => make(p, true), /已变化/)
+  assert.throws(() => applyAction({ input: p, action }), /空白页/)
+  assert.throws(() => make({ project: p, isBlank: true }), /已变化/)
   asset.width = asset.height = 400
-  action = make(p, false)
+  action = make({ project: p, isBlank: false })
   assert.equal(action.pages[0].layers[0].width, 400)
-  const result = applyAction(p, action)
+  const result = applyAction({ input: p, action })
   assert.deepEqual(result.pages[0], page)
   assert.equal(result.pages[1].layers[0].height, 400)
   asset.libraryRole = 'reference'
-  assert.throws(() => make(p, false), /制作记录/)
+  assert.throws(() => make({ project: p, isBlank: false }), /制作记录/)
   asset.libraryRole = 'work'
-  while (p.pages.length < 100) p.pages.push({ ...page, id: crypto.randomUUID() })
-  assert.throws(() => make(p, false), /100/)
+  while (p.pages.length < 100) {
+    p.pages.push({ ...page, id: crypto.randomUUID() })
+  }
+  assert.throws(() => make({ project: p, isBlank: false }), /100/)
 })
 
 test('schema:1 历史底稿、生成素材、对白、校样、批注与连线在另存后完整重开', async (t) => {
@@ -178,7 +222,7 @@ test('schema:1 历史底稿、生成素材、对白、校样、批注与连线�
     ],
     randomUUID(),
   )
-  const [panel, image] = panelLayers(asset, frame, randomUUID(), 1, page)
+  const [panel, image] = panelLayers({ asset, frame, id: randomUUID(), order: 1, page })
   const balloon = makeLayer('balloon', { text: '翻到下一页。', parentId: panel.id })
   page.layers = [panel, image, balloon]
   page.story = balloon.text
@@ -265,7 +309,7 @@ test('schema:1 历史底稿、生成素材、对白、校样、批注与连线�
   )
   const store = new ProjectStore(join(root, 'first'), runtime)
   store.open(original)
-  function assertContents(p: Project) {
+  const assertContents = (p: Project) => {
     assert.deepEqual(p.pages, legacy.pages)
     assert.deepEqual(
       adoptedPages(p).map((page) => page.id),
@@ -277,8 +321,9 @@ test('schema:1 历史底稿、生成素材、对白、校样、批注与连线�
       { ...p.generations[0], input: legacy.generations[0].input },
       legacy.generations[0],
     )
-    for (const [key, value] of Object.entries(legacy.generations[0].input))
+    for (const [key, value] of Object.entries(legacy.generations[0].input)) {
       assert.deepEqual(Reflect.get(p.generations[0].input, key), value)
+    }
     const wire = p.board!.items[1]
     assert.ok(wire.kind === 'nai-v5')
     assert.deepEqual(wire.recipe.references, [
@@ -289,11 +334,11 @@ test('schema:1 历史底稿、生成素材、对白、校样、批注与连线�
     assert.deepEqual(p.binding, { direction: 'ltr', firstPageSingle: false })
   }
   assertContents(store.project)
-  store.execute(
-    { type: 'project.rename', name: '另存校订本' },
-    store.project.revision,
-    randomUUID(),
-  )
+  store.execute({
+    input: { type: 'project.rename', name: '另存校订本' },
+    expectedRevision: store.project.revision,
+    operationId: randomUUID(),
+  })
   store.save(copy)
   const fresh = new ProjectStore(join(root, 'fresh'), runtime)
   fresh.open(copy)

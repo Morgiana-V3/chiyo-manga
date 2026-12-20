@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createProject, makeLayer, assetSchema, type DesignProof } from '../src/shared/model'
-import { featureTargets, featureIssue } from '../src/shared/design-features'
-import { applyAction } from '../src/shared/actions'
-function fixture() {
+
+import { createProject, makeLayer, assetSchema, type DesignProof } from '@/shared/model'
+import { featureTargets, featureIssue } from '@/shared/design-features'
+import { applyAction } from '@/shared/actions'
+
+const fixture = () => {
   const p = createProject()
   const view = {
     id: crypto.randomUUID(),
@@ -71,27 +73,36 @@ test('同格引用合并，多格逐项检查，旧自由核对不填充特征�
 })
 test('一格一项只保留一份当前结论，取景或标准改变后保留旧证据并提示复核', () => {
   const { p, page, a, view, proof } = fixture()
-  const q = applyAction(p, { type: 'proof.set', pageId: page.id, proof })
+  const q = applyAction({ input: p, action: { type: 'proof.set', pageId: page.id, proof } })
   assert.throws(
     () =>
-      applyAction(q, {
-        type: 'proof.set',
-        pageId: page.id,
-        proof: { ...proof, id: crypto.randomUUID() },
+      applyAction({
+        input: q,
+        action: {
+          type: 'proof.set',
+          pageId: page.id,
+          proof: { ...proof, id: crypto.randomUUID() },
+        },
       }),
     /已有/,
   )
-  const updated = applyAction(q, {
-    type: 'asset.view.set',
-    id: a.id,
-    view: { ...view, requirement: '长夹有浅色卡扣' },
+  const updated = applyAction({
+    input: q,
+    action: {
+      type: 'asset.view.set',
+      id: a.id,
+      view: { ...view, requirement: '长夹有浅色卡扣' },
+    },
   })
   assert.match(
     featureIssue(proof, featureTargets(updated.pages[0], updated.assets), updated.pages[0]),
     /已变/,
   )
   assert.equal(updated.pages[0].proofs![0].feature!.view.requirement, view.requirement)
-  const removed = applyAction(updated, { type: 'asset.view.remove', id: a.id, viewId: view.id })
+  const removed = applyAction({
+    input: updated,
+    action: { type: 'asset.view.remove', id: a.id, viewId: view.id },
+  })
   assert.match(
     featureIssue(proof, featureTargets(removed.pages[0], removed.assets), removed.pages[0]),
     /已移除/,
@@ -111,16 +122,16 @@ test('跨页补绑保留活动页与原引用，已有子层绑定不重复计�
     panelId: panel.id,
     referenceId: a.id,
   }
-  const q = applyAction(p, bind)
+  const q = applyAction({ input: p, action: bind })
   assert.equal(q.activePageId, active)
   assert.deepEqual(q.pages[1].layers[0].referenceIds, [a.id])
-  assert.deepEqual(applyAction(q, bind).pages[1].layers[0].referenceIds, [a.id])
+  assert.deepEqual(applyAction({ input: q, action: bind }).pages[1].layers[0].referenceIds, [a.id])
   next.layers.push(makeLayer('text', { parentId: panel.id, referenceIds: [a.id] }))
-  assert.deepEqual(applyAction(p, bind).pages[1].layers[0].referenceIds, [])
+  assert.deepEqual(applyAction({ input: p, action: bind }).pages[1].layers[0].referenceIds, [])
   next.layers = [panel]
   panel.locked = true
-  assert.throws(() => applyAction(p, bind), /可编辑/)
+  assert.throws(() => applyAction({ input: p, action: bind }), /可编辑/)
   panel.locked = false
   panel.draft = true
-  assert.throws(() => applyAction(p, bind), /出稿/)
+  assert.throws(() => applyAction({ input: p, action: bind }), /出稿/)
 })

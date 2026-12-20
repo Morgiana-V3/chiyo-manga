@@ -1,9 +1,11 @@
+/** 校验社交平台输出选项，根据尺寸限制规划长图切段和图集页序。 */
 import { z } from 'zod'
-import { folioLabel } from './book-spreads'
-import type { publicationPages } from './model'
 
-// These are production presets, not the limits of every client or account.
-// Only publish a sheet number in the archive, never private page / chapter titles.
+import { UserIssue } from './outcome'
+import { folioLabel } from './book-spreads'
+import type { publicationPages } from './page-order'
+
+// 参数描述制作预设，平台或账号的实际限制可能不同。归档只写原稿序号，避免带出私有页名和章节名。
 export const socialModes = [
   'strip',
   'weibo',
@@ -15,13 +17,21 @@ export const socialModes = [
 ] as const
 type SocialMode = (typeof socialModes)[number]
 export const socialSettings = z.object({
+  /** 平台或图片组合方式的预设标识。 */
   preset: z.enum(socialModes),
+  /** 输出图宽度，单位为像素，固定规格由预设决定。 */
   width: z.number().int().min(320).max(2160),
+  /** 单张输出图的高度上限，单位为像素。 */
   maxHeight: z.number().int().min(640).max(24000),
+  /** 竖向拼页的间距，单位为像素。 */
   gap: z.number().int().min(0).max(500),
+  /** 是否在新章节起始处切分。 */
   chapters: z.boolean(),
+  /** 是否将封面单独输出。 */
   cover: z.boolean(),
+  /** 作者指定在其后切分的页标识，初始为空列表。 */
   after: z.array(z.string().min(1).max(100)).max(100),
+  /** 每组的图片数量上限，初值按发布预设选择。 */
   perGroup: z.number().int().min(1).max(100),
 })
 export type SocialSettings = z.infer<typeof socialSettings>
@@ -77,7 +87,11 @@ export const socialPresets = {
   },
 } as const
 
-export function socialPreset(preset: SocialMode = 'strip'): SocialSettings {
+/**
+ * 读取社交平台出图预设的初始设置，默认采用条漫模式。
+ * @example socialPreset('strip')
+ */
+export const socialPreset = (preset: SocialMode = 'strip'): SocialSettings => {
   const spec = socialPresets[preset]
   return {
     preset,
@@ -90,19 +104,28 @@ export function socialPreset(preset: SocialMode = 'strip'): SocialSettings {
     perGroup: spec.group,
   }
 }
-export function socialFormat(s: SocialSettings) {
+
+/**
+ * 将发布设置换算为实际输出格式和画面限制。
+ * @example socialFormat(s)
+ */
+export const socialFormat = (s: SocialSettings) => {
   const spec = socialPresets[s.preset]
-  const cards = s.preset === 'story' || s.preset === 'portrait'
-  const fixed = cards || s.preset === 'webtoon'
+  const isCards = s.preset === 'story' || s.preset === 'portrait'
+  const isFixed = isCards || s.preset === 'webtoon'
   const width = s.preset === 'strip' || s.preset === 'weibo' ? s.width : spec.width
-  const height = fixed ? spec.height : s.maxHeight
+  const height = isFixed ? spec.height : s.maxHeight
   const groupLimit = s.preset === 'story' ? 30 : 100
   let byteLimit = 0
-  if (s.preset === 'weibo' || s.preset === 'story') byteLimit = 20_000_000
-  if (s.preset === 'tapas') byteLimit = 10_000_000
+  if (s.preset === 'weibo' || s.preset === 'story') {
+    byteLimit = 20_000_000
+  }
+  if (s.preset === 'tapas') {
+    byteLimit = 10_000_000
+  }
   return {
-    cards,
-    fixed,
+    cards: isCards,
+    fixed: isFixed,
     width,
     height,
     groupLimit,
@@ -111,7 +134,7 @@ export function socialFormat(s: SocialSettings) {
   }
 }
 type Sheets = ReturnType<typeof publicationPages>
-export interface SocialPart {
+type SocialPart = {
   id: string
   index: number
   top: number
@@ -119,64 +142,88 @@ export interface SocialPart {
   width: number
   height: number
 }
-export interface SocialImage {
+export type SocialImage = {
+  /** 发布批次序号，从一开始。 */
   group: number
+  /** 输出图片宽度，单位为像素。 */
   width: number
+  /** 输出图片高度，单位为像素。 */
   height: number
+  /** 方便作者核对发布顺序的显示名称。 */
   label: string
+  /** 组成该输出图的各个原稿片段。 */
   parts: SocialPart[]
 }
 export type SocialPlan = {
+  /** 按发布顺序生成的全部图片计划。 */
   images: SocialImage[]
+  /** 按平台限制拆分后的批次数量。 */
   groups: number
+  /** 最高一张输出图的高度，单位为像素。 */
   tallest: number
+  /** 为满足平台限制是否对原定尺寸进行了缩小。 */
   reduced: boolean
 }
 
-// Find the fewest whole-page strips. Among equally short plans, minimize the
-// sum of squared heights so that the last post is not a lone orphaned page.
-function balance(heights: number[], gap: number, limit: number) {
+// 优先使用最少的完整页分段。段数相同时最小化高度平方和，避免最后一段只剩一张孤页。
+const balance = (heights: number[], gap: number, limit: number) => {
   const best = [{ count: 0, cost: 0, from: 0 }]
   for (let end = 1; end <= heights.length; end++) {
     let h = 0
     let choice = { count: Infinity, cost: Infinity, from: 0 }
     for (let start = end - 1; start >= 0; start--) {
       h += heights[start] + (start === end - 1 ? 0 : gap)
-      if (h > limit) break
+      if (h > limit) {
+        break
+      }
       const count = best[start].count + 1
       const cost = best[start].cost + h * h
-      if (count < choice.count || (count === choice.count && cost < choice.cost))
+      if (count < choice.count || (count === choice.count && cost < choice.cost)) {
         choice = { count, cost, from: start }
+      }
     }
     best.push(choice)
   }
   const cuts: number[] = []
-  for (let end = heights.length; end > 0; end = best[end].from) cuts.unshift(end)
+  for (let end = heights.length; end > 0; end = best[end].from) {
+    cuts.unshift(end)
+  }
   return cuts
 }
 
-export function planSocial(sheets: Sheets, options: SocialSettings): SocialPlan {
+/**
+ * 根据书稿和平台要求规划长图拼接与分段。
+ * @example planSocial(sheets, options)
+ */
+export const planSocial = (sheets: Sheets, options: SocialSettings): SocialPlan => {
   const s = socialSettings.parse(options)
-  if (!sheets.length) throw new Error('请先选择书稿范围')
-  const { width, height, cards, fixed, group } = socialFormat(s)
-  if (width * height > 32_000_000) throw new Error('单张长图最多 3200 万像素，请降低宽度或高度上限')
+  if (!sheets.length) {
+    throw new UserIssue('请先选择书稿范围')
+  }
+  const { width, height, cards: isCards, fixed: isFixed, group } = socialFormat(s)
+  if (width * height > 32_000_000) {
+    throw new UserIssue('单张长图最多 3200 万像素，请降低宽度或高度上限', 'INVALID_INPUT')
+  }
   const after = new Set(s.after)
   const images: SocialImage[] = []
-  let reduced = false
+  let isReduced = false
   let current = 1
   let inGroup = 0
   const parts = sheets.map(({ page, start, end }, i) => {
     const natural = Math.max(1, Math.round((page.height * width) / page.width))
-    if (natural > height && !fixed)
-      throw new Error(
+    if (natural > height && !isFixed) {
+      throw new UserIssue(
         folioLabel(start, end) + ' 等比缩放后为 ' + natural + ' px，请提高高度上限或减小宽度',
       )
+    }
     const h = Math.min(height, natural)
     const w =
       natural > height
         ? Math.max(1, Math.min(width, Math.round((page.width * h) / page.height)))
         : width
-    if (w < width) reduced = true
+    if (w < width) {
+      isReduced = true
+    }
     return { index: i, id: page.id, top: 0, left: Math.floor((width - w) / 2), width: w, height: h }
   })
   const cover = (i: number) => sheets[i]?.start === 1 && sheets[i].page.chapter === 'cover'
@@ -186,19 +233,23 @@ export function planSocial(sheets: Sheets, options: SocialSettings): SocialPlan 
       inGroup = 0
     }
   }
-  function add(from: number, end: number) {
-    if (inGroup >= group) newGroup()
+  const add = (from: number, end: number) => {
+    if (inGroup >= group) {
+      newGroup()
+    }
     const slice = parts.slice(from, end)
     let y = 0
     for (const [i, part] of slice.entries()) {
-      if (i) y += s.gap
-      part.top = cards ? Math.floor((height - part.height) / 2) : y
+      if (i) {
+        y += s.gap
+      }
+      part.top = isCards ? Math.floor((height - part.height) / 2) : y
       y += part.height
     }
     images.push({
       group: current,
       width,
-      height: cards ? height : y,
+      height: isCards ? height : y,
       label: folioLabel(sheets[from].start, sheets[end - 1].end),
       parts: slice,
     })
@@ -206,13 +257,15 @@ export function planSocial(sheets: Sheets, options: SocialSettings): SocialPlan 
   }
   let from = 0
   for (let i = 0; i < sheets.length; i++) {
-    const chapter = s.chapters && !!sheets[i + 1]?.page.chapter && !(cover(i) && !s.cover)
-    const cut = after.has(sheets[i].page.id)
-    if (fixed) {
+    const isChapter = s.chapters && !!sheets[i + 1]?.page.chapter && !(cover(i) && !s.cover)
+    const isCut = after.has(sheets[i].page.id)
+    if (isFixed) {
       add(i, i + 1)
-      // Keep the cover in the first album, even if the next page starts a chapter.
-      if (cut || (chapter && !cover(i))) newGroup()
-    } else if (i === sheets.length - 1 || cut || chapter || (cover(i) && s.cover)) {
+      // 即使封面后一页开始新章节，封面也要留在第一组图集。
+      if (isCut || (isChapter && !cover(i))) {
+        newGroup()
+      }
+    } else if (i === sheets.length - 1 || isCut || isChapter || (cover(i) && s.cover)) {
       const heights = parts.slice(from, i + 1).map((p) => p.height)
       let pos = from
       for (const end of balance(heights, s.gap, height)) {
@@ -226,11 +279,15 @@ export function planSocial(sheets: Sheets, options: SocialSettings): SocialPlan 
     images,
     groups: images.at(-1)!.group,
     tallest: Math.max(...images.map((image) => image.height)),
-    reduced,
+    reduced: isReduced,
   }
 }
 
-export function socialFilename(plan: SocialPlan, i: number) {
+/**
+ * 按发布计划和分段序号生成输出文件名。
+ * @example socialFilename(plan, i)
+ */
+export const socialFilename = (plan: SocialPlan, i: number) => {
   const image = plan.images[i]
   const order = String(i + 1).padStart(3, '0')
   const group = plan.groups > 1 ? String(image.group).padStart(3, '0') + '/' : ''

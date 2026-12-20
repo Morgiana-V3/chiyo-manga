@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { comicGuides } from '../src/shared/comic-guides'
-import { storyboardTechniques } from '../src/shared/storyboard-techniques'
+
+import { comicGuides } from '@/shared/comic-guides'
+import { storyboardTechniques } from '@/shared/storyboard-techniques'
 import {
   comicCategories,
   comicSkills,
@@ -11,10 +12,10 @@ import {
   relatedSkills,
   skillMarkdown,
   findComicSkills,
-} from '../src/shared/comic-skills'
-import { libraryReferenceName } from '../src/shared/technique-reference'
-import { parseBoardMarkdown } from '../src/renderer/src/board-markdown'
-import { segmentRequest } from '../src/renderer/src/board/agent-segments'
+} from '@/shared/comic-skills'
+import { libraryReferenceName } from '@/shared/technique-reference'
+import { parseBoardMarkdown } from '@/renderer/src/tool/board-markdown'
+import { segmentRequest } from '@/renderer/src/service/agent-segments'
 
 const notesPath = join(process.cwd(), 'src/shared/comic-notes')
 const files = readdirSync(notesPath).filter((file) => file.endsWith('.md'))
@@ -36,8 +37,9 @@ test('每个旧条目和 Markdown 只有一个主分类，关联阅读可双向�
   for (const group of comicCategories) {
     assert.equal(findComicSkills('', group.name).length, group.count)
     assert.equal(new Set(group.topics).size, group.topics.length)
-    for (const topic of group.topics)
+    for (const topic of group.topics) {
       assert.ok(findComicSkills('', group.name, topic).length, topic)
+    }
   }
   for (const entry of comicSkills) {
     assert.equal(libraryReferenceName(entry.id), entry.name)
@@ -88,8 +90,9 @@ test('按问题检索跨图文资料，限定分类时结果不串类', () => {
     ['guide-ground', '画面表现'],
     ['guide-release', '动作与表演'],
     ['guide-tone', '对白与声音'],
-  ])
+  ]) {
     assert.equal(skillById.get(id)?.category, category, id)
+  }
   for (const [query, id] of [
     ['补格 试读', 'note-first-break'],
     ['动静 声源', 'note-perception'],
@@ -104,11 +107,12 @@ test('按问题检索跨图文资料，限定分类时结果不串类', () => {
     ['画外音', 'note-perception'],
     ['V5 气泡', 'guide-ink'],
     ['气泡 尾巴', 'guide-join'],
-  ])
+  ]) {
     assert.ok(
       findComicSkills(query).some((e) => e.id === id),
       query + ' 应能找到 ' + id,
     )
+  }
   assert.deepEqual(findComicSkills('蛇形', '对白与声音'), [])
   assert.deepEqual(findComicSkills('guide-contact', '漫画格设计'), [])
   assert.deepEqual(

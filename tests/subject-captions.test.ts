@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { generationInputSchema } from '../src/shared/model'
-import { subjectCaptions } from '../src/shared/subject-captions'
+
+import { generationInputSchema } from '@/shared/model'
+import { subjectCaptions } from '@/shared/subject-captions'
 
 test('同镜角色正负描述各自对应同一格位，兼容无角色的旧工程', () => {
   const old = generationInputSchema.parse({ prompt: 'arcade' })

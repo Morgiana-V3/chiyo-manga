@@ -1,10 +1,16 @@
-import type { Layer, Page } from './model'
+/** 根据格框的空间关系和阅读方向计算画格读序，保留作者明确指定的顺序。 */
+import type { Layer, Page } from '@/shared/schema/project'
+
 import { visiblePrintLayers } from './design-features'
 import { layerPaperPoint, panelVertices } from './panel-geometry'
 
 export type Direction = 'rtl' | 'ltr'
 
-export function panelBounds(panel: Layer) {
+/**
+ * 将画格轮廓投影到页面并计算包围框。
+ * @example panelBounds(panel)
+ */
+export const panelBounds = (panel: Layer) => {
   const points = panelVertices(panel).map(([x, y]) =>
     layerPaperPoint(panel, [x * panel.width, y * panel.height]),
   )
@@ -20,30 +26,32 @@ export function panelBounds(panel: Layer) {
 }
 type Bounds = ReturnType<typeof panelBounds>
 
-// Split on uninterrupted gaps, horizontal first. A tall side panel then
-// stays together with the stacked panels in the neighbouring column.
-function partitions(items: Bounds[], start: 'left' | 'top', end: 'right' | 'bottom') {
+// 先按连续的水平格缝分行，再拆分列，让通栏高格与旁边的上下分格保持在同一区域。
+const partitions = (items: Bounds[], start: 'left' | 'top', end: 'right' | 'bottom') => {
   const sorted = [...items].sort((a, b) => a[start] - b[start])
   const parts: Bounds[][] = []
   let limit = -Infinity
   for (const item of sorted) {
-    if (item[start] >= limit - 0.5) parts.push([])
+    if (item[start] >= limit - 0.5) {
+      parts.push([])
+    }
     parts.at(-1)!.push(item)
     limit = Math.max(limit, item[end])
   }
   return parts
 }
-function arrange(items: Bounds[], direction: Direction): Layer[] {
+const arrange = (items: Bounds[], direction: Direction): Layer[] => {
   if (items.length < 2) return items.map(({ panel }) => panel)
   const rows = partitions(items, 'top', 'bottom')
   if (rows.length > 1) return rows.flatMap((row) => arrange(row, direction))
   const columns = partitions(items, 'left', 'right')
   if (columns.length > 1) {
-    if (direction === 'rtl') columns.reverse()
+    if (direction === 'rtl') {
+      columns.reverse()
+    }
     return columns.flatMap((column) => arrange(column, direction))
   }
-  // Overlapping panels and insets have no continuous gutter. Use the first
-  // top edge of each tier, so small differences do not reverse a hand-drawn row.
+  // 重叠格和插格之间没有连续格缝。以每层第一条上边为准，防止手绘微小误差颠倒行内顺序。
   const tiers: Bounds[][] = []
   for (const item of items.sort((a, b) => a.top - b.top)) {
     const tier = tiers.at(-1)
@@ -52,9 +60,11 @@ function arrange(items: Bounds[], direction: Direction): Layer[] {
       tier &&
       first &&
       item.top - first.top < Math.min(first.bottom - first.top, item.bottom - item.top) * 0.2
-    )
+    ) {
       tier.push(item)
-    else tiers.push([item])
+    } else {
+      tiers.push([item])
+    }
   }
   return tiers.flatMap((tier) =>
     tier
@@ -63,39 +73,64 @@ function arrange(items: Bounds[], direction: Direction): Layer[] {
   )
 }
 
-export function panelReadingOrder(panels: Layer[], direction: Direction, byLayout = false) {
+/**
+ * 按阅读方向排列画格，可选择仅按几何布局排序。
+ * @example panelReadingOrder({ panels, direction: 'rtl', isByLayout: true })
+ */
+export const panelReadingOrder = ({
+  panels,
+  direction,
+  isByLayout = false,
+}: {
+  panels: Layer[]
+  direction: Direction
+  isByLayout?: boolean
+}) => {
   const geometric = arrange(panels.map(panelBounds), direction)
-  if (byLayout) return geometric
+  if (isByLayout) return geometric
   return geometric.sort((a, b) => (a.readingOrder ?? 501) - (b.readingOrder ?? 501))
 }
 
-export function readingPanels(page: Page, direction: Direction) {
+/**
+ * 按指定方向取得页面中可阅读的画格。
+ * @example const panels = readingPanels(page, 'rtl')
+ */
+export const readingPanels = (page: Page, direction: Direction) => {
   const panels = visiblePrintLayers(page).filter((layer) => {
     if (layer.kind !== 'panel') return false
     const { top, left, bottom, right } = panelBounds(layer)
     return right > 0 && bottom > 0 && top < page.height && left < page.width
   })
-  return panelReadingOrder(panels, direction)
+  return panelReadingOrder({ panels, direction })
 }
 
-// Use the same stops as the reader. A page without frames still occupies one
-// stop, including a borderless illustration between two pages of dialogue.
+// 与试读使用相同的停留位置。没有格框的插画页也占一次翻页，避免夹在对白页之间时被跳过。
 type ReadingPage = { page: Page; start: number; end: number }
-export function readingWindow(
-  pages: readonly ReadingPage[],
-  pageId: string,
-  frameId: string | undefined,
-  direction: Direction,
-) {
+
+/**
+ * 取得当前画格及相邻的阅读上下文，支持跨页衔接。
+ * @example readingWindow({ pages, pageId, frameId, direction })
+ */
+export const readingWindow = ({
+  pages,
+  pageId,
+  frameId,
+  direction,
+}: {
+  pages: readonly ReadingPage[]
+  pageId: string
+  frameId: string | undefined
+  direction: Direction
+}) => {
   const index = pages.findIndex(({ page }) => page.id === pageId)
   if (index === -1) return
   const frames = readingPanels(pages[index].page, direction)
   const at = frameId ? frames.findIndex((frame) => frame.id === frameId) : 0
   if (at === -1) return
-  function stop(page: ReadingPage, panels: Layer[], position: number) {
+  const stop = (page: ReadingPage, panels: Layer[], position: number) => {
     return { ...page, panel: panels[position] as Layer | undefined, position }
   }
-  function beside(step: -1 | 1) {
+  const beside = (step: -1 | 1) => {
     if (frames[at + step]) return stop(pages[index], frames, at + step)
     const entry = pages[index + step]
     if (!entry) return

@@ -1,31 +1,14 @@
-import { state, error } from './editor'
-import { ensureFont } from './font-loader'
-import { createApp, watch } from 'vue'
-import App from './App.vue'
-import './styles.less'
+/** 加载桌面主题与基础控件，挂载千代漫画工作台。 */
+import { createApp } from 'vue'
 
-watch(
-  () => state.value?.project.fonts,
-  (fonts) => {
-    for (const f of fonts ?? [])
-      void ensureFont(f).catch(() => {
-        error.value = '字体加载失败：' + f.name
-      })
-  },
-  { immediate: true },
-)
-createApp(App).mount('#app')
+import App from '@/renderer/src/page/App.vue'
+import PrintPage from '@/renderer/src/view/PrintPage.vue'
+import { printService } from '@/renderer/src/service/print-page'
+import '@/renderer/src/style/theme.less'
+import '@/renderer/src/style/global.less'
+import '@/renderer/src/style/control.less'
+import '@/renderer/src/style/workspace.less'
 
-document.addEventListener('focusin', (event) => {
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
-    window.chiyo.setEditing(true)
-  }
-})
-document.addEventListener('focusout', () => {
-  setTimeout(() => {
-    const element = document.activeElement
-    window.chiyo.setEditing(
-      element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement,
-    )
-  }, 0)
-})
+const app = createApp(App)
+app.onUnmount(printService.registerPageRenderer(PrintPage))
+app.mount('#app')

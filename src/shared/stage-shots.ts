@@ -1,20 +1,32 @@
-import { allBoards, findCanvasBoard, type BlockingCard, type CameraCard } from './board'
+/** 整理同一布景的镜头及其地面取景范围，供复制机位与延续拍摄使用。 */
+import { blockingLayoutSchema } from '@/shared/schema/blocking'
+import type { BlockingCard, CameraCard } from '@/shared/schema/board'
+import { lensSchema, type Vec3 } from '@/shared/schema/camera'
+import type { Project } from '@/shared/schema/project'
+
+import { UserIssue } from './outcome'
+import { allBoards, findCanvasBoard } from './board'
 import {
   cameraSetup,
   cameraView,
   locationLens,
-  lensSchema,
   toggleFixedLens,
   type CameraScene,
-  type Vec3,
 } from './camera-stage'
-import type { Project } from './model'
-import { blockingLayoutSchema } from './scene-blocking'
 import { placeStage, type StageModel } from './stage-model'
 import { sectionHeight } from './stage-section'
+
 export { sectionHeight }
 
-export function linkedStageCameras(project: Project, boardId: string | undefined, planId: string) {
+/**
+ * 列出引用指定画布站位图的场景镜头。
+ * @example linkedStageCameras(project, boardId, planId)
+ */
+export const linkedStageCameras = (
+  project: Project,
+  boardId: string | undefined,
+  planId: string,
+) => {
   return (
     findCanvasBoard(project, boardId)?.items.filter(
       (item): item is CameraCard =>
@@ -26,11 +38,14 @@ export function linkedStageCameras(project: Project, boardId: string | undefined
   )
 }
 
-// Intersect the actual view frustum with the plan's horizontal section.
-// This also works for a shifted, rolled or overhead camera. It represents
-// framing only. Visibility behind walls is evaluated by the depth buffer.
+// 用实际视锥与水平截面求交，适配偏移、滚转和俯拍。这里只表示取景范围，墙后可见性由深度缓冲判断。
 type FloorPoint = [number, number]
-export function stageFootprint(scene: CameraScene) {
+
+/**
+ * 计算镜头可见范围在场地平面上的投影轮廓。
+ * @example stageFootprint(scene)
+ */
+export const stageFootprint = (scene: CameraScene) => {
   if (!scene.stage) return
   const { span } = scene.stage
   const { eye, yaw, local, cx, cy, fx, fy } = cameraView(scene)
@@ -40,7 +55,7 @@ export function stageFootprint(scene: CameraScene) {
     [1, 1],
     [0, 1],
   ]
-  function cut(plane: (p: Vec3) => number) {
+  const cut = (plane: (p: Vec3) => number) => {
     const result: FloorPoint[] = []
     const distance = ([x, z]: FloorPoint) =>
       plane(local([(x - 0.5) * span, sectionHeight, (z - 0.5) * span]))
@@ -49,9 +64,11 @@ export function stageFootprint(scene: CameraScene) {
       const b = points[(i + 1) % points.length]
       const da = distance(a)
       const db = distance(b)
-      if (da >= 0) result.push(a)
-      const outside = da < 0
-      if (outside !== db < 0) {
+      if (da >= 0) {
+        result.push(a)
+      }
+      const isOutside = da < 0
+      if (isOutside !== db < 0) {
         const t = da / (da - db)
         result.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
       }
@@ -67,8 +84,12 @@ export function stageFootprint(scene: CameraScene) {
   return { points, x: 0.5 + eye[0] / extent, y: 0.5 + eye[2] / extent, outside: extent > span, yaw }
 }
 
-// Only a shot’s initial values cross boards. Edits after insertion affect the new pair.
-export function stageShots(project: Project) {
+// 跨画布只复制镜头初值，插入后的编辑作用于新建的关联对象。
+/**
+ * 收集工程画布中可复用的场景镜头。
+ * @example stageShots(project)
+ */
+export const stageShots = (project: Project) => {
   const shots: { value: string; label: string; scene: CameraScene }[] = []
   const boards = allBoards(project)
   const plans = new Map(
@@ -80,10 +101,14 @@ export function stageShots(project: Project) {
   for (const board of boards) {
     let number = 0
     for (const item of board.items) {
-      if (item.kind !== 'camera' || !item.blocking) continue
+      if (item.kind !== 'camera' || !item.blocking) {
+        continue
+      }
       const link = item.blocking
       const layout = 'snapshot' in link ? link.snapshot : plans.get(link.sourceCardId)
-      if (!layout?.stage) continue
+      if (!layout?.stage) {
+        continue
+      }
       number++
       shots.push({
         value: item.id,
@@ -95,20 +120,23 @@ export function stageShots(project: Project) {
   return shots
 }
 
-// Pin an auto-fitted shot to its current optical centre before the cast moves.
-// Clone the blocking data through its schema to leave reactive and mesh data behind.
-export function copyShot(scene: CameraScene) {
+// 人物移动前先固定自动取景镜头的当前光心。按结构复制站位数据，排除响应式对象和网格数据。
+const copyShot = (scene: CameraScene) => {
   return {
     layout: blockingLayoutSchema.parse(scene),
     lens: lensSchema.parse(scene.lens.fixed ? scene.lens : toggleFixedLens(scene)),
   }
 }
 
-export function continuedShot(
+/**
+ * 结合来源节点和前一站位创建衔接镜头。
+ * @example const next = continuedShot(project, boardId, source)
+ */
+export const continuedShot = (
   project: Project,
   boardId: string | undefined,
   source: BlockingCard | CameraCard,
-) {
+) => {
   const board = findCanvasBoard(project, boardId)
   if (!board) return
   const id =
@@ -118,7 +146,9 @@ export function continuedShot(
   const previous = source.kind === 'blocking' ? source : board.items.find((item) => item.id === id)
   if (previous?.kind !== 'blocking') return
   const cameras = source.kind === 'camera' ? [source] : linkedStageCameras(project, boardId, id)
-  if (cameras.length > 1) throw new Error('有多个取景，请在想沿用的 3D 镜头上点「接下一格」')
+  if (cameras.length > 1) {
+    throw new UserIssue('有多个取景，请在想沿用的 3D 镜头上点「接下一格」')
+  }
   const camera = cameras[0]
   if (!camera) return
   return {
@@ -132,9 +162,15 @@ export function continuedShot(
   }
 }
 
-export function stageStart(model: StageModel, scene?: CameraScene) {
+/**
+ * 为灰模创建初始站位，复用已有镜头时校验场景标识。
+ * @example const start = stageStart(model)
+ */
+export const stageStart = (model: StageModel, scene?: CameraScene) => {
   if (scene) {
-    if (scene.stage?.modelId !== model.id) throw new Error('此镜头已换用其他场景')
+    if (scene.stage?.modelId !== model.id) {
+      throw new UserIssue('此镜头已换用其他场景')
+    }
     return copyShot(scene)
   }
   const stage = placeStage(model)

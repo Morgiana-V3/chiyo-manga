@@ -1,19 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyAction } from '../src/shared/actions'
+
+import { applyAction } from '@/shared/actions'
 import {
   actionSchema,
   createProject,
   projectSchema,
   validateProject,
   type Project,
-} from '../src/shared/model'
+} from '@/shared/model'
 
-function apply(project: Project, action: unknown) {
-  return applyAction(project, actionSchema.parse(action))
+const apply = (project: Project, action: unknown) => {
+  return applyAction({ input: project, action: actionSchema.parse(action) })
 }
-function createGroup(x = 0, id = randomUUID(), memberIds: string[] = []) {
+const createGroup = (x = 0, id = randomUUID(), memberIds: string[] = []) => {
   return {
     type: 'board.group',
     edit: {
@@ -22,10 +23,10 @@ function createGroup(x = 0, id = randomUUID(), memberIds: string[] = []) {
     },
   }
 }
-function text(x: number, y = 40, width = 100) {
+const text = (x: number, y = 40, width = 100) => {
   return { kind: 'text', id: randomUUID(), text: '文字', x, y, width, height: 100, z: 0 }
 }
-function add(project: Project, item: ReturnType<typeof text>) {
+const add = (project: Project, item: ReturnType<typeof text>) => {
   return apply(project, { type: 'board.item.add', item })
 }
 test('拖入按中心点命中，批量拖入使用同一份边界，拖出保留空分组', () => {

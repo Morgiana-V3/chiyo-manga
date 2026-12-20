@@ -1,28 +1,21 @@
-import { z } from 'zod'
-import type { Project, Page, Layer } from './model'
-import { artworkLayers, isLayerVisible, orderedLayers } from './layers'
-import type { Point } from './panel-geometry'
+/** 按书稿读序列出可见画格，用前后镜头的两对标记点计算对齐变换。 */
+import type { Project, Page, Layer } from '@/shared/schema/project'
 
-const position = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])
-const pair = z.tuple([position, position])
-export const continuitySchema = z.object({
-  sourcePageId: z.string().uuid(),
-  sourceId: z.string().uuid(),
-  sourcePoints: pair,
-  targetPoints: pair,
-  sourceHash: z.string().regex(/^[a-f0-9]{64}$/),
-  targetHash: z.string().regex(/^[a-f0-9]{64}$/),
-  view: z.enum(['sample-art', 'sample-final']),
-  note: z.string().trim().min(1).max(1000),
-})
-export type ContinuityReview = z.infer<typeof continuitySchema>
+import type { Point } from './polygon'
+import { artworkLayers, isLayerVisible, orderedLayers } from './layers'
+
 export type Markers = [Point, Point]
-export interface Shot {
+type Shot = {
   page: Page
   panel: Layer
   label: string
 }
-export function readingShots(project: Project): Shot[] {
+
+/**
+ * 按书稿阅读顺序列出可见画格镜头。
+ * @example readingShots(project)
+ */
+export const readingShots = (project: Project): Shot[] => {
   return project.pages.flatMap((page, i) => {
     const layers = artworkLayers(page.layers, 'final')
     const panels = orderedLayers(layers).filter((l) => {
@@ -31,8 +24,9 @@ export function readingShots(project: Project): Shot[] {
         let ancestor: Layer | undefined = l;
         ancestor;
         ancestor = layers.find((p) => p.id === ancestor?.folderId)
-      )
+      ) {
         if (ancestor.opacity === 0) return false
+      }
       return true
     })
     return panels
@@ -41,13 +35,22 @@ export function readingShots(project: Project): Shot[] {
   })
 }
 
-// A two-point similarity transform retains the drawing's proportions and handedness.
-export function alignShots(
-  source: Markers,
-  target: Markers,
-  from: { width: number; height: number },
-  to: { width: number; height: number },
-) {
+// 两点确定的相似变换可以保留原图比例与左右朝向。
+/**
+ * 按两张画面中的对应标记点计算对齐变换矩阵。
+ * @example alignShots({ source, target, from, to })
+ */
+export const alignShots = ({
+  source,
+  target,
+  from,
+  to,
+}: {
+  source: Markers
+  target: Markers
+  from: { width: number; height: number }
+  to: { width: number; height: number }
+}) => {
   const pixels = (points: Markers, box: { width: number; height: number }) =>
     points.map(([x, y]) => [x * box.width, y * box.height])
   const [p, q] = pixels(source, from)
@@ -62,3 +65,5 @@ export function alignShots(
   const b = (u * y - v * x) / length
   return [a, b, -b, a, r[0] - a * p[0] + b * p[1], r[1] - b * p[0] - a * p[1]]
 }
+
+export { type ContinuityReview } from '@/shared/schema/layer-effects'

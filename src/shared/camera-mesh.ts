@@ -1,40 +1,65 @@
+/** 把场景模型、人物和道具转换为镜头投影所需的网格。 */
+import type { BlockingActor, BlockingLayout } from '@/shared/schema/blocking'
+import type { Vec3 } from '@/shared/schema/camera'
+
 import { actorHeading, subjectColor } from './scene-orientation'
-import type { BlockingActor, BlockingLayout } from './scene-blocking'
-import { radians, stageMetres, worldPoint, type Vec3 } from './camera-stage'
+import { radians, stageMetres, worldPoint } from './camera-stage'
 import { placedStage, stageSurface } from './stage-model'
 
-// Use the floor plan's anonymous silhouettes and stable colours, even in
-// close-ups. A positive surface id is a person, a negative id is a prop.
-export type CameraMesh = { points: Vec3[]; indices: number[]; ids: number[]; colors: number[] }
+// 特写仍沿用站位图的匿名轮廓和稳定色标。正的表面编号表示人物，负值表示道具。
+export type CameraMesh = {
+  /** 按三维场景坐标排列的顶点。 */
+  points: Vec3[]
+  /** 每三个顶点下标组成一个三角面。 */
+  indices: number[]
+  /** 各三角面所属的场景对象编号。 */
+  ids: number[]
+  /** 与三角面一一对应的 RGB 整数颜色。 */
+  colors: number[]
+}
 type Section = [y: number, width: number, depth: number, x?: number, z?: number]
 
-function quad(
-  mesh: CameraMesh,
-  id: number,
-  color: number,
-  a: number,
-  b: number,
-  c: number,
-  d: number,
-) {
+const quad = ({
+  mesh,
+  id,
+  color,
+  a,
+  b,
+  c,
+  d,
+}: {
+  mesh: CameraMesh
+  id: number
+  color: number
+  a: number
+  b: number
+  c: number
+  d: number
+}) => {
   mesh.indices.push(a, b, c, a, c, d)
   mesh.ids.push(id, id)
   mesh.colors.push(color, color)
 }
 
-function silhouette(
-  mesh: CameraMesh,
-  actor: BlockingActor,
-  heading: number,
-  span: number,
-  guides: boolean,
-) {
+const silhouette = ({
+  mesh,
+  actor,
+  heading,
+  span,
+  isGuides,
+}: {
+  mesh: CameraMesh
+  actor: BlockingActor
+  heading: number
+  span: number
+  isGuides: boolean
+}) => {
   const [originX, , originZ] = worldPoint(actor, 0, span)
   const sin = Math.sin((heading - 180) * radians)
   const cos = Math.cos((heading - 180) * radians)
   const fill = parseInt(subjectColor(actor.slot - 1).slice(1), 16)
-  // Join horizontal elliptical rings. The nose and toes point towards local +Z.
-  function shape(sections: Section[], steps = 10, color = fill) {
+  // 连接横向椭圆截面，鼻尖和脚尖朝局部坐标的正 Z 方向。
+  const shape = (sections: Section[], steps = 10, color = fill) => {
     const base = mesh.points.length
     for (const [row, [y, width, depth, x = 0, z = 0]] of sections.entries()) {
       for (let index = 0; index < steps; index++) {
@@ -46,7 +71,7 @@ function silhouette(
           const start = base + (row - 1) * steps
           const here = start + index
           const next = start + ((index + 1) % steps)
-          quad(mesh, actor.slot, color, here, next, next + steps, here + steps)
+          quad({ mesh, id: actor.slot, color, a: here, b: next, c: next + steps, d: here + steps })
         }
       }
     }
@@ -102,15 +127,14 @@ function silhouette(
     head.push([1.58 + 0.14 * Math.sin(angle), 0.113 * radius, 0.117 * radius])
   }
   shape(head, 20)
-  if (guides) {
-    // Project two construction lines on the front half of the head. The
-    // depth buffer hides the far side and any parts behind other actors.
-    for (const vertical of [false, true]) {
+  if (isGuides) {
+    // 头部前半面投影两条结构线。背面和被其他人物挡住的部分由深度缓冲遮去。
+    for (const isVertical of [false, true]) {
       for (let i = 0; i <= 32; i++) {
         const angle = (i / 32 - 0.5) * Math.PI
         for (const offset of [-0.012, 0.012]) {
-          const longitude = vertical ? offset : angle
-          const latitude = vertical ? angle : offset
+          const longitude = isVertical ? offset : angle
+          const latitude = isVertical ? angle : offset
           const px = 0.114 * Math.sin(longitude) * Math.cos(latitude)
           const pz = 0.118 * Math.cos(longitude) * Math.cos(latitude)
           mesh.points.push([
@@ -121,7 +145,15 @@ function silhouette(
         }
         if (i > 0) {
           const end = mesh.points.length
-          quad(mesh, actor.slot, 0x645e70, end - 4, end - 3, end - 1, end - 2)
+          quad({
+            mesh,
+            id: actor.slot,
+            color: 0x645e70,
+            a: end - 4,
+            b: end - 3,
+            c: end - 1,
+            d: end - 2,
+          })
         }
       }
     }
@@ -129,14 +161,14 @@ function silhouette(
   shape(
     [
       [1.54, 0, 0, 0, 0.106],
-      [1.554, 0.022, guides ? 0.019 : 0.041, 0, 0.112],
+      [1.554, 0.022, isGuides ? 0.019 : 0.041, 0, 0.112],
       [1.6, 0, 0, 0, 0.108],
     ],
     8,
   )
 }
 
-function box(mesh: CameraMesh, id: number, from: Vec3, to: Vec3) {
+const box = ({ mesh, id, from, to }: { mesh: CameraMesh; id: number; from: Vec3; to: Vec3 }) => {
   for (const axis of [0, 1, 2]) {
     const a = (axis + 1) % 3
     const b = (axis + 2) % 3
@@ -155,17 +187,19 @@ function box(mesh: CameraMesh, id: number, from: Vec3, to: Vec3) {
         mesh.points.push(position)
       }
       const color = [0x896640, 0xbe9666, 0x775937][axis]
-      quad(mesh, -id, color, start, start + 1, start + 2, start + 3)
+      quad({ mesh, id: -id, color, a: start, b: start + 1, c: start + 2, d: start + 3 })
     }
   }
 }
 
-function scenery(mesh: CameraMesh, layout: BlockingLayout) {
+const scenery = (mesh: CameraMesh, layout: BlockingLayout) => {
   const set = placedStage(layout)
   if (!set) return
   const { points, indices } = set
   const start = mesh.points.length
-  for (const p of points) mesh.points.push(p)
+  for (const p of points) {
+    mesh.points.push(p)
+  }
   for (let i = 0; i < indices.length; i += 3) {
     const a = points[indices[i]]
     const b = points[indices[i + 1]]
@@ -180,9 +214,10 @@ function scenery(mesh: CameraMesh, layout: BlockingLayout) {
     const ny = z * u - x * w
     const nz = x * v - y * u
     const magnitude = Math.hypot(nx, ny, nz)
-    if (!magnitude) continue
-    // A single neutral, world-space clay light. Turning the camera does not
-    // move it or change the value of a facade.
+    if (!magnitude) {
+      continue
+    }
+    // 中性的灰模光源固定在世界坐标，转动镜头时墙面亮度应保持稳定。
     const shade = Math.round(151 + (ny * 66 + nz * 35 - nx * 38) / magnitude)
     mesh.indices.push(start + indices[i], start + indices[i + 1], start + indices[i + 2])
     mesh.ids.push(stageSurface)
@@ -190,21 +225,31 @@ function scenery(mesh: CameraMesh, layout: BlockingLayout) {
   }
 }
 
-export function stageMesh(layout: BlockingLayout, { faceGuides = false } = {}) {
+/**
+ * 将场景、障碍物和人物转换为三维网格，可选择添加脸部朝向辅助线。
+ * @example stageMesh(layout, { faceGuides: true })
+ */
+export const stageMesh = (layout: BlockingLayout, { faceGuides: isFaceGuides = false } = {}) => {
   const mesh: CameraMesh = { points: [], indices: [], ids: [], colors: [] }
   const span = layout.stage?.span ?? stageMetres
   scenery(mesh, layout)
   for (const actor of layout.lens?.backgroundOnly ? [] : layout.actors) {
-    silhouette(mesh, actor, actorHeading(actor, layout.actors), span, faceGuides)
+    silhouette({
+      mesh,
+      actor,
+      heading: actorHeading(actor, layout.actors),
+      span,
+      isGuides: isFaceGuides,
+    })
   }
   for (const prop of layout.obstacles ?? []) {
     const [x, , z] = worldPoint(prop, 0, span)
-    box(
+    box({
       mesh,
-      prop.id,
-      [x, 0, z],
-      [x + prop.width * span, prop.heightCm / 100, z + prop.height * span],
-    )
+      id: prop.id,
+      from: [x, 0, z],
+      to: [x + prop.width * span, prop.heightCm / 100, z + prop.height * span],
+    })
   }
   return mesh
 }

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applyAction } from '../src/shared/actions'
-import { createProject, makeLayer, projectSchema } from '../src/shared/model'
-import { layoutText } from '../src/shared/text-layout'
-import { annotationHitPanel } from '../src/shared/annotations'
-import { visiblePrintLayers } from '../src/shared/layers'
-import { sharedGutters } from '../src/shared/shared-gutter'
-import { panelGuides } from '../src/renderer/src/board/panel-drawing'
-import { inkPanel } from './fixtures/paper-ink'
+
+import { applyAction } from '@/shared/actions'
+import { createProject, makeLayer, projectSchema } from '@/shared/model'
+import { layoutText } from '@/shared/text-layout'
+import { annotationHitPanel } from '@/shared/annotations'
+import { visiblePrintLayers } from '@/shared/layers'
+import { sharedGutters } from '@/shared/shared-gutter'
+import { panelGuides } from '@/renderer/src/service/panel-drawing'
 import {
   attachLettering,
   letteringAction,
@@ -15,7 +15,9 @@ import {
   letteringTargets,
   startLetteringLayer,
   type LetteringEdit,
-} from '../src/renderer/src/board/page-lettering'
+} from '@/renderer/src/service/page-lettering'
+
+import { inkPanel } from './fixtures/paper-ink'
 
 test('绘制气泡支持反向拖动、竖排点放与边缘约束，完整落在格内才跟随漫画格', () => {
   const paper = createProject().pages[0]
@@ -24,10 +26,10 @@ test('绘制气泡支持反向拖动、竖排点放与边缘约束，完整落�
   const layer = startLetteringLayer('balloon', paper, [300, 180])
   assert.equal(layer.text, '')
   assert.equal(attachLettering(paper, layer).parentId, panel.id)
-  const box = letteringBox(paper, layer, [420, 480], [100, 200])
+  const box = letteringBox({ paper, layer, start: [420, 480], end: [100, 200] })
   assert.deepEqual(box, { x: 100, y: 200, width: 320, height: 280 })
   assert.equal(attachLettering(paper, { ...layer, ...box }).parentId, undefined)
-  const edge = letteringBox(paper, { ...layer, vertical: true }, [1199, 1799])
+  const edge = letteringBox({ paper, layer: { ...layer, vertical: true }, start: [1199, 1799] })
   assert.ok(edge.height > edge.width && edge.x + edge.width <= paper.width)
   assert.ok(edge.y + edge.height * 1.3 <= paper.height)
   panel.locked = true
@@ -49,8 +51,8 @@ test('叠在正稿上的草稿、嵌套草稿与透明格不抢占排字、落�
   const placed = attachLettering(page, layer)
   assert.equal(placed.parentId, back.id)
   assert.equal(inkPanel(page, [300, 180]).id, back.id)
-  assert.equal(annotationHitPanel(page, 300, 180)?.panel.id, back.id)
-  assert.equal(annotationHitPanel(page, 300, 180, null), null)
+  assert.equal(annotationHitPanel({ page, pageX: 300, pageY: 180 })?.panel.id, back.id)
+  assert.equal(annotationHitPanel({ page, pageX: 300, pageY: 180, panelId: null }), null)
   assert.ok(!panelGuides(page, 10).x.some((x) => [17, 31, 49].includes(x)))
   assert.deepEqual(
     sharedGutters(page.layers).map((g) => [g.before, g.after]),
@@ -62,8 +64,11 @@ test('叠在正稿上的草稿、嵌套草稿与透明格不抢占排字、落�
     [back.id, side.id, layer.id],
   )
   folder.draft = false
-  assert.equal(annotationHitPanel(page, 300, 180)?.panel.id, front.id)
-  assert.deepEqual(annotationHitPanel(page, 300, 180, back.id)?.local, [0.5, 1 / 3])
+  assert.equal(annotationHitPanel({ page, pageX: 300, pageY: 180 })?.panel.id, front.id)
+  assert.deepEqual(annotationHitPanel({ page, pageX: 300, pageY: 180, panelId: back.id })?.local, [
+    0.5,
+    1 / 3,
+  ])
   folder.draft = true
   back.draft = true
   assert.equal(attachLettering(page, layer).parentId, undefined)
@@ -88,7 +93,7 @@ test('新建和排字一次提交，连体气泡按读序编辑，跳过隐藏�
   }
   const action = letteringAction(paper, draft)
   assert.ok(action && action.type === 'layer.add')
-  const result = applyAction(project, action)
+  const result = applyAction({ input: project, action })
   const page = result.pages[0]
   assert.equal(paper.layers.length, 0)
   assert.equal(page.layers.length, 1)
@@ -116,7 +121,7 @@ test('新建和排字一次提交，连体气泡按读序编辑，跳过隐藏�
   assert.equal(letteringAction(page, { ...change, text: '接着说' }), undefined)
   const edit = letteringAction(page, { ...change, text: '最后' })
   assert.ok(edit && edit.type === 'layer.update')
-  const updated = applyAction(result, edit).pages[0]
+  const updated = applyAction({ input: result, action: edit }).pages[0]
   assert.equal(updated.layers[0].text, '中间')
   assert.equal(updated.layers[0].lobes?.[0].text, '最后')
   assert.equal(updated.layers[0].lobes?.[1].text, '等等')
@@ -133,8 +138,8 @@ test('均衡换行不改旧稿、手动换行、标点组、纵中横或注音',
     width: 60,
     height: 150,
   })
-  assert.deepEqual(layoutText(layer).extents, [60, 10, 20, 0, 20])
-  const balanced = layoutText({ ...layer, balanceDialogue: true })
+  assert.deepEqual(layoutText({ layer }).extents, [60, 10, 20, 0, 20])
+  const balanced = layoutText({ layer: { ...layer, balanceDialogue: true } })
   assert.deepEqual(balanced.extents, [40, 30, 20, 0, 20])
   const vertical = {
     ...layer,
@@ -146,7 +151,7 @@ test('均衡换行不改旧稿、手动换行、标点组、纵中横或注音',
     verticalRuby: true,
     text: '第12话｜春天《はる》来了。',
   }
-  const layout = layoutText(vertical)
+  const layout = layoutText({ layer: vertical })
   assert.equal(layout.overflow, false)
   assert.ok(layout.columnTop > layout.top)
   assert.equal(
@@ -161,8 +166,8 @@ test('均衡换行不改旧稿、手动换行、标点组、纵中横或注音',
   assert.ok(layout.lines.flat().some((unit) => unit.kind === 'combined'))
   for (const length of [1, 8, 17, 53, 120]) {
     const source = { ...vertical, text: '甲乙，丙丁。'.repeat(length) }
-    const plain = layoutText({ ...source, balanceDialogue: false })
-    const even = layoutText(source)
+    const plain = layoutText({ layer: { ...source, balanceDialogue: false } })
+    const even = layoutText({ layer: source })
     assert.equal(even.size, plain.size)
     assert.equal(even.lines.length, plain.lines.length)
     assert.equal(even.overflow, plain.overflow)

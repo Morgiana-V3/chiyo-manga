@@ -1,54 +1,23 @@
-import { z } from 'zod'
-import type { BlockingActor, BlockingLayout } from './scene-blocking'
+/** 构造镜头场景和初始机位，统一空间单位、取景参数与相机方向的换算。 */
+import type { BlockingActor, BlockingLayout } from '@/shared/schema/blocking'
+import {
+  type Lens,
+  type CameraSetup,
+  type Vec3,
+  cameraRatios,
+  cameraEdges,
+} from '@/shared/schema/camera'
 
-export const cameraEdges = {
-  bottom: { label: '下方', angle: 0 },
-  left: { label: '左侧', angle: 90 },
-  top: { label: '上方', angle: 180 },
-  right: { label: '右侧', angle: 270 },
-} as const
-
-export const cameraSetups = {
-  dialogue: '相向',
-  single: '单人',
-  parallel: '并肩',
-  depth: '前后',
+export type CameraScene = BlockingLayout & {
+  /** 决定画幅、视角与机位的镜头设置。 */
+  lens: Lens
 }
-export const cameraSetupSchema = z.enum(['dialogue', 'single', 'parallel', 'depth'])
-export type CameraSetup = z.infer<typeof cameraSetupSchema>
-export const cameraRatios = { '16:9': 16 / 9, '4:3': 4 / 3, '1:1': 1, '3:4': 3 / 4, '9:16': 9 / 16 }
-export const cameraScales = { full: '全身', medium: '半身', close: '近景' }
-export const cameraAngles = [
-  { label: '仰拍', pitch: -12 },
-  { label: '平视', pitch: 0 },
-  { label: '俯拍', pitch: 35 },
-  { label: '顶拍', pitch: 90 },
-]
-export const lensSchema = z.strictObject({
-  // While fixed, yaw is absolute and the optical centre stays in world metres.
-  fixed: z
-    .strictObject({
-      x: z.number().min(-10000).max(10000),
-      y: z.number().min(0.01).max(10000),
-      z: z.number().min(-10000).max(10000),
-    })
-    .optional(),
-  backgroundOnly: z.boolean().optional(),
-  yaw: z.number().min(-180).max(180),
-  pitch: z.number().min(-60).max(90),
-  roll: z.number().min(-45).max(45),
-  focalMm: z.number().int().min(16).max(120),
-  ratio: z.enum(['16:9', '4:3', '1:1', '3:4', '9:16']),
-  scale: z.enum(['full', 'medium', 'close']),
-  focus: z.number().int().min(1).max(22).optional(),
-  zoom: z.number().min(0.25).max(5),
-  panX: z.number().min(-0.75).max(0.75),
-  panY: z.number().min(-0.75).max(0.75),
-})
-export type Lens = z.infer<typeof lensSchema>
-export type CameraScene = BlockingLayout & { lens: Lens }
 
-export function initialLens(): Lens {
+/**
+ * 生成新建镜头的默认参数。
+ * @example initialLens()
+ */
+export const initialLens = (): Lens => {
   return {
     yaw: 0,
     pitch: 0,
@@ -62,7 +31,11 @@ export function initialLens(): Lens {
   }
 }
 
-export function cameraSetup(setup: CameraSetup): BlockingLayout {
+/**
+ * 从预设生成相机位置和初始人物站位。
+ * @example cameraSetup(setup)
+ */
+export const cameraSetup = (setup: CameraSetup): BlockingLayout => {
   const left = { slot: 1, name: '角色 1', x: 0.38, y: 0.5, heading: 180 }
   const right = { slot: 2, name: '角色 2', x: 0.62, y: 0.5, heading: 180 }
   const camera = 'bottom'
@@ -96,14 +69,22 @@ export function cameraSetup(setup: CameraSetup): BlockingLayout {
   }
 }
 
-export function cameraAngle(pitch: number) {
+/**
+ * 按俯仰角度判断镜头属于顶拍、俯拍、平视还是仰拍。
+ * @example cameraAngle(45)
+ */
+export const cameraAngle = (pitch: number) => {
   if (pitch > 78) return '顶拍'
   if (pitch > 2) return '俯拍'
   if (pitch < -2) return '仰拍'
   return '平视'
 }
 
-export function cameraOutput(ratio: Lens['ratio']) {
+/**
+ * 按镜头比例选择 V5 分辨率和 GPT 画幅。
+ * @example cameraOutput('3:4')
+ */
+export const cameraOutput = (ratio: Lens['ratio']) => {
   const [width, height] = {
     '16:9': [1344, 768],
     '4:3': [1152, 896],
@@ -112,40 +93,51 @@ export function cameraOutput(ratio: Lens['ratio']) {
     '9:16': [768, 1344],
   }[ratio]
   let gpt: '1024x1024' | '1536x1024' | '1024x1536' = '1024x1024'
-  if (width > height) gpt = '1536x1024'
-  if (width < height) gpt = '1024x1536'
+  if (width > height) {
+    gpt = '1536x1024'
+  }
+  if (width < height) {
+    gpt = '1024x1536'
+  }
   return { resolution: { width, height }, gpt }
 }
 
-export function wrapYaw(angle: number) {
+/**
+ * 将水平角归一到 [-180°, 180°) 区间。
+ * @example wrapYaw(270)
+ */
+export const wrapYaw = (angle: number) => {
   return (((angle % 360) + 540) % 360) - 180
 }
 
-// Plan x grows rightwards and y towards the bottom edge. In the stage's
-// right-handed metric space that becomes X,Z. Y is height above the floor.
+// 平面图向右和向下分别对应右手场景坐标系的 X 和 Z 轴，Y 轴表示离地高度，单位为米。
 export const stageMetres = 6
-export const figureMetres = 1.72
+const figureMetres = 1.72
 export const radians = Math.PI / 180
-export type Vec3 = [number, number, number]
-export function worldPoint(
+
+/**
+ * 按场景跨度把归一化站位和以米计的高度转换为三维世界坐标。
+ * @example worldPoint({ x: 0.5, y: 0.5 }, 1.6)
+ */
+export const worldPoint = (
   point: Pick<BlockingActor, 'x' | 'y'>,
   height = 0,
   span: number = stageMetres,
-): Vec3 {
+): Vec3 => {
   return [(point.x - 0.5) * span, height, (point.y - 0.5) * span]
 }
 
-function difference(a: Vec3, b: Vec3): Vec3 {
+const difference = (a: Vec3, b: Vec3): Vec3 => {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-function combine(a: Vec3, b: Vec3, amount: number): Vec3 {
+const combine = (a: Vec3, b: Vec3, amount: number): Vec3 => {
   return [a[0] + b[0] * amount, a[1] + b[1] * amount, a[2] + b[2] * amount]
 }
-function dot(a: Vec3, b: Vec3) {
+const dot = (a: Vec3, b: Vec3) => {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-function viewAxes(yaw: number, pitch: number, roll: number) {
+const viewAxes = (yaw: number, pitch: number, roll: number) => {
   const sin = Math.sin(yaw * radians)
   const cos = Math.cos(yaw * radians)
   const upTilt = Math.sin(pitch * radians)
@@ -164,12 +156,15 @@ function viewAxes(yaw: number, pitch: number, roll: number) {
   return { forward, right, up }
 }
 
-// Fit the chosen portion of each subject inside the safe area, taking
-// perspective into account. Changing focal length keeps the chosen shot size.
-export function cameraView(
+// 考虑透视后让选定的人物部位留在安全区内，调整焦距时保持指定景别。
+/**
+ * 根据相机、角色和镜头参数计算观察视角及投影比例。
+ * @example cameraView({ actors, obstacles, camera, lens, stage }, ratio)
+ */
+export const cameraView = (
   { actors, obstacles, camera, lens, stage }: CameraScene,
   ratio = cameraRatios[lens.ratio],
-) {
+) => {
   const focus = actors.find((actor) => actor.slot === lens.focus)
   const subjects = focus ? [focus] : actors
   const yaw = lens.fixed ? lens.yaw : wrapYaw(lens.yaw + cameraEdges[camera].angle)
@@ -192,12 +187,14 @@ export function cameraView(
   const fx = lens.focalMm / (36 * Math.min(1, ratio))
   const fy = fx * ratio
   let fit = 0.3
-  function include(point: Vec3) {
+  const include = (point: Vec3) => {
     const corner = difference(point, pivot)
     const reach = Math.max(Math.abs(dot(corner, right)) * fx, Math.abs(dot(corner, up)) * fy)
     fit = Math.max(fit, reach / 0.435 - dot(corner, forward))
   }
-  for (const corner of corners) include(corner)
+  for (const corner of corners) {
+    include(corner)
+  }
   const radius = lens.scale === 'close' ? 0.14 : 0.25
   for (const [x, , z] of marks) {
     for (const y of [bottom, figureMetres]) {
@@ -208,8 +205,7 @@ export function cameraView(
       }
     }
   }
-  // A steeper low angle has to be photographed from closer in. Keep the
-  // camera above the floor even when orbiting towards a subject's feet.
+  // 更陡的仰拍需要更近的拍摄距离，镜头绕向脚部时仍须保持在地面以上。
   const limit = forward[1] > 0 ? (pivot[1] - 0.06) / forward[1] : Infinity
   const distance = Math.min(Math.max(fit / lens.zoom, 0.28), limit)
   const eye: Vec3 = lens.fixed
@@ -217,11 +213,11 @@ export function cameraView(
     : combine(pivot, forward, -distance)
   const cx = 0.5 + lens.panX
   const cy = 0.5 + lens.panY
-  function local(point: Vec3): Vec3 {
+  const local = (point: Vec3): Vec3 => {
     const delta = difference(point, eye)
     return [dot(delta, right), dot(delta, up), dot(delta, forward)]
   }
-  function project(point: Vec3) {
+  const project = (point: Vec3) => {
     const [x, y, depth] = local(point)
     if (depth < 0.04) return
     return { x: cx + (fx * x) / depth, y: cy - (fy * y) / depth, depth }
@@ -246,7 +242,11 @@ export function cameraView(
 }
 export type CameraView = ReturnType<typeof cameraView>
 
-export function toggleFixedLens(scene: CameraScene): Lens {
+/**
+ * 切换固定机位并换算镜头方向，保持取景连续。
+ * @example toggleFixedLens(scene)
+ */
+export const toggleFixedLens = (scene: CameraScene): Lens => {
   const { lens, camera } = scene
   if (lens.fixed)
     return { ...lens, fixed: undefined, yaw: wrapYaw(lens.yaw - cameraEdges[camera].angle) }
@@ -257,7 +257,11 @@ export function toggleFixedLens(scene: CameraScene): Lens {
   return { ...lens, fixed: { x, y, z }, yaw }
 }
 
-export function locationLens(span: number, edge: BlockingLayout['camera'] = 'bottom'): Lens {
+/**
+ * 根据场地跨度和相机位置生成场景镜头参数。
+ * @example locationLens(span, edge)
+ */
+export const locationLens = (span: number, edge: BlockingLayout['camera'] = 'bottom'): Lens => {
   const angle = cameraEdges[edge].angle
   const rad = angle * radians
   const x = -0.16 * span
@@ -275,19 +279,32 @@ export function locationLens(span: number, edge: BlockingLayout['camera'] = 'bot
   }
 }
 
-export function planLens(layout: BlockingLayout) {
+/**
+ * 为站位图选择初始镜头，有场景时按场地大小适配。
+ * @example planLens(layout)
+ */
+export const planLens = (layout: BlockingLayout) => {
   return layout.stage ? locationLens(layout.stage.span, layout.camera) : initialLens()
 }
 
-// Keep both reverse shots on the same side of the line of action. Offset the
-// foreground shoulder towards the edge, then aim at the other person's eyes.
-export function shoulderShot(scene: CameraScene, reverse: boolean): Lens | undefined {
+// 正反打的两个机位都在动作轴同侧，前景肩膀靠近画边，视线对准对方眼睛。
+/**
+ * 根据双人站位生成过肩或反打镜头，站位不满足条件时返回 undefined。
+ * @example const lens = shoulderShot({ scene, isReversed: true })
+ */
+export const shoulderShot = ({
+  scene,
+  isReversed,
+}: {
+  scene: CameraScene
+  isReversed: boolean
+}): Lens | undefined => {
   if (scene.actors.length !== 2) return
-  const near = scene.actors[reverse ? 1 : 0]
-  const far = scene.actors[reverse ? 0 : 1]
+  const near = scene.actors[isReversed ? 1 : 0]
+  const far = scene.actors[isReversed ? 0 : 1]
   const gap = Math.hypot(near.x - far.x, near.y - far.y) * (scene.stage?.span ?? stageMetres)
   if (gap < 0.4) return
-  const side = reverse ? -1 : 1
+  const side = isReversed ? -1 : 1
   const heading = Math.atan2(far.x - near.x, near.y - far.y) / radians
   const lens: Lens = {
     ...initialLens(),
@@ -308,3 +325,14 @@ export function shoulderShot(scene: CameraScene, reverse: boolean): Lens | undef
     Math.cos((heading - view.yaw) * radians) * gap + (Math.abs(offset) * view.fx) / 0.49
   return { ...lens, zoom: Math.max(0.25, Math.min(5, view.fit / distance)) }
 }
+
+export {
+  cameraSetups,
+  cameraSetupSchema,
+  type CameraSetup,
+  cameraRatios,
+  cameraScales,
+  cameraAngles,
+  lensSchema,
+  type Lens,
+} from '@/shared/schema/camera'

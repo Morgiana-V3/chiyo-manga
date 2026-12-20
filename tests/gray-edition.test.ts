@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import { encodeBookPage } from '../src/main/book-export'
-import { colorStats, grayPixels, residualCount } from '../src/shared/gray-edition'
-import { createProject } from '../src/shared/model'
+
+import { encodeBookPage } from '@/main/module/export'
+import { colorStats, grayPixels, residualCount } from '@/shared/gray-edition'
+import { createProject } from '@/shared/model'
 
 test('残色统计使用白纸上的可见 RGB，容差只改变计数，灰阶逐值保留', () => {
   const pixels = Uint8ClampedArray.from([
@@ -28,12 +29,12 @@ test('灰度出版真实写出单通道带 DPI 的 PNG，线条、半透明叠�
     .png()
     .toBuffer()
   const pg = { ...createProject().pages[0], width: 4, height: 1, dpi: 350 }
-  const result = await encodeBookPage(
-    'data:image/png;base64,' + input.toString('base64'),
-    pg,
-    0,
-    true,
-  )
+  const result = await encodeBookPage({
+    url: 'data:image/png;base64,' + input.toString('base64'),
+    page: pg,
+    index: 0,
+    isGray: true,
+  })
   const image = sharp(result)
   const { channels, density, space, hasAlpha } = await image.metadata()
   assert.deepEqual([channels, density, space, hasAlpha], [1, 350, 'b-w', false])

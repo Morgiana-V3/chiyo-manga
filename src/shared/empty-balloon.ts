@@ -1,3 +1,4 @@
+/** 定义空白气泡参考的形态与参数，将可选气泡要求转成生图说明。 */
 import { z } from 'zod'
 
 export const emptyBalloonTypes = {
@@ -40,11 +41,18 @@ export const emptyBalloonTypes = {
 } as const
 type Kind = keyof typeof emptyBalloonTypes
 export const emptyBalloonSchema = z.object({
+  /** 需要在画面中预留的空白气泡样式。 */
   kind: z.enum(Object.keys(emptyBalloonTypes) as [Kind, ...Kind[]]),
+  /** 气泡预留在画面左侧或右侧。 */
   side: z.enum(['left', 'right']),
 })
 export type EmptyBalloon = z.infer<typeof emptyBalloonSchema>
-export function emptyBalloonInstruction(spec?: EmptyBalloon) {
+
+/**
+ * 根据空白气泡要求生成提示词，未指定时返回空字符串。
+ * @example emptyBalloonInstruction(spec)
+ */
+export const emptyBalloonInstruction = (spec?: EmptyBalloon) => {
   if (!spec) return ''
   const { kind, side } = spec
   const focus =
@@ -64,8 +72,12 @@ export function emptyBalloonInstruction(spec?: EmptyBalloon) {
   ].join(' ')
 }
 
-// Drop only standalone conflicting tags at submission. The draft is unchanged.
-export function balloonNegative(negative: string, spec?: EmptyBalloon) {
+// 只在提交时排除独立出现的冲突标签，保留草稿原文。
+/**
+ * 移除与空白气泡要求冲突的负面提示词，未指定时保留原文。
+ * @example balloonNegative(negative, spec)
+ */
+export const balloonNegative = (negative: string, spec?: EmptyBalloon) => {
   if (!spec) return negative
   const exclude =
     spec.kind === 'aside'

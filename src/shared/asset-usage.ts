@@ -1,7 +1,9 @@
-import { draftLayerIds, isLayerVisible } from './layers'
-import type { Asset, Layer, Project } from './model'
+/** 追踪素材在画布、页面和配方中的使用位置，供定位与清理前检查。 */
+import type { Asset, Layer, Project } from '@/shared/schema/project'
 
-interface Location {
+import { draftLayerIds, isLayerVisible } from './layers'
+
+type Location = {
   kind:
     | '屏内照片'
     | '场景底图'
@@ -18,7 +20,7 @@ interface Location {
   proofId?: string
 }
 
-export interface AssetUsage extends Location {
+type AssetUsage = Location & {
   pageId: string
   pageNumber: number
   pageName: string
@@ -30,14 +32,18 @@ export interface AssetUsage extends Location {
   hidden: boolean
 }
 
-export function assetUsages(project: Project, inspected: Asset): AssetUsage[] {
+/**
+ * 查找素材及同系列素材在工程中的使用位置。
+ * @example assetUsages(project, inspected)
+ */
+export const assetUsages = (project: Project, inspected: Asset): AssetUsage[] => {
   const family = new Map(
     project.assets.filter((a) => a.familyId === inspected.familyId).map((a) => [a.id, a]),
   )
   const result: AssetUsage[] = []
   for (const [index, page] of project.pages.entries()) {
     const drafts = draftLayerIds(page.layers)
-    function add(id: string, location: Location, layer?: Layer) {
+    const add = (id: string, location: Location, layer?: Layer) => {
       const asset = family.get(id)
       if (!asset) return
       result.push({
@@ -54,27 +60,38 @@ export function assetUsages(project: Project, inspected: Asset): AssetUsage[] {
       })
     }
     for (const layer of page.layers) {
-      if (layer.breakoutMask?.matteAssetId)
+      if (layer.breakoutMask?.matteAssetId) {
         add(layer.breakoutMask.matteAssetId, { kind: '破框前景', name: layer.name }, layer)
-      if (layer.screenPhoto)
+      }
+      if (layer.screenPhoto) {
         add(layer.screenPhoto.assetId, { kind: '屏内照片', name: layer.name }, layer)
-      if (layer.sceneCamera)
+      }
+      if (layer.sceneCamera) {
         add(layer.sceneCamera.assetId, { kind: '场景底图', name: layer.name }, layer)
+      }
       if (layer.assetId) {
         let kind: Location['kind'] = '画稿'
-        if (layer.sample) kind = '取样修补'
-        else if (layer.imageMask) kind = '设计贴片'
-        else if (layer.sourceCrop) kind = '局部取景'
+        if (layer.sample) {
+          kind = '取样修补'
+        } else if (layer.imageMask) {
+          kind = '设计贴片'
+        } else if (layer.sourceCrop) {
+          kind = '局部取景'
+        }
         add(layer.assetId, { kind, name: layer.name }, layer)
       }
-      for (const id of new Set(layer.referenceIds))
+      for (const id of new Set(layer.referenceIds)) {
         add(id, { kind: '图层参考', name: layer.name }, layer)
-      for (const region of layer.regions ?? [])
-        for (const id of new Set(region.referenceIds))
+      }
+      for (const region of layer.regions ?? []) {
+        for (const id of new Set(region.referenceIds)) {
           add(id, { kind: '选区参考', name: region.name, regionId: region.id }, layer)
+        }
+      }
     }
-    for (const proof of page.proofs ?? [])
+    for (const proof of page.proofs ?? []) {
       add(proof.referenceId, { kind: '成页核对', name: proof.note, proofId: proof.id })
+    }
   }
   return result
 }

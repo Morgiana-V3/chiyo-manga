@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { makeLayer } from '../src/shared/model'
-import { effectLinePath, lineSettings, toneGradient, toneTile } from '../src/shared/motion-lines'
+
+import { makeLayer } from '@/shared/model'
+import { effectLinePath, lineSettings, toneGradient, toneTile } from '@/shared/motion-lines'
 
 test('速度线按给定角度平行，锥度改变端点宽度，抖动可重复', () => {
   const layer = makeLayer('effect', {

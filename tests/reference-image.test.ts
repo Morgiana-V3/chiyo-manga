@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import { paddedReference, prepareV5Image } from '../src/main/reference-image'
-import { createProject, type Asset, generationInputSchema } from '../src/shared/model'
-import { applyAction } from '../src/shared/actions'
+
+import { paddedReference, prepareV5Image } from '@/main/module/asset'
+import { createProject, type Asset, generationInputSchema } from '@/shared/model'
+import { applyAction } from '@/shared/actions'
 
 test('V5 底图按取景框居中等比裁切，横竖改幅均不挤压主体', async () => {
   const source = Buffer.from(
@@ -38,8 +39,11 @@ test('V5 底图按取景框居中等比裁切，横竖改幅均不挤压主体',
 
 test('先按原图像素取景，再按区块比例补黑边，邻近设定不会进入发送图', async () => {
   const raw = Buffer.alloc(12 * 8 * 3)
-  for (let y = 0; y < 8; y++)
-    for (let x = 0; x < 12; x++) raw[(y * 12 + x) * 3 + (x < 4 ? 1 : 0)] = 255
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 12; x++) {
+      raw[(y * 12 + x) * 3 + (x < 4 ? 1 : 0)] = 255
+    }
+  }
   const png = await sharp(raw, { raw: { width: 12, height: 8, channels: 3 } })
     .png()
     .toBuffer()
@@ -78,7 +82,7 @@ test('修改或删除素材取景后，旧生成记录保留其实际发送时�
   }
   p.assets.push(asset)
   const v = { id: crypto.randomUUID(), name: '玻璃前', left: 10, top: 10, width: 100, height: 80 }
-  const q = applyAction(p, { type: 'asset.view.set', id: asset.id, view: v })
+  const q = applyAction({ input: p, action: { type: 'asset.view.set', id: asset.id, view: v } })
   const input = generationInputSchema.parse({
     prompt: 'plush',
     referenceIds: [asset.id],
@@ -93,12 +97,22 @@ test('修改或删除素材取景后，旧生成记录保留其实际发送时�
     message: '',
     receipt: '',
   })
-  const edited = applyAction(q, { type: 'asset.view.set', id: asset.id, view: { ...v, left: 33 } })
+  const edited = applyAction({
+    input: q,
+    action: { type: 'asset.view.set', id: asset.id, view: { ...v, left: 33 } },
+  })
   assert.equal(edited.assets[0].referenceViews?.[0].left, 33)
-  const removed = applyAction(edited, { type: 'asset.view.remove', id: asset.id, viewId: v.id })
+  const removed = applyAction({
+    input: edited,
+    action: { type: 'asset.view.remove', id: asset.id, viewId: v.id },
+  })
   assert.equal(removed.generations[0].input.referenceCrops?.[0].left, 10)
   assert.throws(
-    () => applyAction(q, { type: 'asset.view.set', id: asset.id, view: { ...v, left: 110 } }),
+    () =>
+      applyAction({
+        input: q,
+        action: { type: 'asset.view.set', id: asset.id, view: { ...v, left: 110 } },
+      }),
     /边界/,
   )
 })

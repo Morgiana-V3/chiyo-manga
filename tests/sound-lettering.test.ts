@@ -1,14 +1,16 @@
-import { makeLayer } from '../src/shared/model'
-import { fitSoundBounds } from '../src/shared/sound-lettering'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+
+import { makeLayer } from '@/shared/model'
 import {
+  fitSoundBounds,
   defaultSoundCurve,
   soundGlyphs,
   soundUnits,
   validSoundText,
   soundCurveSchema,
-} from '../src/shared/sound-lettering'
+} from '@/shared/sound-lettering'
+
 test('拟声字按曲线弧长排版并保留组合字符，缩放容器后仍然对齐端点', () => {
   const curve = defaultSoundCurve()
   curve.points = [

@@ -1,10 +1,18 @@
-import { makeLayer, type Asset, type Layer, type Page, type Project } from './model'
+/** 追踪逐格预演的来源和画格内容，按快照判断底稿与返图能否继续使用。 */
+import type { Asset, Layer, Page, Project } from '@/shared/schema/project'
+
+import type { Point } from './polygon'
+import { UserIssue } from './outcome'
+import { makeLayer } from './model'
 import { draftFrameSchema, type PanelEdit, type DraftFrame } from './draft-schema'
-import type { Point } from './panel-geometry'
 import { isLayerLocked } from './layers'
 import { canvasPanelSource } from './canvas-panel'
 
-export function isReference(project: Project, asset: Asset) {
+/**
+ * 结合素材角色和工程引用情况判断是否为参考素材。
+ * @example isReference(project, asset)
+ */
+export const isReference = (project: Project, asset: Asset) => {
   if (asset.libraryRole) return asset.libraryRole === 'reference'
   if (
     project.generations.some((g) => g.resultAssetId === asset.id) ||
@@ -15,7 +23,12 @@ export function isReference(project: Project, asset: Asset) {
   if (asset.panelSample) return asset.kind !== 'artwork'
   return asset.kind !== 'artwork' && !asset.provenance.startsWith('千代可见画面')
 }
-export function draftFrame(points: Point[], imageId: string): DraftFrame {
+
+/**
+ * 将底稿上的框选坐标取整并生成与原图关联的画格范围。
+ * @example draftFrame(points, imageId)
+ */
+export const draftFrame = (points: Point[], imageId: string): DraftFrame => {
   const xy = points.map(([x, y]) => [Math.round(x), Math.round(y)])
   const left = Math.min(...xy.map((v) => v[0]))
   const top = Math.min(...xy.map((v) => v[1]))
@@ -30,15 +43,27 @@ export function draftFrame(points: Point[], imageId: string): DraftFrame {
     vertices: xy.map(([x, y]) => [(x - left) / width, (y - top) / height]),
   })
 }
-export function panelLayers(
-  asset: Asset,
-  frame: DraftFrame,
-  id: string,
-  order: number,
-  page: Pick<Page, 'width' | 'height'>,
-) {
-  if (frame.left + frame.width > asset.width || frame.top + frame.height > asset.height)
-    throw new Error('画格超出底稿边界')
+
+/**
+ * 根据底稿取景和阅读顺序生成画格及对应图层。
+ * @example panelLayers({ asset, frame, id, order, page })
+ */
+export const panelLayers = ({
+  asset,
+  frame,
+  id,
+  order,
+  page,
+}: {
+  asset: Asset
+  frame: DraftFrame
+  id: string
+  order: number
+  page: Pick<Page, 'width' | 'height'>
+}) => {
+  if (frame.left + frame.width > asset.width || frame.top + frame.height > asset.height) {
+    throw new UserIssue('画格超出底稿边界')
+  }
   const box = {
     x: (frame.left * page.width) / asset.width,
     y: (frame.top * page.height) / asset.height,
@@ -71,7 +96,12 @@ export function panelLayers(
   })
   return [panel, image]
 }
-export function panelSignature(page: Page, panel: Layer) {
+
+/**
+ * 为画格和关联内容生成比对标记，用于识别提交后的变化。
+ * @example panelSignature(page, panel)
+ */
+export const panelSignature = (page: Page, panel: Layer) => {
   return JSON.stringify([
     page.approvedDraft,
     page.width,
@@ -87,22 +117,35 @@ export function panelSignature(page: Page, panel: Layer) {
     panel.vertices,
   ])
 }
-export function editContext(project: Project, request: PanelEdit) {
+
+/**
+ * 核对单格修改请求并解析对应的工程、页面和画格信息。
+ * @example editContext(project, request)
+ */
+export const editContext = (project: Project, request: PanelEdit) => {
   const page = project.pages.find((p) => p.id === request.pageId)
   const panel = page?.layers.find((l) => l.kind === 'panel' && l.id === request.panelId)
-  if (!page || !panel) throw new Error('画页或格框已移除')
-  if (isLayerLocked(page.layers, panel)) throw new Error('画格已锁定')
+  if (!page || !panel) {
+    throw new UserIssue('画页或格框已移除')
+  }
+  if (isLayerLocked(page.layers, panel)) {
+    throw new UserIssue('画格已锁定')
+  }
   const refs = request.referenceIds.map((id) => project.assets.find((a) => a.id === id))
   if (
     new Set(request.referenceIds).size !== refs.length ||
     refs.some((a) => !a || !isReference(project, a))
-  )
-    throw new Error('请从参考素材库选择不同的设定图')
-  if (page.approvedDraft?.styleId && !request.referenceIds.includes(page.approvedDraft.styleId))
-    throw new Error('请保留本页已锚定的画风参考')
+  ) {
+    throw new UserIssue('请从参考素材库选择不同的设定图')
+  }
+  if (page.approvedDraft?.styleId && !request.referenceIds.includes(page.approvedDraft.styleId)) {
+    throw new UserIssue('请保留本页已锚定的画风参考')
+  }
   if (request.source === 'canvas') {
     const { signature, afterId } = canvasPanelSource(page, panel)
-    if (request.signature !== signature) throw new Error('本格墨稿或取景已改变，请重新取景')
+    if (request.signature !== signature) {
+      throw new UserIssue('本格墨稿或取景已改变，请重新取景')
+    }
     return { source: 'canvas' as const, page, panel, afterId }
   }
   const draft = project.assets.find((a) => a.id === request.draftId)
@@ -113,10 +156,14 @@ export function editContext(project: Project, request: PanelEdit) {
     page.approvedDraft?.assetId !== draft.id ||
     page.approvedDraft.sha256 !== draft.sha256 ||
     request.signature !== panelSignature(page, panel)
-  )
-    throw new Error('底稿或分格已改变，请重新选择')
-  if (frame.left + frame.width > draft.width || frame.top + frame.height > draft.height)
-    throw new Error('原图裁切越界')
-  if (!refs.some((a) => a?.kind !== 'style')) throw new Error('请至少选择一份人物或物体参考')
+  ) {
+    throw new UserIssue('底稿或分格已改变，请重新选择')
+  }
+  if (frame.left + frame.width > draft.width || frame.top + frame.height > draft.height) {
+    throw new UserIssue('原图裁切越界')
+  }
+  if (!refs.some((a) => a?.kind !== 'style')) {
+    throw new UserIssue('请至少选择一份人物或物体参考')
+  }
   return { source: 'draft' as const, page, panel, frame }
 }

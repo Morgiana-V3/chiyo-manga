@@ -1,28 +1,15 @@
-import { z } from 'zod'
-import type { Asset, Layer } from './model'
-import { localPoint, type Point, area } from './panel-geometry'
+/** 将画稿取景与蒙版坐标换算为图片像素或 SVG 路径，保留孔洞与反选。 */
+import type { Asset, Layer } from '@/shared/schema/project'
+import type { ImageMask } from '@/shared/schema/region'
 
-const coordinate = z.number().min(0).max(1)
-const polygon = z
-  .array(z.tuple([coordinate, coordinate]))
-  .min(3)
-  .max(512)
-export const maskSchema = z.object({
-  points: polygon,
-  holes: z.array(polygon).max(20).optional(),
-  inverted: z.boolean().optional(),
-})
-export const regionSchema = maskSchema.extend({
-  id: z.string().uuid(),
-  name: z.string().min(1).max(200),
-  kind: z.enum(['character', 'prop', 'background', 'other']),
-  state: z.string().max(1000),
-  notes: z.string().max(5000),
-  referenceIds: z.array(z.string().uuid()).max(30),
-})
-export type Region = z.infer<typeof regionSchema>
-export type ImageMask = z.infer<typeof maskSchema>
-export function imageViewport(layer: Layer, asset: Asset) {
+import type { Point } from './polygon'
+import { localPoint } from './panel-geometry'
+
+/**
+ * 将归一化取景框换算成原图像素范围。
+ * @example imageViewport(layer, asset)
+ */
+export const imageViewport = (layer: Layer, asset: Asset) => {
   const [left, top, right, bottom] = layer.sourceCrop ?? [0, 0, 1, 1]
   return {
     x: left * asset.width,
@@ -31,7 +18,12 @@ export function imageViewport(layer: Layer, asset: Asset) {
     height: (bottom - top) * asset.height,
   }
 }
-export function imagePoint(layer: Layer, asset: Asset, position: Point): Point {
+
+/**
+ * 将页面落点换算到图层所引用的原图中。
+ * @example imagePoint(layer, asset, position)
+ */
+export const imagePoint = (layer: Layer, asset: Asset, position: Point): Point => {
   const local = localPoint(layer, position)
   const view = imageViewport(layer, asset)
   const scale = Math.max(layer.width / view.width, layer.height / view.height)
@@ -42,16 +34,17 @@ export function imagePoint(layer: Layer, asset: Asset, position: Point): Point {
     Math.max(0, Math.min(1, sourceY / asset.height)),
   ]
 }
-export function validToneArea(points: Point[]): boolean {
-  return points.length >= 3 && area(points) > Number.EPSILON
-}
-export function validRegion(points: Point[]): boolean {
-  return points.length >= 3 && area(points) > 0.00001
-}
-export function maskSvg(mask: ImageMask, width: number, height: number): string {
+
+/**
+ * 将选区遮罩按指定像素尺寸生成为 SVG。
+ * @example maskSvg(mask, 1024, 1536)
+ */
+export const maskSvg = (mask: ImageMask, width: number, height: number): string => {
   const polygon = (points: Point[], fill: string) =>
     `<polygon points="${points.map(([x, y]) => `${x * width},${y * height}`).join(' ')}" fill="${fill}"/>`
   const outside = mask.inverted ? 'white' : 'black'
   const inside = mask.inverted ? 'black' : 'white'
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="${outside}"/>${polygon(mask.points, inside)}${(mask.holes ?? []).map((hole) => polygon(hole, outside)).join('')}</svg>`
 }
+
+export { regionSchema, type Region, type ImageMask, validRegion } from '@/shared/schema/region'

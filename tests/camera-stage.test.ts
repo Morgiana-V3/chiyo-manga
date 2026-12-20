@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { preparePayload } from '../src/main/nai-v5'
-import { cameraInstruction } from '../src/shared/shot-camera'
-import { wireTarget } from '../src/renderer/src/board/wire-target'
-import { applyAction } from '../src/shared/actions'
+
+import { naiV5Service } from '@/main/module/generation'
+import { cameraInstruction } from '@/shared/shot-camera'
+import { wireTarget } from '@/renderer/src/service/wire-target'
+import { applyAction } from '@/shared/actions'
 import {
   actionSchema,
   createProject,
   projectSchema,
   validateProject,
   type Project,
-} from '../src/shared/model'
+} from '@/shared/model'
 import {
   boardItemSchema,
   cameraScene,
@@ -19,13 +20,9 @@ import {
   resolveBlocking,
   type BlockingCard,
   type CameraCard,
-} from '../src/shared/board'
-import {
-  blockingDescription,
-  blockingSubjects,
-  initialBlocking,
-} from '../src/shared/scene-blocking'
-import { cameraComposition } from '../src/shared/camera-composition'
+} from '@/shared/board'
+import { blockingDescription, blockingSubjects, initialBlocking } from '@/shared/scene-blocking'
+import { cameraComposition } from '@/shared/camera-composition'
 import {
   cameraSetup,
   cameraView,
@@ -35,15 +32,15 @@ import {
   worldPoint,
   wrapYaw,
   type CameraScene,
-} from '../src/shared/camera-stage'
-import { stageMesh } from '../src/shared/camera-mesh'
-import { rasterCamera, visibleBounds } from '../src/shared/camera-raster'
+} from '@/shared/camera-stage'
+import { stageMesh } from '@/shared/camera-mesh'
+import { rasterCamera, visibleBounds } from '@/shared/camera-raster'
 
-function scene(): CameraScene {
+const scene = (): CameraScene => {
   return { ...cameraSetup('dialogue'), lens: initialLens() }
 }
 const frame = { x: 10, y: 40, z: 1, width: 384, height: 264 }
-function camera(blocking?: CameraCard['blocking']): CameraCard {
+const camera = (blocking?: CameraCard['blocking']): CameraCard => {
   return {
     ...frame,
     id: randomUUID(),
@@ -53,11 +50,11 @@ function camera(blocking?: CameraCard['blocking']): CameraCard {
     blocking,
   }
 }
-function plan(): BlockingCard {
+const plan = (): BlockingCard => {
   return { ...frame, id: randomUUID(), kind: 'blocking', layout: initialBlocking() }
 }
-function run(project: Project, action: unknown) {
-  return applyAction(project, actionSchema.parse(action))
+const run = (project: Project, action: unknown) => {
+  return applyAction({ input: project, action: actionSchema.parse(action) })
 }
 
 test('绕人物旋转相机，改变画面方向和前后关系，不改地面坐标', () => {
@@ -90,7 +87,9 @@ test('俯拍、仰拍、顶拍、倾斜和不同画幅共用透视投影，机�
         assert.deepEqual(view.project([0, 0, 0])?.x, view.project([0, 1.72, 0])?.x)
         assert.match(blockingDescription(layout), /顶拍 90°.*[\s\S]*朝画面右上方/)
       }
-      if (pitch < 0) assert.match(blockingDescription(layout), /仰拍/)
+      if (pitch < 0) {
+        assert.match(blockingDescription(layout), /仰拍/)
+      }
     }
   }
   const layout = scene()
@@ -120,19 +119,19 @@ test('竖幅近景按实际裁切判断，不被倾斜角或画幅误判成中�
 
 test('过肩正反打保持屏幕左右顺序，交换前景人物和取景主体', () => {
   const input = scene()
-  for (const reverse of [false, true]) {
-    const lens = shoulderShot(input, reverse)!
+  for (const isReverse of [false, true]) {
+    const lens = shoulderShot({ scene: input, isReversed: isReverse })!
     assert.ok(lensSchema.safeParse(lens).success)
-    assert.equal(lens.focus, reverse ? 1 : 2)
+    assert.equal(lens.focus, isReverse ? 1 : 2)
     const shot = cameraComposition({ ...input, lens })
     assert.equal(shot.framing, '过肩')
     assert.equal(shot.visible.length, 2)
     assert.ok(shot.roles[0].center[0] < shot.roles[1].center[0])
-    assert.equal(shot.roles[reverse ? 1 : 0].layer, '前景')
+    assert.equal(shot.roles[isReverse ? 1 : 0].layer, '前景')
   }
   input.actors[1].x = input.actors[0].x
   input.actors[1].y = input.actors[0].y
-  assert.equal(shoulderShot(input, false), undefined)
+  assert.equal(shoulderShot({ scene: input, isReversed: false }), undefined)
 })
 
 test('按真实遮挡区分被墙挡住、部分遮挡和画外，俯视时能看到墙后的人', () => {
@@ -177,8 +176,8 @@ test('预览和生成共用可见轮廓，极近裁切时不出现镜头后方�
   const view = cameraView(input)
   const mesh = stageMesh(input)
   const pixels = new Uint8ClampedArray(320 * 180 * 4)
-  const image = rasterCamera(mesh, view, 320, 180, pixels)
-  const analysis = rasterCamera(mesh, view, 320, 180)
+  const image = rasterCamera({ mesh, view, width: 320, height: 180, pixels })
+  const analysis = rasterCamera({ mesh, view, width: 320, height: 180 })
   assert.deepEqual(image.surfaces, analysis.surfaces)
   assert.deepEqual([...visibleBounds(image).keys()], [1])
   assert.equal(view.project(worldPoint(input.actors[1], 1.57)), undefined)
@@ -199,12 +198,15 @@ test('镜头只接收站位图，站位图与镜头都可接生图节点，不�
   })
   const project = createProject()
   project.board = { items: [root, shot, body] }
-  assert.ok(wireTarget(root, shot, 'output'))
-  assert.ok(wireTarget(shot, root, 'input'))
-  assert.ok(wireTarget(shot, body, 'output'))
-  assert.equal(wireTarget(shot, camera(), 'output'), undefined)
-  assert.equal(wireTarget(shot, root, 'output'), undefined)
-  assert.match(wireTarget(root, { ...shot, locked: true }, 'output')!.issue!, /解锁/)
+  assert.ok(wireTarget({ origin: root, other: shot, port: 'output' }))
+  assert.ok(wireTarget({ origin: shot, other: root, port: 'input' }))
+  assert.ok(wireTarget({ origin: shot, other: body, port: 'output' }))
+  assert.equal(wireTarget({ origin: shot, other: camera(), port: 'output' }), undefined)
+  assert.equal(wireTarget({ origin: shot, other: root, port: 'output' }), undefined)
+  assert.match(
+    wireTarget({ origin: root, other: { ...shot, locked: true }, port: 'output' })!.issue!,
+    /解锁/,
+  )
   assert.deepEqual(cameraScene(project, shot).actors, cameraSetup('parallel').actors)
   const update = (id: string, patch: object) =>
     run(project, { type: 'board.item.update', id, patch })
@@ -284,7 +286,11 @@ test('V5 只覆盖关联角色的构图及相机，保留动作、负向、对�
   const original = structuredClone(recipe)
   const input = scene()
   input.lens.pitch = 34
-  const result = await preparePayload(recipe, { references: [] }, input)
+  const result = await naiV5Service.preparePayload({
+    recipe,
+    sources: { references: [] },
+    blocking: input,
+  })
   assert.match(result.input, /high angle shot.*34 degrees/)
   assert.ok(result.input.includes(cameraInstruction({ beat: 'contact', travel: 'right' })))
   assert.doesNotMatch(result.input, /extreme close-up|low angle/)
@@ -296,7 +302,11 @@ test('V5 只覆盖关联角色的构图及相机，保留动作、负向、对�
   assert.deepEqual(captions[2].centers, [{ x: 0.42, y: 0.79 }])
   assert.equal(result.parameters.v4_negative_prompt.caption.char_captions[0].char_caption, 'hat')
   input.lens = { ...initialLens(), scale: 'close', focus: 1, yaw: -85, zoom: 1 }
-  const solo = await preparePayload(recipe, { references: [] }, input)
+  const solo = await naiV5Service.preparePayload({
+    recipe,
+    sources: { references: [] },
+    blocking: input,
+  })
   assert.deepEqual(
     blockingSubjects(recipe, input).map((item) => item.slot),
     [1, 3],
@@ -305,7 +315,7 @@ test('V5 只覆盖关联角色的构图及相机，保留动作、负向、对�
     solo.parameters.v4_negative_prompt.caption.char_captions.map((item) => item.char_caption),
     ['hat', 'large'],
   )
-  const manual = await preparePayload(recipe, { references: [] })
+  const manual = await naiV5Service.preparePayload({ recipe, sources: { references: [] } })
   assert.match(manual.input, /extreme close-up.*low angle/)
   assert.deepEqual(recipe, original)
 })

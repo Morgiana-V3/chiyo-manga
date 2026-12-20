@@ -1,3 +1,4 @@
+/** 从应用图标原图生成桌面打包所需的多尺寸图标和工作台使用的 PNG。 */
 import { readFileSync, writeFileSync } from 'node:fs'
 import sharp from 'sharp'
 import { fileURLToPath } from 'node:url'

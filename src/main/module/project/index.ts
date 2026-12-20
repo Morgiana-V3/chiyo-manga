@@ -1,0 +1,12 @@
+/** 管理工程的读写、历史版本、草稿恢复和窗口内的编辑会话。 */
+export { type DesktopContext, createDesktopContext } from './desktop-context'
+export { frontendInput } from './frontend-input'
+export { productionPath, productionName } from './production-paths'
+export { readProjectArchive, projectArchiveSource } from './project-archive'
+export { registerProjectDialog } from './project-dialog'
+export { sameFilePath, sha256, projectFile, ProjectFileChanged } from './project-file'
+export { compareProjects } from './project-merge'
+export { ProjectStore } from './project-store'
+export { writeProjectZip } from './project-zip'
+export { RecentProjects } from './recent-projects'
+export { TextDraftRecovery } from './text-draft-recovery'

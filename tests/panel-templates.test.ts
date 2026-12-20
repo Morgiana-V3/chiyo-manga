@@ -4,24 +4,29 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startTransform, transformAction, transformedLayers } from '../src/shared/free-transform'
-import { layerPaperPoint, resizeLayerFromVisibleHandle } from '../src/shared/panel-geometry'
+
+import { startTransform, transformAction, transformedLayers } from '@/shared/free-transform'
+import {
+  layerPaperPoint,
+  resizeLayerFromVisibleHandle,
+  panelVertices,
+  validPanel,
+} from '@/shared/panel-geometry'
 import {
   buildTemplatePanels,
   capturePanelTemplate,
   savedPanelTemplateSchema,
   templateIds,
-} from '../src/shared/panel-templates'
-import { applyTemplate } from '../src/shared/panel-actions'
-import { storyboardTechniques } from '../src/shared/storyboard-techniques'
-import { buildTechniqueLayers } from '../src/shared/storyboard-application'
-import { makeLayer, createProject } from '../src/shared/model'
-import { pageAnnotationSchema } from '../src/shared/annotations'
-import { panelVertices, validPanel } from '../src/shared/panel-geometry'
-import { letteringParts } from '../src/shared/lettering'
-import { balloonPath, defaultTail } from '../src/shared/balloon-geometry'
-import { adjustGutter, sharedGutters } from '../src/shared/shared-gutter'
-import { ProjectStore } from '../src/main/project-store'
+} from '@/shared/panel-templates'
+import { applyTemplate } from '@/shared/panel-actions'
+import { storyboardTechniques } from '@/shared/storyboard-techniques'
+import { buildTechniqueLayers } from '@/shared/storyboard-application'
+import { makeLayer, createProject } from '@/shared/model'
+import { pageAnnotationSchema } from '@/shared/annotations'
+import { letteringParts } from '@/shared/lettering'
+import { balloonPath, defaultTail } from '@/shared/balloon-geometry'
+import { adjustGutter, sharedGutters } from '@/shared/shared-gutter'
+import { ProjectStore } from '@/main/module/project'
 
 test('八套模板适配纸张、边距和从右到左的格序', () => {
   for (const size of [
@@ -43,8 +48,12 @@ test('八套模板适配纸张、边距和从右到左的格序', () => {
         )
         assert.ok(validPanel(panelVertices(makeLayer('panel', f))))
       }
-      if (id === 'four-grid') assert.ok(frames[0].x > frames[1].x)
-      if (id === 'diagonal-clash') assert.ok(frames[1].vertices && frames[2].vertices)
+      if (id === 'four-grid') {
+        assert.ok(frames[0].x > frames[1].x)
+      }
+      if (id === 'diagonal-clash') {
+        assert.ok(frames[1].vertices && frames[2].vertices)
+      }
     }
   }
 })
@@ -52,7 +61,12 @@ test('八套模板适配纸张、边距和从右到左的格序', () => {
 test('先读的小插格在自定模板预览、新页和叠加中保留上层位置；旧模板继续按已存顺序显示', () => {
   const page = createProject().pages[0]
   const technique = storyboardTechniques.find((entry) => entry.id === 'inset-detail')!
-  const [main, inset] = buildTechniqueLayers(page, technique, 'rtl', technique.beats)
+  const [main, inset] = buildTechniqueLayers({
+    page,
+    technique,
+    direction: 'rtl',
+    beats: technique.beats,
+  })
   Object.assign(main, { readingOrder: 2, fill: '#ffffff' })
   Object.assign(inset, { readingOrder: 1, fill: '#383838' })
   const folder = makeLayer('group')
@@ -153,21 +167,31 @@ test('公共沟槽保持间距与外沿，跨行联动并拒绝无效或锁定�
   )
   const g = sharedGutters(layers).find((g) => g.axis === 'x')!
   const initial = structuredClone(layers)
-  const next = adjustGutter(layers, g.before, g.after, 'x', 19)
+  const next = adjustGutter({ layers, before: g.before, after: g.after, axis: 'x', delta: 19 })
   assert.equal(next[0].x, layers[0].x + 19)
   assert.equal(next[1].x, layers[1].x + 19)
   assert.equal(next[2].width, layers[2].width + 19)
   assert.equal(next[0].width, layers[0].width - 19)
   assert.deepEqual(layers, initial)
-  assert.throws(() => adjustGutter(layers, g.before, g.after, 'x', 2000))
+  assert.throws(() =>
+    adjustGutter({ layers, before: g.before, after: g.after, axis: 'x', delta: 2000 }),
+  )
   layers[1].locked = true
-  assert.throws(() => adjustGutter(layers, g.before, g.after, 'x', 2), /锁定/)
+  assert.throws(
+    () => adjustGutter({ layers, before: g.before, after: g.after, axis: 'x', delta: 2 }),
+    /锁定/,
+  )
 })
 test('套版内容映射、批注与连体泡各自单步撤销且可重做', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'chiyo-layout-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = new ProjectStore(root, { root, dataDirectory: root, mode: 'test', mcpConfig: '' })
-  const command = (a: unknown) => store.execute(a, store.project.revision, crypto.randomUUID())
+  const command = (a: unknown) =>
+    store.execute({
+      input: a,
+      expectedRevision: store.project.revision,
+      operationId: crypto.randomUUID(),
+    })
   const pageId = store.project.activePageId
   const page = () => store.project.pages[0]
   command({ type: 'panel.apply-template', pageId, templateId: 'four-grid' })
@@ -185,7 +209,9 @@ test('套版内容映射、批注与连体泡各自单步撤销且可重做', as
     balloonStyle: 'organic',
     tails: [defaultTail()],
   })
-  for (const l of [art, a, b]) command({ type: 'layer.add', layer: l })
+  for (const l of [art, a, b]) {
+    command({ type: 'layer.add', layer: l })
+  }
   command({
     type: 'annotation.add',
     pageId,
@@ -228,7 +254,7 @@ test('套版内容映射、批注与连体泡各自单步撤销且可重做', as
   assert.equal(merged.text, b.text)
   assert.deepEqual(letteringParts(merged), [a.text, b.text])
   assert.deepEqual(merged.tails, b.tails)
-  assert.equal(balloonPath(merged, false).match(/M /g)?.length, 1)
+  assert.equal(balloonPath({ layer: merged, hasTails: false }).match(/M /g)?.length, 1)
   command({ type: 'history.undo' })
   assert.deepEqual(page(), before)
   command({ type: 'history.redo' })
@@ -239,7 +265,12 @@ test('六格改两格：叠加保留原稿；显式映射保持圆脸比例、�
   const root = await mkdtemp(join(tmpdir(), 'chiyo-six-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = new ProjectStore(root, { root, dataDirectory: root, mode: 'test', mcpConfig: '' })
-  const cmd = (a: unknown) => store.execute(a, store.project.revision, crypto.randomUUID())
+  const cmd = (a: unknown) =>
+    store.execute({
+      input: a,
+      expectedRevision: store.project.revision,
+      operationId: crypto.randomUUID(),
+    })
   const page = () => store.project.pages[0]
   const panels = Array.from({ length: 6 }, (_, i) =>
     makeLayer('panel', {
@@ -349,8 +380,9 @@ test('六格改两格：叠加保留原稿；显式映射保持圆脸比例、�
   assert.deepEqual(mapped.sourceCrop, face.sourceCrop)
   assert.equal(get(caption.id).fontSize, 32)
   assert.equal(get(caption.id).width, caption.width)
-  for (const unchanged of [folder, base, fixed, ...panels.slice(1)])
+  for (const unchanged of [folder, base, fixed, ...panels.slice(1)]) {
     assert.deepEqual(get(unchanged.id), unchanged)
+  }
   assert.deepEqual(page().annotations, original.annotations)
   assert.deepEqual(page().storyLinks, original.storyLinks)
   assert.equal(target.fill, 'none')
@@ -373,10 +405,18 @@ test('自由变换的多次预览只在确认时写一次历史，放弃草稿�
   })
   page().layers.push(layer)
   const before = structuredClone(page())
-  function drag() {
+  const drag = () => {
     const session = startTransform(page().layers, layer.id)!
     const handle = layerPaperPoint(layer, [layer.width + 48, layer.height / 2])
-    Object.assign(session.draft, resizeLayerFromVisibleHandle(layer, 'e', handle, true))
+    Object.assign(
+      session.draft,
+      resizeLayerFromVisibleHandle({
+        layer,
+        handle: 'e',
+        targetPagePoint: handle,
+        isProportional: true,
+      }),
+    )
     assert.ok(
       Math.abs(session.draft.width / session.draft.height - layer.width / layer.height) < 1e-10,
     )
@@ -390,7 +430,12 @@ test('自由变换的多次预览只在确认时写一次历史，放弃草稿�
   assert.equal(store.state().canUndo, false)
   const session = drag()
   const preview = transformedLayers(session, session.draft)
-  const cmd = (a: unknown) => store.execute(a, store.project.revision, crypto.randomUUID())
+  const cmd = (a: unknown) =>
+    store.execute({
+      input: a,
+      expectedRevision: store.project.revision,
+      operationId: crypto.randomUUID(),
+    })
   cmd(transformAction(session, page().id))
   assert.deepEqual(page().layers, preview)
   cmd({ type: 'history.undo' })

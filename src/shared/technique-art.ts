@@ -1,25 +1,8 @@
-import type { TechniqueLayout } from './storyboard-techniques'
+/** 按技法编号关联示例原图、逐格图与试排对照区域。 */
 import { studyArt } from './technique-studies'
+import type { TechniqueArt } from './technique-types'
 
-// Step numbers refer to the original catalogue. Shorter trials omit pauses
-// without destroying the text the author typed for the six-panel version.
-export type TechniqueTrial = { layout: TechniqueLayout; steps?: number[] }
-export interface TechniqueArt {
-  file: string
-  caption: string
-  steps?: string[]
-  compare?: {
-    width: number
-    height: number
-    question: string
-    variants: {
-      label: string
-      rect: [number, number, number, number]
-      note: string
-      trial?: TechniqueTrial
-    }[]
-  }
-}
+export type { TechniqueTrial, TechniqueArt } from './technique-types'
 
 export const techniqueArt: Record<string, TechniqueArt> = {
   ...studyArt,

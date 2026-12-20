@@ -5,23 +5,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { unzipSync } from 'fflate'
-import { createProject, publicationPages } from '../src/shared/model'
-import { manuscriptRange } from '../src/shared/book-spreads'
+
+import { createProject, publicationPages } from '@/shared/model'
+import { manuscriptRange } from '@/shared/book-spreads'
 import {
   planSocial,
   socialFilename,
   socialModes,
   socialPreset,
   socialFormat,
-} from '../src/shared/social-edition'
+} from '@/shared/social-edition'
 import {
   defaultPrintSettings,
   editionFilename,
   manuscriptExportSettings,
-} from '../src/shared/print-edition'
-import { writeSocialBook } from '../src/main/social-export'
+} from '@/shared/print-edition'
+import { writeSocialBook } from '@/main/module/export'
 
-function make(count: number) {
+const make = (count: number) => {
   const project = createProject('保密书名')
   const base = project.pages[0]
   project.pages = Array.from({ length: count }, (_, i) => ({
@@ -34,7 +35,7 @@ function make(count: number) {
   }))
   return project
 }
-async function dest() {
+const dest = async () => {
   const folder = await mkdtemp(join(tmpdir(), 'chiyo-social-'))
   return {
     folder,
@@ -45,7 +46,9 @@ async function dest() {
 test('九图连载覆盖全部书页，断在剧情转折后，导出文件名只含编号和页码', () => {
   const book = make(55)
   book.pages[0].chapter = 'cover'
-  for (const i of [1, 7, 17, 24, 34, 41, 47]) book.pages[i].chapter = { title: '未公开章节' }
+  for (const i of [1, 7, 17, 24, 34, 41, 47]) {
+    book.pages[i].chapter = { title: '未公开章节' }
+  }
   const sheets = publicationPages(book)
   const s = socialPreset('weibo')
   s.after = [6, 14, 22, 29, 36, 41, 46].map((i) => book.pages[i].id)
@@ -124,7 +127,7 @@ test('各版式使用原始顺序，限制长边、像素和文件名，普通�
       plan.images.flatMap((im) => im.parts.map((p) => p.id)),
       sheets.map((r) => r.page.id),
     )
-    for (const im of plan.images)
+    for (const im of plan.images) {
       for (const p of im.parts) {
         assert(
           p.left >= 0 &&
@@ -133,6 +136,7 @@ test('各版式使用原始顺序，限制长边、像素和文件名，普通�
             p.top + p.height <= im.height,
         )
       }
+    }
   }
   const s = socialPreset()
   assert.equal(planSocial(sheets, s).images.length, 3)
@@ -173,17 +177,27 @@ test('无损拼接不切画面，白色间隔有准确像素，错误或中断�
     const settings = { ...socialPreset(), width: 320, gap: 20 }
     await writeFile(out.path, 'prior')
     await assert.rejects(
-      writeSocialBook(out.path, sheets, { ...settings, maxHeight: 700 }, async (id) => {
-        if (id === book.pages[1].id) throw new Error('渲染中止')
-        return first
+      writeSocialBook({
+        destination: out.path,
+        sheets,
+        settings: { ...settings, maxHeight: 700 },
+        render: async (id) => {
+          if (id === book.pages[1].id) {
+            throw new Error('渲染中止')
+          }
+          return first
+        },
       }),
       /中止/,
     )
     assert.equal(await readFile(out.path, 'utf8'), 'prior')
     assert.deepEqual(await readdir(out.folder), ['pages.zip'])
-    await writeSocialBook(out.path, sheets, settings, async (id) =>
-      id === book.pages[0].id ? first : last,
-    )
+    await writeSocialBook({
+      destination: out.path,
+      sheets,
+      settings,
+      render: async (id) => (id === book.pages[0].id ? first : last),
+    })
     const zip = unzipSync(await readFile(out.path))
     assert.deepEqual(Object.keys(zip), ['001_P1-P2.png'])
     const png = sharp(zip['001_P1-P2.png'])
@@ -209,7 +223,13 @@ test('竖版补白、快看 RGB 灰稿和 WEBTOON 分片，支持渲染器数据
     const render = async () => 'data:image/png;base64,' + input.toString('base64')
     for (const mode of ['portrait', 'story', 'webtoon', 'kuaikan'] as const) {
       const s = socialPreset(mode)
-      const plan = await writeSocialBook(out.path, sheets, s, render, mode !== 'portrait')
+      const plan = await writeSocialBook({
+        destination: out.path,
+        sheets,
+        settings: s,
+        render,
+        isGray: mode !== 'portrait',
+      })
       const file = Object.values(unzipSync(await readFile(out.path)))[0]
       const png = sharp(file)
       const m = await png.metadata()
@@ -221,13 +241,18 @@ test('竖版补白、快看 RGB 灰稿和 WEBTOON 分片，支持渲染器数据
         assert.deepEqual([...rgb.subarray(60 * 3, 60 * 3 + 3)], [255, 0, 0])
         assert.deepEqual([...rgb.subarray(-3)], [255, 255, 255])
       }
-      if (mode === 'kuaikan')
+      if (mode === 'kuaikan') {
         assert.deepEqual(
           [m.space, m.density, m.channels, rgb[0], rgb[1], rgb[2]],
           ['srgb', 300, 3, 54, 54, 54],
         )
-      if (mode === 'webtoon') assert.deepEqual([m.width, m.height], [800, 1200])
-      if (mode === 'story') assert.equal(m.height, 1920)
+      }
+      if (mode === 'webtoon') {
+        assert.deepEqual([m.width, m.height], [800, 1200])
+      }
+      if (mode === 'story') {
+        assert.equal(m.height, 1920)
+      }
     }
   } finally {
     await out.clean()

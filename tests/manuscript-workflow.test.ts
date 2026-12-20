@@ -5,14 +5,15 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { writePsdBuffer } from 'ag-psd'
 import sharp from 'sharp'
-import { ProjectStore } from '../src/main/project-store'
-import { buildPsdPage, inspectPsd } from '../src/main/psd-import'
-import { applyAction } from '../src/shared/actions'
-import { letteringValues } from '../src/shared/lettering'
-import { createProject, makeLayer, type Action } from '../src/shared/model'
-import { capturePanelTemplate } from '../src/shared/panel-templates'
-import { lineSnapshot, storyAnchor } from '../src/shared/story-links'
-import { layoutText, textUnits } from '../src/shared/text-layout'
+
+import { ProjectStore } from '@/main/module/project'
+import { psdService } from '@/main/module/asset'
+import { applyAction } from '@/shared/actions'
+import { letteringValues } from '@/shared/lettering'
+import { createProject, makeLayer, type Action } from '@/shared/model'
+import { capturePanelTemplate } from '@/shared/panel-templates'
+import { lineSnapshot, storyAnchor } from '@/shared/story-links'
+import { layoutText, textUnits } from '@/shared/text-layout'
 
 test('原句上页后绑定气泡，跨页替换一次提交，锁定图层使整批回退', () => {
   const project = createProject()
@@ -28,27 +29,30 @@ test('原句上页后绑定气泡，跨页替换一次提交，锁定图层使�
   const panel = makeLayer('panel')
   first.layers.push(panel)
   const layer = makeLayer('balloon', { parentId: panel.id, text: '明天见', speaker: '阿千' })
-  const linked = applyAction(project, {
-    type: 'story.place',
-    pageId: first.id,
-    layer,
-    link: {
-      id: crypto.randomUUID(),
-      mode: 'literal',
-      targetId: layer.id,
-      anchor: storyAnchor(first.story, 3, 6),
-      snapshot: lineSnapshot(layer),
-      note: '',
+  const linked = applyAction({
+    input: project,
+    action: {
+      type: 'story.place',
+      pageId: first.id,
+      layer,
+      link: {
+        id: crypto.randomUUID(),
+        mode: 'literal',
+        targetId: layer.id,
+        anchor: storyAnchor(first.story, 3, 6),
+        snapshot: lineSnapshot(layer),
+        note: '',
+      },
     },
   })
   assert.equal(linked.pages[0].storyLinks?.[0].targetId, layer.id)
   assert.equal(linked.revision, project.revision + 1)
   const other = makeLayer('text', { text: '明天见', locked: true })
   linked.pages[1].layers.push(other)
-  function replacement(
+  const replacement = (
     pageId: string,
     layer: typeof other,
-  ): Extract<Action, { type: 'lettering.edit' }> {
+  ): Extract<Action, { type: 'lettering.edit' }> => {
     const before = letteringValues(layer)
     return {
       type: 'lettering.edit',
@@ -62,10 +66,13 @@ test('原句上页后绑定气泡，跨页替换一次提交，锁定图层使�
     type: 'lettering.batch',
     edits: [replacement(first.id, layer), replacement(second.id, other)],
   } as const
-  assert.throws(() => applyAction(linked, { ...batch, edits: [...batch.edits] }), /解锁/)
+  assert.throws(
+    () => applyAction({ input: linked, action: { ...batch, edits: [...batch.edits] } }),
+    /解锁/,
+  )
   assert.equal(linked.pages[0].layers.find((entry) => entry.id === layer.id)?.text, '明天见')
   other.locked = false
-  const result = applyAction(linked, { ...batch, edits: [...batch.edits] })
+  const result = applyAction({ input: linked, action: { ...batch, edits: [...batch.edits] } })
   assert.equal(result.revision, linked.revision + 1)
   assert.equal(result.pages[1].layers[0].text, '后天见')
   const updated = result.pages[0].layers.find((entry) => entry.id === layer.id)!
@@ -97,10 +104,13 @@ test('自定义格框模板按页面比例重建，保留旋转和多边形', ()
   const target = { ...first, id: crypto.randomUUID(), width: 600, height: 900, layers: [] }
   project.pages.push(target)
   const template = capturePanelTemplate(first, '斜格')
-  const next = applyAction(project, {
-    type: 'panel.apply-template',
-    pageId: target.id,
-    templateId: template,
+  const next = applyAction({
+    input: project,
+    action: {
+      type: 'panel.apply-template',
+      pageId: target.id,
+      templateId: template,
+    },
   })
   const rebuilt = next.pages[1].layers[0]
   assert.equal(rebuilt.x, 60)
@@ -112,7 +122,7 @@ test('自定义格框模板按页面比例重建，保留旋转和多边形', ()
 
 test('竖排合排数字与短英文，日文换列和注音使用共享排版', () => {
   assert.deepEqual(
-    textUnits('12 AI 1234', true, true)
+    textUnits({ text: '12 AI 1234', isVertical: true, isCombined: true })
       .filter((u) => u.kind === 'combined')
       .map((u) => u.display),
     ['12', 'AI'],
@@ -127,12 +137,17 @@ test('竖排合排数字与短英文，日文换列和注音使用共享排版',
     fontSize: 20,
   })
   assert.deepEqual(
-    layoutText(layer, undefined, undefined, '甲乙丙っ').lines.map((line) =>
+    layoutText({ layer, width: undefined, height: undefined, text: '甲乙丙っ' }).lines.map((line) =>
       line.map((unit) => unit.display).join(''),
     ),
     ['甲乙', '丙っ'],
   )
-  const annotation = textUnits('｜東京《とうきょう》', true, true, true)[0]
+  const annotation = textUnits({
+    text: '｜東京《とうきょう》',
+    isVertical: true,
+    isCombined: true,
+    isRuby: true,
+  })[0]
   assert.equal(annotation.kind, 'ruby')
   assert.equal(annotation.display, '東京')
   assert.equal(annotation.reading, 'とうきょう')
@@ -169,11 +184,11 @@ test('PSD 保留图层栈、分组、位移、显隐和透明度，归档后可�
         { name: '效果', left: 80, top: 90, blendMode: 'multiply', imageData: rgba(60, 60, 170) },
       ],
     })
-    const preview = inspectPsd(source, 'page.psd')
+    const preview = psdService.inspectPsd(source, 'page.psd')
     assert.equal(preview.canImportLayers, true)
     assert.equal(preview.layerCount, 4)
     assert.ok(preview.warnings.some((warning) => warning.name === '效果'))
-    const { page, images } = await buildPsdPage(source, preview, 'layers')
+    const { page, images } = await psdService.buildPsdPage(source, preview, 'layers')
     const store = new ProjectStore(directory, {
       root: directory,
       dataDirectory: directory,
@@ -202,7 +217,7 @@ test('PSD 保留图层栈、分组、位移、显隐和透明度，归档后可�
       store.project.pages[0].layers.map((layer) => layer.name),
       layers.map((layer) => layer.name),
     )
-    const flattened = await buildPsdPage(source, preview, 'merged')
+    const flattened = await psdService.buildPsdPage(source, preview, 'merged')
     const pixel = await sharp(flattened.images[0].png).metadata()
     assert.equal(pixel.width, 320)
     assert.equal(pixel.height, 360)

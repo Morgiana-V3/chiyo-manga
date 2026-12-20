@@ -1,4 +1,7 @@
-import type { Asset, Layer, Page, ScriptCorrection, StoryLink } from './model'
+/** 对照当前剧本和已引用的文字快照，按确认结果同步修改。 */
+import type { Asset, Layer, Page, ScriptCorrection, StoryLink } from '@/shared/schema/project'
+
+import { UserIssue } from './outcome'
 import { scriptIndex, type ScriptEntry } from './script-entries'
 import { isLayerLocked } from './layers'
 import { speakerDesign, speakerName } from './lettering'
@@ -13,16 +16,19 @@ import {
 import { validSoundText } from './sound-lettering'
 import { soundEdit } from './sound-presets'
 
-// A manually linked excerpt can be shorter than a line, or outside the
-// dialogue entirely. Retain that exact range when confirming an adaptation.
-function originalExcerpt(page: Page, link: StoryLink) {
+// 手工关联的选段可能短于一行，也可能位于对白以外。确认改写时保留精确的原文范围。
+const originalExcerpt = (page: Page, link: StoryLink) => {
   if (link.scriptSpeaker !== undefined) return
   const from = resolveStoryAnchor(page.story ?? '', link.anchor)
   if (from < 0 || scriptIndex(page).byStart.get(from)?.text === link.anchor.text) return
   return { from, text: link.anchor.text, speaker: '' }
 }
 
-export function scriptDifferences(page: Page) {
+/**
+ * 找出页面脚本与当前排字之间的差异。
+ * @example scriptDifferences(page)
+ */
+export const scriptDifferences = (page: Page) => {
   const layers = new Map(page.layers.map((layer) => [layer.id, layer]))
   const visible = new Set(linkedTargets(page, 'literal').map((l) => l.id))
   const entries = scriptIndex(page).byStart
@@ -46,10 +52,13 @@ export function scriptDifferences(page: Page) {
   })
 }
 
-function useLine(layer: Layer, entry: ScriptEntry, assets: Asset[]) {
-  if (layer.lobes?.length) throw new Error('连体气泡请逐段校改，或保留成页文字')
-  if (layer.soundCurve && !validSoundText(entry.text))
-    throw new Error('拟声字只支持 1 至 96 个单行字符')
+const useLine = (layer: Layer, entry: ScriptEntry, assets: Asset[]) => {
+  if (layer.lobes?.length) {
+    throw new UserIssue('连体气泡请逐段校改，或保留成页文字')
+  }
+  if (layer.soundCurve && !validSoundText(entry.text)) {
+    throw new UserIssue('拟声字只支持 1 至 96 个单行字符')
+  }
   const updated = { ...layer, ...soundEdit(layer, { text: entry.text }) }
   const speaker = entry.speaker
   if (
@@ -59,53 +68,72 @@ function useLine(layer: Layer, entry: ScriptEntry, assets: Asset[]) {
     layer.balloonStyle !== 'caption'
   ) {
     const was = speakerName(layer)
-    if (was !== speaker && speakerDesign(layer, assets))
-      throw new Error('此句绑定了人物设计稿，请先核对说话人')
-    if (layer.name === was + ' · 原文' || layer.name === was + ' · 对白')
+    if (was !== speaker && speakerDesign(layer, assets)) {
+      throw new UserIssue('此句绑定了人物设计稿，请先核对说话人')
+    }
+    if (layer.name === was + ' · 原文' || layer.name === was + ' · 对白') {
       updated.name = speaker + layer.name.slice(was.length)
+    }
     updated.speaker = speaker
   }
   return updated
 }
 
-// Used for both the paper preview and the command. Never touch the original
-// layer until all choices can be applied to the same source and composition.
-export function reconcileScript(page: Page, assets: Asset[], edits: ScriptCorrection[]): Page {
+// 纸面预览与实际命令共用此计算。所有选择能在同一原文和构图上生效后才修改原图层。
+/**
+ * 按校对修改协调原文、文字图层和关联记录。
+ * @example reconcileScript(page, assets, edits)
+ */
+export const reconcileScript = (page: Page, assets: Asset[], edits: ScriptCorrection[]): Page => {
   const links = new Map((page.storyLinks ?? []).map((link) => [link.id, link]))
   const layers = new Map(page.layers.map((layer) => [layer.id, layer]))
   const selected = new Set(edits.map((edit) => edit.id))
-  if (selected.size !== edits.length) throw new Error('同一条对应只能处理一次')
+  if (selected.size !== edits.length) {
+    throw new UserIssue('同一条对应只能处理一次')
+  }
   const taken = new Set<number>()
   for (const link of links.values()) {
-    if (link.mode !== 'visual' && layers.has(link.targetId) && !selected.has(link.id))
+    if (link.mode !== 'visual' && layers.has(link.targetId) && !selected.has(link.id)) {
       taken.add(linkedScriptPosition(page, link))
+    }
   }
   const visible = new Set(linkedTargets(page, 'literal').map((l) => l.id))
   const { source, byStart } = scriptIndex(page)
   const changed = new Map<string, ScriptCorrection['mode']>()
   for (const edit of edits) {
     const link = links.get(edit.id)
-    if (!link || link.mode === 'visual') throw new Error('原句对应已变更，请重新核对')
+    if (!link || link.mode === 'visual') {
+      throw new UserIssue('原句对应已变更，请重新核对', 'PROJECT_CHANGED')
+    }
     const layer = layers.get(link.targetId)
-    if (layer && isLayerLocked(page.layers, layer))
-      throw new Error('请先解锁「' + layer.name + '」')
+    if (layer && isLayerLocked(page.layers, layer)) {
+      throw new UserIssue('请先解锁「' + layer.name + '」')
+    }
     if (edit.mode === 'unlink') {
       links.delete(link.id)
       continue
     }
-    if (!layer || !visible.has(layer.id)) throw new Error('成页文字已移除或隐藏，只能解除对应')
-    if (changed.has(layer.id) && (edit.mode === 'literal' || changed.get(layer.id) === 'literal'))
-      throw new Error('同一条成页台词只能采用一句剧本')
+    if (!layer || !visible.has(layer.id)) {
+      throw new UserIssue('成页文字已移除或隐藏，只能解除对应')
+    }
+    if (changed.has(layer.id) && (edit.mode === 'literal' || changed.get(layer.id) === 'literal')) {
+      throw new UserIssue('同一条成页台词只能采用一句剧本')
+    }
     if (
       edit.mode === 'literal' &&
       [...links.values()].some((l) => l.targetId === layer.id && !selected.has(l.id))
-    )
-      throw new Error('这条台词对应多句剧本，请先解除多余的对应')
-    if (taken.has(edit.from)) throw new Error('这句剧本已对应其他台词')
+    ) {
+      throw new UserIssue('这条台词对应多句剧本，请先解除多余的对应')
+    }
+    if (taken.has(edit.from)) {
+      throw new UserIssue('这句剧本已对应其他台词')
+    }
     const original = originalExcerpt(page, link)
     const excerpt = original?.from === edit.from ? original : undefined
     const entry = excerpt ?? byStart.get(edit.from)
-    if (!entry) throw new Error('请重新选择剧本中的原句')
+    if (!entry) {
+      throw new UserIssue('请重新选择剧本中的原句')
+    }
     const next = edit.mode === 'literal' ? useLine(layer, entry, assets) : layer
     const revised: StoryLink = {
       ...link,
@@ -121,9 +149,13 @@ export function reconcileScript(page: Page, assets: Asset[], edits: ScriptCorrec
   }
   const result = { ...page, layers: [...layers.values()], storyLinks: [...links.values()] }
   for (const link of result.storyLinks) {
-    if (!selected.has(link.id)) continue
+    if (!selected.has(link.id)) {
+      continue
+    }
     const issue = storyLinkIssue(result, link)
-    if (issue) throw new Error(issue)
+    if (issue) {
+      throw new UserIssue(issue)
+    }
   }
   return result
 }

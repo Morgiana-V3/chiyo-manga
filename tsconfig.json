@@ -9,7 +9,16 @@
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "types": ["node", "vite/client"],
-    "noEmit": true
+    "noEmit": true,
+    "paths": {
+      "@/*": ["./src/*"]
+    }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "electron.vite.config.ts", "tests/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.vue",
+    "electron.vite.config.ts",
+    "tests/**/*.ts",
+    "scripts/**/*.ts"
+  ]
 }

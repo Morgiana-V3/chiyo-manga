@@ -1,12 +1,20 @@
-import type { Asset, DesignProof, Layer, Page, ReferenceView } from './model'
+/** 识别画稿中需要对照的角色或物件设计，判断既有检查结论是否仍适用。 */
+import type { Asset, DesignProof, Layer, Page, ReferenceView } from '@/shared/schema/project'
+
 import { visiblePrintLayers } from './layers'
-export { visiblePrintLayers } from './layers'
 import { outsidePanel } from './panel-geometry'
-export type FeatureTarget = { reference: Asset; view: ReferenceView; panel?: Layer; key: string }
-export function featureKey(viewId: string, panelId?: string | null) {
+
+export { visiblePrintLayers } from './layers'
+type FeatureTarget = { reference: Asset; view: ReferenceView; panel?: Layer; key: string }
+
+/**
+ * 用参考取景和可选画格标识生成特征核对键。
+ * @example featureKey(viewId, panelId)
+ */
+export const featureKey = (viewId: string, panelId?: string | null) => {
   return viewId + '/' + (panelId ?? 'page')
 }
-export function designBindings(layer: Layer) {
+const designBindings = (layer: Layer) => {
   return [
     ...layer.referenceIds,
     ...(layer.regions ?? []).flatMap((r) => r.referenceIds),
@@ -15,11 +23,16 @@ export function designBindings(layer: Layer) {
     layer.screenPhoto?.assetId,
   ]
 }
-export function featureTargets(
+
+/**
+ * 收集当前页可见内容所对应的必核特征。
+ * @example featureTargets(page, assets, visible)
+ */
+export const featureTargets = (
   page: Page,
   assets: Asset[],
   visible = visiblePrintLayers(page),
-): FeatureTarget[] {
+): FeatureTarget[] => {
   const designs = new Map(
     assets
       .filter((a) => a.kind !== 'artwork' && a.referenceViews?.some((v) => v.requirement))
@@ -31,9 +44,13 @@ export function featureTargets(
     const panel = l.kind === 'panel' ? l : panels.get(l.parentId ?? '')
     for (const id of designBindings(l)) {
       const reference = id ? designs.get(id) : undefined
-      if (!reference) continue
+      if (!reference) {
+        continue
+      }
       for (const view of reference.referenceViews ?? []) {
-        if (!view.requirement) continue
+        if (!view.requirement) {
+          continue
+        }
         const key = featureKey(view.id, panel?.id)
         entries.set(reference.id + key, { reference, view, panel, key })
       }
@@ -41,7 +58,7 @@ export function featureTargets(
   }
   return [...entries.values()]
 }
-export function sameFeature(a: ReferenceView, b: ReferenceView) {
+const sameFeature = (a: ReferenceView, b: ReferenceView) => {
   return (
     a.id === b.id &&
     a.left === b.left &&
@@ -51,10 +68,10 @@ export function sameFeature(a: ReferenceView, b: ReferenceView) {
     a.requirement === b.requirement
   )
 }
-export function proofTarget(
+const proofTarget = (
   proof: Pick<DesignProof, 'feature' | 'referenceId'>,
   targets: FeatureTarget[],
-) {
+) => {
   const f = proof.feature
   return f
     ? targets.find(
@@ -62,11 +79,16 @@ export function proofTarget(
       )
     : undefined
 }
-export function featureIssue(
+
+/**
+ * 检查特征核对结论是否完整，无问题时返回空字符串。
+ * @example featureIssue(proof, targets, page)
+ */
+export const featureIssue = (
   proof: Pick<DesignProof, 'feature' | 'referenceId' | 'pageFocus' | 'referenceFocus' | 'verdict'>,
   targets: FeatureTarget[],
   page: Page,
-): string {
+): string => {
   const f = proof.feature
   if (!f) return proof.verdict === 'hidden' ? '请指定画格和必核特征' : ''
   const target = proofTarget(proof, targets)

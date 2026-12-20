@@ -1,20 +1,32 @@
-import type { Asset, Layer, Page } from './model'
-import {
-  layerPaperPoint as paperPoint,
-  localPoint,
-  outsidePanel,
-  type Point,
-} from './panel-geometry'
+/** 将气泡尾尖绑定到目标图层的局部位置，随目标变换更新纸面落点。 */
+import type { Asset, Layer, Page } from '@/shared/schema/project'
+
+import type { Point } from './polygon'
+import { layerPaperPoint as paperPoint, localPoint, outsidePanel } from './panel-geometry'
 import { imageViewport } from './regions'
-import { draftLayerIds, isLayerVisible } from './layers'
+import { draftLayerIds, isLayerVisible } from './layer-visibility'
 
 export type Tail = NonNullable<Layer['tails']>[number]
 type Anchor = NonNullable<Tail['anchor']>
 
 export { paperPoint }
 
-// Original asset pixels include the donor shift of a repaired (sampled) patch.
-export function anchorAtTip(balloon: Layer, tail: Tail, image: Layer, asset: Asset): Anchor {
+// 换算回原素材像素时，要包含局部修补取样时的来源偏移。
+/**
+ * 把气泡尾尖在图片上的位置记录为可随图片移动的锚点。
+ * @example anchorAtTip({ balloon, tail, image, asset })
+ */
+export const anchorAtTip = ({
+  balloon,
+  tail,
+  image,
+  asset,
+}: {
+  balloon: Layer
+  tail: Tail
+  image: Layer
+  asset: Asset
+}): Anchor => {
   const position = paperPoint(balloon, [tail.tip[0] * balloon.width, tail.tip[1] * balloon.height])
   const local = localPoint(image, position)
   const view = imageViewport(image, asset)
@@ -26,31 +38,42 @@ export function anchorAtTip(balloon: Layer, tail: Tail, image: Layer, asset: Ass
   return { layerId: image.id, assetId: asset.id, point }
 }
 
-function insidePolygon(point: Point, polygon: Point[]) {
-  let inside = false
+const insidePolygon = (point: Point, polygon: Point[]) => {
+  let isInside = false
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
     const [x, y] = polygon[i]
     const [px, py] = polygon[j]
-    if (y > point[1] !== py > point[1] && point[0] < ((px - x) * (point[1] - y)) / (py - y) + x)
-      inside = !inside
+    if (y > point[1] !== py > point[1] && point[0] < ((px - x) * (point[1] - y)) / (py - y) + x) {
+      isInside = !isInside
+    }
   }
-  return inside
+  return isInside
 }
 
-export function resolveAnchor(
-  page: Page,
-  assets: Asset[],
-  balloon: Layer,
-  anchor: Anchor,
-): { tip?: Point; issue?: string } {
+/**
+ * 按图片和素材的当前取景解析尾尖锚点位置。
+ * @example const tip = resolveAnchor({ page, assets, balloon, anchor })
+ */
+export const resolveAnchor = ({
+  page,
+  assets,
+  balloon,
+  anchor,
+}: {
+  page: Page
+  assets: Asset[]
+  balloon: Layer
+  anchor: Anchor
+}): { tip?: Point; issue?: string } => {
   const image = page.layers.find((l) => l.id === anchor.layerId && l.kind === 'image')
   const asset = assets.find((a) => a.id === anchor.assetId)
   if (!image || !asset || image.assetId !== anchor.assetId)
     return { issue: '画稿版本已变，请重选落点' }
   if (!isLayerVisible(page.layers, image) || draftLayerIds(page.layers).has(image.id))
     return { issue: '目标画稿已隐藏或属于草稿' }
-  for (let l: Layer | undefined = image; l; l = page.layers.find((p) => p.id === l?.folderId))
+  for (let l: Layer | undefined = image; l; l = page.layers.find((p) => p.id === l?.folderId)) {
     if (l.opacity === 0) return { issue: '目标画稿完全透明' }
+  }
   const view = imageViewport(image, asset)
   const scale = Math.max(image.width / view.width, image.height / view.height)
   const x = anchor.point[0] - (image.sample?.dx ?? 0)
@@ -78,10 +101,10 @@ export function resolveAnchor(
   const mask = image.imageMask
   if (mask) {
     const normalized: Point = [x / asset.width, y / asset.height]
-    const filled =
+    const isFilled =
       insidePolygon(normalized, mask.points) &&
       !mask.holes?.some((h) => insidePolygon(normalized, h))
-    if (Boolean(filled) === !!mask.inverted) return { issue: '落点已被画稿蒙版遮住' }
+    if (Boolean(isFilled) === !!mask.inverted) return { issue: '落点已被画稿蒙版遮住' }
   }
   if (
     page.layers.some(
@@ -99,23 +122,35 @@ export function resolveAnchor(
   return { tip }
 }
 
-export function anchoredLayer(page: Page, assets: Asset[], layer: Layer): Layer {
+/**
+ * 根据有效锚点更新气泡尾尖位置，保留其他图层原状。
+ * @example anchoredLayer(page, assets, layer)
+ */
+export const anchoredLayer = (page: Page, assets: Asset[], layer: Layer): Layer => {
   if (!layer.tails?.some((t) => t.anchor)) return layer
-  let changed = false
+  let hasChanged = false
   const tails = layer.tails.map((t) => {
-    const tip = t.anchor && resolveAnchor(page, assets, layer, t.anchor).tip
+    const tip = t.anchor && resolveAnchor({ page, assets, balloon: layer, anchor: t.anchor }).tip
     if (!tip || tip.every((v, i) => Math.abs(v - t.tip[i]) < 1e-10)) return t
-    changed = true
+    hasChanged = true
     return { ...t, tip }
   })
-  return changed ? { ...layer, tails } : layer
+  return hasChanged ? { ...layer, tails } : layer
 }
 
-export function remapTailAnchors(layer: Layer, newId: (id: string) => string | undefined) {
-  for (const tail of layer.tails ?? [])
+/**
+ * 复制图层时将气泡尾尖引用替换为新图层标识。
+ * @example remapTailAnchors(layer, newId)
+ */
+export const remapTailAnchors = (layer: Layer, newId: (id: string) => string | undefined) => {
+  for (const tail of layer.tails ?? []) {
     if (tail.anchor) {
       const id = newId(tail.anchor.layerId)
-      if (id) tail.anchor.layerId = id
-      else delete tail.anchor
+      if (id) {
+        tail.anchor.layerId = id
+      } else {
+        delete tail.anchor
+      }
     }
+  }
 }

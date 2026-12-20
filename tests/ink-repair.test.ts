@@ -5,25 +5,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import sharp from 'sharp'
-import { createProject, makeLayer, validateProject } from '../src/shared/model'
-import { aiSettingsSchema } from '../src/shared/annotations'
-import {
-  localAiSecrets,
-  loadAiSettings,
-  publicAiSettings,
-  saveAiSettings,
-} from '../src/main/ai-settings'
-import { ProjectStore } from '../src/main/project-store'
-import { bananaResult } from '../src/main/banana-image'
-import { InkRepairSession } from '../src/main/ink-repair'
-import { repairCrop, type InkRepair } from '../src/shared/ink-repair'
-import { captureLayer, createPasteAction } from '../src/shared/layer-copy'
-import { duplicateVariant } from '../src/shared/page-variants'
-import { alignedPatches, linkedOriginal } from '../src/shared/layers'
-import { regionSchema } from '../src/shared/regions'
-import { preparePayload, requestNaiV5 } from '../src/main/nai-v5'
-import { naiV5RecipeSchema, nextShotRecipe, shotPrompt } from '../src/shared/board'
-import { placedArtwork } from '../src/renderer/src/board/image-framing'
+
+import { createProject, makeLayer, validateProject } from '@/shared/model'
+import { aiSettingsSchema } from '@/shared/annotations'
+import { aiSettingsService } from '@/main/module/settings'
+import { ProjectStore } from '@/main/module/project'
+import { bananaResult, InkRepairSession, naiV5Service } from '@/main/module/generation'
+import { repairCrop, type InkRepair } from '@/shared/ink-repair'
+import { captureLayer, createPasteAction } from '@/shared/layer-copy'
+import { duplicateVariant } from '@/shared/page-variants'
+import { alignedPatches, linkedOriginal } from '@/shared/layers'
+import { regionSchema } from '@/shared/regions'
+import { naiV5RecipeSchema, nextShotRecipe, shotPrompt } from '@/shared/board'
+import { placedArtwork } from '@/renderer/src/service/image-framing'
 
 const config = () =>
   aiSettingsSchema.parse({
@@ -44,7 +38,7 @@ const reply = (data: Buffer, type = 'inline_data.done') =>
   }) +
   '\r\n\r\n'
 const sample = async () => new Response(reply(await png()))
-async function setup(t: TestContext) {
+const setup = async (t: TestContext) => {
   const dir = await mkdtemp(join(tmpdir(), 'chiyo-ink-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const store = new ProjectStore(dir, {
@@ -53,7 +47,12 @@ async function setup(t: TestContext) {
     mode: 'test',
     mcpConfig: '',
   })
-  const act = (action: unknown) => store.execute(action, store.project.revision, randomUUID())
+  const act = (action: unknown) =>
+    store.execute({
+      input: action,
+      expectedRevision: store.project.revision,
+      operationId: randomUUID(),
+    })
   const asset = await store.importImage(await png(800, 512, '#fff'), 'artwork')
   const region = regionSchema.parse({
     id: randomUUID(),
@@ -89,7 +88,9 @@ async function setup(t: TestContext) {
     height: 360,
   })
   const pageId = store.project.activePageId
-  for (const layer of [frame, original]) act({ type: 'layer.add', pageId, layer })
+  for (const layer of [frame, original]) {
+    act({ type: 'layer.add', pageId, layer })
+  }
   const req: InkRepair = {
     jobId: randomUUID(),
     session: store.projectSession,
@@ -127,7 +128,7 @@ test('下一格只沿用固定设定，不带上一格的机位、底图、随�
     ],
     subjects: [{ prompt: '黑猫', negative: '长毛', center: [0.1, 0.3] }],
   })
-  const next = nextShotRecipe(previous)
+  const next = nextShotRecipe({ source: previous })
   assert.equal(next.seed, undefined)
   assert.equal(next.img2img, undefined)
   assert.equal(next.prompt, '')
@@ -139,7 +140,10 @@ test('下一格只沿用固定设定，不带上一格的机位、底图、随�
   assert.equal(previous.references[0].strength, 0.76)
   next.prompt = '坐在墙头。'
   assert.equal(shotPrompt(next), '黑白漫画，银边水手服，黑色低马尾。\n\n坐在墙头。')
-  const payload = await preparePayload(next, { references: [{ path: await png() }] })
+  const payload = await naiV5Service.preparePayload({
+    recipe: next,
+    sources: { references: [{ path: await png() }] },
+  })
   assert.equal(payload.input, shotPrompt(next))
   assert.equal(payload.parameters.v4_prompt.caption.base_caption, payload.input)
   assert.equal(payload.action, 'generate')
@@ -216,15 +220,23 @@ test('Penguin 只接受完整图片事件，不拼接预览、不跳转，也不
 test('Banana 密钥仅在本地主进程使用，其他设置保存时保留，清空后不可用', async (t) => {
   const { store } = await setup(t)
   const dir = store.directory
-  saveAiSettings(dir, { bananaApiKey: ' Bearer banana-key ' })
-  saveAiSettings(dir, { gptImageModel: 'next' })
-  const saved = loadAiSettings(dir)
+  aiSettingsService.save(dir, { bananaApiKey: ' Bearer banana-key ' })
+  aiSettingsService.save(dir, { gptImageModel: 'next' })
+  const saved = aiSettingsService.load(dir)
   assert.equal(saved.bananaApiKey, 'banana-key')
-  assert.equal(publicAiSettings(saved).hasBananaApiKey, true)
-  for (const v of [localAiSecrets(dir), publicAiSettings(saved), store.state()])
+  assert.equal(aiSettingsService.getPublicSettings(saved).hasBananaApiKey, true)
+  for (const v of [
+    aiSettingsService.getLocalSecrets(dir),
+    aiSettingsService.getPublicSettings(saved),
+    store.state(),
+  ]) {
     assert.doesNotMatch(JSON.stringify(v), /banana-key/)
-  saveAiSettings(dir, { bananaApiKey: '' })
-  assert.equal(publicAiSettings(loadAiSettings(dir)).hasBananaApiKey, false)
+  }
+  aiSettingsService.save(dir, { bananaApiKey: '' })
+  assert.equal(
+    aiSettingsService.getPublicSettings(aiSettingsService.load(dir)).hasBananaApiKey,
+    false,
+  )
 })
 test('修稿预览只发局部和指定参考，确认后留下带孔选区和原稿，可单步撤销重做', async (t) => {
   const { store, req, session, asset, act, region, layers, original } = await setup(t)
@@ -275,7 +287,7 @@ test('修稿预览只发局部和指定参考，确认后留下带孔选区和�
   assert.equal(merged.info.width, asset.width)
   assert.equal(merged.info.height, asset.height)
   assert.equal(merged.data[0], 255)
-  // Both pixels are in the uploaded square, but not inside the actual correction.
+  // 两个像素都在上传的方图内，但均位于实际修正区之外。
   assert.equal(merged.data[(800 * 140 + 535) * 3], 255)
   assert.equal(merged.data[(800 * 165 + 635) * 3], 255)
   assert.ok(merged.data[(800 * 210 + 640) * 3] < 205)
@@ -293,7 +305,7 @@ test('修稿预览只发局部和指定参考，确认后留下带孔选区和�
   )
   validateProject(store.project)
 })
-for (const provider of ['nai', 'gpt'] as const)
+for (const provider of ['nai', 'gpt'] as const) {
   test(provider + ' 修稿沿用生图接口，原图和参考图有独立用途', async (t) => {
     const { store, session, req } = await setup(t)
     const ref = await store.importImage(await png(200, 420), 'character')
@@ -325,6 +337,7 @@ for (const provider of ['nai', 'gpt'] as const)
     edit.cancel(req.jobId)
     await assert.rejects(edit.apply(req.jobId), /没有可贴回/)
   })
+}
 test('原稿或选区变化后旧预览不能提交，放弃不会占用工程', async (t) => {
   const { req, session, store, act, region } = await setup(t)
   const edit = session()
@@ -335,7 +348,7 @@ test('原稿或选区变化后旧预览不能提交，放弃不会占用工程',
   assert.deepEqual(store.project, before)
   edit.cancel()
   await edit.preview({ ...req, jobId: randomUUID() })
-  store.replace(createProject())
+  store.replace({ project: createProject() })
   await assert.rejects(edit.apply(req.jobId), /没有可贴回/)
   await assert.rejects(edit.preview(req), /切换/)
   assert.equal(store.project.assets.length, 0)
@@ -386,14 +399,17 @@ test('取消正在执行的修稿后，迟到的结果不能进入新工程', as
   })
   const pending = edit.preview(req)
   await started
-  store.replace(createProject())
+  store.replace({ project: createProject() })
   finish(await sample())
   await assert.rejects(pending, /取消/)
   assert.equal(store.project.assets.length, 0)
 })
 test('V5 只重试明确的并发占用，拒付、普通限速和超时均不重放', async () => {
-  const payload = await preparePayload(naiV5RecipeSchema.parse({ prompt: 'test' }), {
-    references: [],
+  const payload = await naiV5Service.preparePayload({
+    recipe: naiV5RecipeSchema.parse({ prompt: 'test' }),
+    sources: {
+      references: [],
+    },
   })
   for (const [status, message] of [
     [402, 'balance'],
@@ -402,31 +418,31 @@ test('V5 只重试明确的并发占用，拒付、普通限速和超时均不�
   ] as const) {
     let calls = 0
     await assert.rejects(
-      requestNaiV5(
+      naiV5Service.requestNaiV5({
         payload,
-        'key',
-        async () => {
+        token: 'key',
+        fetchImpl: async () => {
           calls++
           return new Response(message, { status })
         },
-        new AbortController().signal,
-      ),
+        signal: new AbortController().signal,
+      }),
       /HTTP/,
     )
     assert.equal(calls, 1)
   }
   const controller = new AbortController()
   let calls = 0
-  const pending = requestNaiV5(
+  const pending = naiV5Service.requestNaiV5({
     payload,
-    'key',
-    async () => {
+    token: 'key',
+    fetchImpl: async () => {
       calls++
       setImmediate(() => controller.abort())
       return new Response('Concurrent generation is locked', { status: 429 })
     },
-    controller.signal,
-  )
+    signal: controller.signal,
+  })
   await assert.rejects(pending, { name: 'AbortError' })
   assert.equal(calls, 1)
 })
@@ -470,16 +486,16 @@ test('改变原稿位置、角度和构图时修稿跟随，移动修稿本身�
     /解锁/,
   )
   act({ type: 'history.undo' })
-  const solo = createPasteAction(captureLayer(store.project, id))
+  const solo = createPasteAction({ copy: captureLayer({ project: store.project, id }) })
   assert.equal(solo.layers.filter((l) => l.patchSourceId === solo.selectedId).length, 1)
-  const paste = createPasteAction(captureLayer(store.project, frame.id))
+  const paste = createPasteAction({ copy: captureLayer({ project: store.project, id: frame.id }) })
   const copy = paste.layers.find((l) => l.imageMask)!
   assert.equal(
     linkedOriginal(paste.layers, copy)?.id,
     paste.layers.find((l) => l.assetId === req.assetId)?.id,
   )
   const project = structuredClone(store.project)
-  const variant = duplicateVariant(project, project.pages[0], randomUUID())
+  const variant = duplicateVariant({ project, source: project.pages[0], newPageId: randomUUID() })
   assert.ok(
     linkedOriginal(
       variant.layers,

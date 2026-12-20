@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createProject, type Asset } from '../src/shared/model'
-import { linkedScriptPages } from '../src/renderer/src/editor'
-import { resolveStoryAnchor, storyLinkIssue } from '../src/shared/story-links'
-import { applyAction } from '../src/shared/actions'
-import { parseStory, scriptPages, splitScriptShot } from '../src/shared/story-layout'
+
+import { createProject, type Asset } from '@/shared/model'
+import { pageService } from '@/renderer/src/service/editor'
+import { resolveStoryAnchor, storyLinkIssue } from '@/shared/story-links'
+import { applyAction } from '@/shared/actions'
+import { parseStory, scriptPages, splitScriptShot } from '@/shared/story-layout'
+
 test('中文原文保留，重句能按顺序拆镜，分页、右读顺序及角色引用可直接进入工程', () => {
   const shots = parseStory('她看向玻璃。“这个。”“这个。”\r\n\r\n「你确定？」\r\n\r\n他投了币。')
   assert.equal(shots.length, 3)
@@ -33,7 +35,14 @@ test('中文原文保留，重句能按顺序拆镜，分页、右读顺序及�
   project.assets.push(asset)
   shots[0].lines[0].designId = asset.id
   shots[0].lines[0].speaker = '瑞穗'
-  const result = scriptPages(shots, anchor, '玻璃', 3, 'grid', true)
+  const result = scriptPages({
+    shots,
+    paper: anchor,
+    title: '玻璃',
+    perPage: 3,
+    layout: 'grid',
+    isRtl: true,
+  })
   assert.equal(result.length, 2)
   const frames = result[0].layers.filter((l) => l.kind === 'panel')
   assert.ok(frames[1].x > frames[2].x)
@@ -47,11 +56,14 @@ test('中文原文保留，重句能按顺序拆镜，分页、右读顺序及�
     anchor: { id: anchor.id, side: 'after' as const },
     pages: result,
   }
-  const inserted = applyAction(project, action)
+  const inserted = applyAction({ input: project, action })
   assert.equal(inserted.pages.length, 3)
   assert.deepEqual(inserted.pages[0], anchor)
   assert.equal(inserted.activePageId, result[0].id)
-  assert.throws(() => applyAction(project, { ...action, pages: [result[0], result[0]] }), /重复/)
+  assert.throws(
+    () => applyAction({ input: project, action: { ...action, pages: [result[0], result[0]] } }),
+    /重复/,
+  )
   assert.equal(project.pages.length, 1)
 })
 
@@ -61,14 +73,22 @@ test('整话批量建页保留每个镜头和重句的原文位置，翻页不�
   const shots = parseStory('开门。“ 好 ”“好”\n\n她回头。\n\n「好」')
   shots[2].pageBreakBefore = true
   for (const direction of ['rtl', 'ltr'] as const) {
-    const pages = linkedScriptPages(shots, paper, 4, direction)
+    const pages = pageService.getLinkedScriptPages({
+      sequence: shots,
+      paper,
+      perPage: 4,
+      direction,
+    })
     assert.equal(pages.length, 2)
     const panels = pages[0].layers.filter((layer) => layer.kind === 'panel')
     assert.equal(panels[0].x > panels[1].x, direction === 'rtl')
-    const result = applyAction(project, {
-      type: 'pages.insert',
-      pages,
-      anchor: { id: paper.id, side: 'after' },
+    const result = applyAction({
+      input: project,
+      action: {
+        type: 'pages.insert',
+        pages,
+        anchor: { id: paper.id, side: 'after' },
+      },
     })
     assert.equal(result.revision, project.revision + 1)
     for (const page of result.pages.slice(1)) {

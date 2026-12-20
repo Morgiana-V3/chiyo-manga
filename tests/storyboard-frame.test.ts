@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cameraSetup, cameraView, initialLens, type CameraScene } from '../src/shared/camera-stage'
-import { bindStage, packStage, placeStage } from '../src/shared/stage-model'
-import { subjectColor } from '../src/shared/scene-orientation'
-import { renderStoryboardFrame } from '../src/shared/storyboard-frame'
 
-function colors(pixels: Uint8ClampedArray) {
+import { cameraSetup, cameraView, initialLens, type CameraScene } from '@/shared/camera-stage'
+import { bindStage, packStage, placeStage } from '@/shared/stage-model'
+import { subjectColor } from '@/shared/scene-orientation'
+import { renderStoryboardFrame } from '@/shared/storyboard-frame'
+
+const colors = (pixels: Uint8ClampedArray) => {
   const result = new Set<number>()
   for (let i = 0; i < pixels.length; i += 4) {
-    if (pixels[i + 3]) result.add((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2])
+    if (pixels[i + 3]) {
+      result.add((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2])
+    }
   }
   return result
 }
@@ -20,7 +23,12 @@ test('分镜按每格独立画幅重新取景，同一镜头复用时不改变�
     [480, 196],
     [186, 480],
   ]) {
-    const result = renderStoryboardFrame(scene, width / height, 480, false)
+    const result = renderStoryboardFrame({
+      scene,
+      aspect: width / height,
+      edge: 480,
+      isSubjectsOnly: false,
+    })
     assert.deepEqual([result.width, result.height], [width, height])
     const palette = colors(result.pixels)
     for (const slot of [1, 2]) {
@@ -44,17 +52,17 @@ test('只显示人物时先隐藏遮挡的灰模和道具，保留原镜头的�
     ],
   }
   const shot = bindStage(scene, { stageModels: [wall] })
-  const full = renderStoryboardFrame(shot, 1, 200, false)
-  const cast = renderStoryboardFrame(shot, 1, 200, true)
+  const full = renderStoryboardFrame({ scene: shot, aspect: 1, edge: 200, isSubjectsOnly: false })
+  const cast = renderStoryboardFrame({ scene: shot, aspect: 1, edge: 200, isSubjectsOnly: true })
   assert.ok(colors(full.pixels).size > 2)
   assert.ok(!colors(full.pixels).has(parseInt(subjectColor(0).slice(1), 16)))
   assert.ok(colors(cast.pixels).has(parseInt(subjectColor(0).slice(1), 16)))
   assert.equal(cast.pixels[3], 0)
-  const actorOnly = renderStoryboardFrame(
-    { ...scene, stage: undefined, obstacles: [] },
-    1,
-    200,
-    true,
-  )
+  const actorOnly = renderStoryboardFrame({
+    scene: { ...scene, stage: undefined, obstacles: [] },
+    aspect: 1,
+    edge: 200,
+    isSubjectsOnly: true,
+  })
   assert.deepEqual(cast.pixels, actorOnly.pixels)
 })

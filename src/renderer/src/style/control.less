@@ -1,0 +1,141 @@
+/* 漫画页变换、选区、分格和原位文字共用同一套工具栏控件。 */
+
+.composition-controls {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 4px;
+  border: 1px solid var(--workspace-line, var(--line));
+  border-radius: var(--workspace-radius);
+  background: var(--surface);
+  box-shadow: 0 6px 20px #0005;
+  cursor: default;
+  pointer-events: auto;
+}
+
+.composition-controls .finish-composition {
+  margin-left: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.composition-controls :is(.text-control, .is-text-control) {
+  width: auto;
+  padding: 0 6px;
+}
+
+.composition-controls :where(.field-label) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.composition-controls :where(.field-input) {
+  width: 52px;
+}
+
+.composition-controls > :where(.control-btn) {
+  flex: none;
+  width: 31px;
+  min-height: 30px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.composition-controls > :where(.control-btn):where(:enabled):hover {
+  background: var(--surface-raised);
+}
+
+.composition-controls > :where(.control-btn):is([aria-pressed='true'], [aria-expanded='true']) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.composition-controls > .technique-trigger {
+  width: auto;
+  padding-inline: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@container (width < 700px) {
+  .composition-controls > :where(.control-btn),
+  .composition-controls > .technique-trigger {
+    width: 28px;
+    padding-inline: 0;
+  }
+
+  .technique-trigger :where(.item-text) {
+    display: none;
+  }
+}
+
+@container (width < 585px) {
+  .composition-controls {
+    width: min(100%, 310px);
+  }
+}
+
+/* 工作台助手、输入工具和回复区共享的图标按钮。 */
+
+.canvas-agent .ai-icon-btn,
+.canvas-agent .icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.canvas-agent .ai-action-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.canvas-agent :is(.ai-icon-btn, .icon-button):hover:enabled {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.canvas-agent .ai-icon-btn[aria-expanded='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 图层属性的复选项与说明保持在同一组内。 */
+
+.composition-layer-properties :where(.field-label):has(> :where(.field-input)[type='checkbox']) {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.5;
+}
+
+/* 配方参数及参考图分组共享相同的表单容器。 */
+
+.recipe-content .recipe-group {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #26272d;
+}
+
+.recipe-content .recipe-group:last-child {
+  margin-bottom: 0;
+}

@@ -1,0 +1,20 @@
+* {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--selection-fill);
+  color: var(--text);
+}
+
+.app-body {
+  margin: 0;
+  overflow: hidden;
+}
+
+:where(.control-btn),
+:where(.field-input),
+:where(.memo-input),
+:where(.choice-input) {
+  font: inherit;
+}

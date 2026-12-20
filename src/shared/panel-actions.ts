@@ -1,35 +1,64 @@
+/** 执行画格切分和版式套用，维护格框、内容裁切与镜头继承关系。 */
+import type { AnnotationRegion } from '@/shared/schema/annotation'
+import type { Layer, Page } from '@/shared/schema/project'
+
+import type { Point } from './polygon'
+import { UserIssue } from './outcome'
 import { buildTemplatePanels } from './panel-templates'
 import { letteringOutline } from './lettering'
-import { isBlankPage, makeLayer } from './model'
+import { isBlankPage, makeLayer, type Action } from './model'
 import { remapTailAnchors, paperPoint } from './tail-anchor'
-import { draftFrameSchema } from './draft-schema'
-import type { DraftFrame } from './draft-schema'
-import type { AnnotationRegion } from './annotations'
-import type { Action, Layer, Page } from './model'
+import { draftFrameSchema, type DraftFrame } from './draft-schema'
 import { childrenOf, isLayerLocked, orderedLayers } from './layers'
-import { splitPanel, localPoint, layerPaperPoint, type Point } from './panel-geometry'
+import { splitPanel, splitShotTarget, localPoint, layerPaperPoint } from './panel-geometry'
 
-function fitDraftPanel(
-  original: Layer,
-  panel: Layer,
-  frame: DraftFrame,
-  vertices: Point[],
-  imageId: string,
-) {
-  // Pixel crops need integer bounds. Keep fractional cut edges in the polygon.
+const fitDraftPanel = ({
+  original,
+  panel,
+  frame,
+  vertices,
+  imageId,
+}: {
+  original: Layer
+  panel: Layer
+  frame: DraftFrame
+  vertices: Point[]
+  imageId: string
+}) => {
+  // 像素裁片边界必须取整，精确的小数切边保留在多边形里。
   const pixels: Point[] = vertices.map(([x, y]) => [
     frame.left + x * frame.width,
     frame.top + y * frame.height,
   ])
-  function bounds(axis: 0 | 1, start: number, size: number, panelSize: number) {
+  const bounds = ({
+    axis,
+    start,
+    size,
+    panelSize,
+  }: {
+    axis: 0 | 1
+    start: number
+    size: number
+    panelSize: number
+  }) => {
     const coords = pixels.map((p) => p[axis])
     const min = Math.floor(Math.min(...coords))
     const max = Math.ceil(Math.max(...coords))
     const extent = Math.min(size, Math.max(8, Math.ceil((8 * size) / panelSize), max - min))
     return [Math.min(min, start + size - extent), extent]
   }
-  const [left, w] = bounds(0, frame.left, frame.width, original.width)
-  const [top, h] = bounds(1, frame.top, frame.height, original.height)
+  const [left, w] = bounds({
+    axis: 0,
+    start: frame.left,
+    size: frame.width,
+    panelSize: original.width,
+  })
+  const [top, h] = bounds({
+    axis: 1,
+    start: frame.top,
+    size: frame.height,
+    panelSize: original.height,
+  })
   const crop = draftFrameSchema.parse({
     left,
     top,
@@ -54,7 +83,7 @@ function fitDraftPanel(
   })
 }
 
-function rebaseRegion(region: AnnotationRegion, original: Layer, panel: Layer) {
+const rebaseRegion = (region: AnnotationRegion, original: Layer, panel: Layer) => {
   const clamp = (v: number) => Math.min(1, Math.max(0, v))
   const project = ([x, y]: Point): Point => {
     const [px, py] = localPoint(
@@ -65,11 +94,10 @@ function rebaseRegion(region: AnnotationRegion, original: Layer, panel: Layer) {
   }
   const bounded = ([x, y]: Point): Point => [clamp(x), clamp(y)]
   const map = (p: Point) => bounded(project(p))
-  // Clamping crossing vertices individually would move diagonal edges into
-  // approved ink. Insert the real intersections with all four crop edges.
-  function clip(points: Point[]) {
+  // 逐点限制越界顶点会让斜边侵入已确认画稿，需要与裁切框四条边分别求真实交点。
+  const clip = (points: Point[]) => {
     let ring = points.map(project)
-    for (const axis of [0, 1] as const)
+    for (const axis of [0, 1] as const) {
       for (const edge of [0, 1]) {
         const input = ring
         ring = []
@@ -81,9 +109,12 @@ function rebaseRegion(region: AnnotationRegion, original: Layer, panel: Layer) {
             const t = (edge - a[axis]) / (b[axis] - a[axis])
             ring.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
           }
-          if (inside(b)) ring.push(b)
+          if (inside(b)) {
+            ring.push(b)
+          }
         }
       }
+    }
     return ring.map(bounded)
   }
   region.center = map(region.center)
@@ -91,14 +122,16 @@ function rebaseRegion(region: AnnotationRegion, original: Layer, panel: Layer) {
     const points = clip(region.points)
     region.points = points.length >= 3 ? points : [region.center, region.center, region.center]
   }
-  if (region.holes) region.holes = region.holes.map(clip).filter((h) => h.length >= 3)
+  if (region.holes) {
+    region.holes = region.holes.map(clip).filter((h) => h.length >= 3)
+  }
   if (region.rect) {
     const [x, y, w, h] = region.rect
     const [left, top] = map([x, y])
     const [right, bottom] = map([x + w, y + h])
     region.rect = [left, top, Math.max(0.01, right - left), Math.max(0.01, bottom - top)]
   }
-  if (region.radius)
+  if (region.radius) {
     region.radius = Math.max(
       0.01,
       Math.min(
@@ -107,46 +140,54 @@ function rebaseRegion(region: AnnotationRegion, original: Layer, panel: Layer) {
           Math.min(panel.width, panel.height),
       ),
     )
+  }
 }
 
 type SplitAction = Extract<Action, { type: 'panel.split' }>
 
-function splitDistance(action: SplitAction, [x, y]: Point) {
+const splitDistance = (action: SplitAction, [x, y]: Point) => {
   const [ax, ay] = action.from
   const dx = action.to[0] - ax
   const dy = action.to[1] - ay
   return (dx * (y - ay) - dy * (x - ax)) / Math.hypot(dx, dy)
 }
 
-function keepLettering(child: Layer, action: SplitAction) {
+const keepLettering = (child: Layer, action: SplitAction) => {
   const center = layerPaperPoint(child, [child.width / 2, child.height / 2])
   const side = splitDistance(action, center) < 0 ? -1 : 1
-  if (side < 0) child.parentId = action.newPanelId
-  // A single block spanning the new cut stays readable, including lobes and tails.
+  if (side < 0) {
+    child.parentId = action.newPanelId
+  }
+  // 跨过新切线的整块台词及相连气泡和尾巴仍要完整可读。
   if (
     letteringOutline(child).some((point) => side * splitDistance(action, point) < action.gap / 2)
   ) {
     child.breakout = true
   }
   for (const tail of child.tails ?? []) {
-    if (!tail.anchor) continue
+    if (!tail.anchor) {
+      continue
+    }
     const copyId = action.childIds[tail.anchor.layerId]
     const tip = layerPaperPoint(child, [tail.tip[0] * child.width, tail.tip[1] * child.height])
-    if (copyId && splitDistance(action, tip) < 0) tail.anchor.layerId = copyId
+    if (copyId && splitDistance(action, tip) < 0) {
+      tail.anchor.layerId = copyId
+    }
   }
 }
 
-function insertReadingOrder(layers: Layer[], layer: Layer, next: Layer) {
+const insertReadingOrder = (layers: Layer[], layer: Layer, next: Layer) => {
   if (!layer.readingOrder) return
-  // Only shift consecutive occupied slots. Ties still sort by layer order when
-  // the range is locked or exhausted.
+  // 只顺移连续被占用的读序号。范围锁定或耗尽时以图层顺序处理同号情况。
   const adjacent: Layer[] = []
   for (let order = layer.readingOrder + 1; order <= 500; order++) {
     const occupants = layers.filter(
       (entry) => entry.kind === 'panel' && entry.readingOrder === order,
     )
     if (!occupants.length) {
-      for (const entry of adjacent) entry.readingOrder = entry.readingOrder! + 1
+      for (const entry of adjacent) {
+        entry.readingOrder = entry.readingOrder! + 1
+      }
       next.readingOrder = layer.readingOrder + 1
       return
     }
@@ -155,18 +196,26 @@ function insertReadingOrder(layers: Layer[], layer: Layer, next: Layer) {
   }
 }
 
-export function applyPanelSplit(page: Page, action: SplitAction): void {
+/**
+ * 在页面上执行一次分格，按规则分配镜头及所属内容。
+ * @example applyPanelSplit(page, action)
+ */
+export const applyPanelSplit = (page: Page, action: SplitAction): void => {
   const layer = page.layers.find((entry) => entry.id === action.id && entry.kind === 'panel')
-  if (!layer || isLayerLocked(page.layers, layer)) throw new Error('格框不存在或已锁定')
+  if (!layer || isLayerLocked(page.layers, layer)) {
+    throw new UserIssue('格框不存在或已锁定')
+  }
   const children = page.layers.filter((entry) => entry.parentId === layer.id)
-  if (children.some((entry) => entry.kind === 'group' || isLayerLocked(page.layers, entry)))
-    throw new Error('请先解锁格内内容；带裁切的文件夹暂不支持切分')
+  if (children.some((entry) => entry.kind === 'group' || isLayerLocked(page.layers, entry))) {
+    throw new UserIssue('请先解锁格内内容；带裁切的文件夹暂不支持切分')
+  }
   if (
     children.length !== Object.keys(action.childIds).length ||
     children.some((entry) => !action.childIds[entry.id])
-  )
-    throw new Error('裁切内容已变化，请重新读取页面')
-  const [first, second] = splitPanel(layer, action.from, action.to, action.gap)
+  ) {
+    throw new UserIssue('裁切内容已变化，请重新读取页面', 'PROJECT_CHANGED')
+  }
+  const [first, second] = splitPanel({ layer, from: action.from, to: action.to, gapPx: action.gap })
   const next = {
     ...structuredClone(layer),
     id: action.newPanelId,
@@ -176,26 +225,49 @@ export function applyPanelSplit(page: Page, action: SplitAction): void {
   }
   const original = structuredClone(layer)
   delete next.panelStatus
+  // 镜头属于实时关联，切分后只能由一个新格继承。其余画格主动复用同一镜头的关系保持原样。
+  if (layer.storyboardShot) {
+    const owner = action.shotTarget ?? splitShotTarget({ pieces: [first, second] })
+    if (owner === 'original') {
+      delete next.storyboardShot
+    } else {
+      delete layer.storyboardShot
+    }
+  }
   layer.shape = 'polygon'
   layer.vertices = first
-  if (action.keepLettering) insertReadingOrder(page.layers, layer, next)
+  if (action.keepLettering) {
+    insertReadingOrder(page.layers, layer, next)
+  }
   page.layers.splice(page.layers.indexOf(layer) + 1, 0, next)
   const frame = original.draftFrame
   if (frame) {
-    if (!action.childIds[frame.imageId]) throw new Error('底稿取景图层已移除')
-    fitDraftPanel(original, layer, frame, first, frame.imageId)
-    fitDraftPanel(original, next, frame, second, action.childIds[frame.imageId])
+    if (!action.childIds[frame.imageId]) {
+      throw new UserIssue('底稿取景图层已移除')
+    }
+    fitDraftPanel({ original, panel: layer, frame, vertices: first, imageId: frame.imageId })
+    fitDraftPanel({
+      original,
+      panel: next,
+      frame,
+      vertices: second,
+      imageId: action.childIds[frame.imageId],
+    })
   }
   for (const annotation of page.annotations ?? []) {
-    if (annotation.panelId !== original.id) continue
+    if (annotation.panelId !== original.id) {
+      continue
+    }
     const [nx, ny] = annotation.region.center
     const position = paperPoint(original, [nx * original.width, ny * original.height])
-    // The signed side also assigns a centre in the new gutter to its nearest piece.
+    // 中心落在新增格缝内时，利用相对切线的有符号距离分配给最近的子格。
     const target = splitDistance(action, position) < 0 ? next : layer
     annotation.panelId = target.id
-    if (frame) rebaseRegion(annotation.region, original, target)
+    if (frame) {
+      rebaseRegion(annotation.region, original, target)
+    }
   }
-  // Insert next to each original so relative artwork stacking remains unchanged.
+  // 新图层插到各自原图层旁，保持原来的相对叠放顺序。
   for (const child of children) {
     if (action.keepLettering && (child.kind === 'balloon' || child.kind === 'text')) {
       keepLettering(child, action)
@@ -232,21 +304,25 @@ export function applyPanelSplit(page: Page, action: SplitAction): void {
       }
     }
     remapTailAnchors(copy, (id) => action.childIds[id] ?? id)
-    if (copy.patchSourceId) copy.patchSourceId = action.childIds[copy.patchSourceId]
+    if (copy.patchSourceId) {
+      copy.patchSourceId = action.childIds[copy.patchSourceId]
+    }
     page.layers.splice(page.layers.indexOf(child) + 1, 0, {
       ...copy,
       id: action.childIds[child.id],
       parentId: next.id,
     })
   }
-  if (page.layers.length > 500) throw new Error('分格后将超过每页 500 个图层的上限')
+  if (page.layers.length > 500) {
+    throw new UserIssue('分格后将超过每页 500 个图层的上限')
+  }
 }
 
-export function hasTemplateContent(page: Page) {
+const hasTemplateContent = (page: Page) => {
   return !isBlankPage({ ...page, layers: page.layers.filter((l) => l.kind !== 'group') })
 }
 
-function remapArtwork(child: Layer, old: Layer, target: Layer) {
+const remapArtwork = (child: Layer, old: Layer, target: Layer) => {
   const [cx, cy] = localPoint(old, [child.x + child.width / 2, child.y + child.height / 2])
   const sx = target.width / old.width
   const sy = target.height / old.height
@@ -264,11 +340,12 @@ function remapArtwork(child: Layer, old: Layer, target: Layer) {
   } else if (child.kind !== 'text' && child.kind !== 'balloon') {
     const width = Math.max(8, Math.min(10000, child.width * sx))
     const height = Math.max(8, Math.min(10000, child.height * sy))
-    if (child.kind === 'stroke')
+    if (child.kind === 'stroke') {
       child.points = child.points.map(([px, py]) => [
         (px * width) / child.width,
         (py * height) / child.height,
       ])
+    }
     Object.assign(child, { width, height })
   }
   const [paperX, paperY] = layerPaperPoint(target, [x, y])
@@ -278,29 +355,37 @@ function remapArtwork(child: Layer, old: Layer, target: Layer) {
     ((((child.rotation - old.rotation + target.rotation + 180) % 360) + 360) % 360) - 180
 }
 
-// Keep a remapped frame and the ink clipped to it at the same depth relative
-// to the other remapped frames. Unrelated siblings keep their own positions.
-function stackRemappedFrames(page: Page, backToFront: Layer[]) {
+// 重映射画格及其内部画稿时，在其他重映射格框之间保持原有深度，保留无关同级图层的位置。
+const stackRemappedFrames = (page: Page, backToFront: Layer[]) => {
   const rank = new Map(backToFront.map((panel, index) => [panel.id, index]))
   const layers = orderedLayers(page.layers)
   for (const layer of [...layers].reverse()) {
-    if (rank.has(layer.id)) continue
+    if (rank.has(layer.id)) {
+      continue
+    }
     const clip = rank.get(layer.parentId ?? '')
-    if (clip !== undefined) rank.set(layer.id, clip)
-    else if (layer.kind === 'group') {
+    if (clip !== undefined) {
+      rank.set(layer.id, clip)
+    } else if (layer.kind === 'group') {
       const children = childrenOf(layers, layer.id)
       const first = rank.get(children[0]?.id ?? '')
-      if (first !== undefined && children.every((child) => rank.get(child.id) === first))
+      if (first !== undefined && children.every((child) => rank.get(child.id) === first)) {
         rank.set(layer.id, first)
+      }
     }
   }
   const slots = new Map<string | null, number[]>()
   for (const [index, layer] of layers.entries()) {
-    if (!rank.has(layer.id)) continue
+    if (!rank.has(layer.id)) {
+      continue
+    }
     const folder = layer.folderId ?? null
     const group = slots.get(folder)
-    if (group) group.push(index)
-    else slots.set(folder, [index])
+    if (group) {
+      group.push(index)
+    } else {
+      slots.set(folder, [index])
+    }
   }
   for (const group of slots.values()) {
     const sorted = group.map((i) => layers[i]).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!)
@@ -311,17 +396,21 @@ function stackRemappedFrames(page: Page, backToFront: Layer[]) {
   page.layers = orderedLayers(layers)
 }
 
-export function applyTemplate(
+/**
+ * 将指定分格模板应用到页面并更新关联内容。
+ * @example applyTemplate(page, action)
+ */
+export const applyTemplate = (
   page: Page,
   action: Extract<Action, { type: 'panel.apply-template' }>,
-) {
+) => {
   const frames = buildTemplatePanels(page, action.templateId, { ...action, order: 'reading' })
-  const overlay = action.mode !== 'remap'
-  const transparent =
-    (overlay && hasTemplateContent(page)) ||
+  const isOverlay = action.mode !== 'remap'
+  const isTransparent =
+    (isOverlay && hasTemplateContent(page)) ||
     !!page.approvedDraft ||
     page.layers.some((l) => l.kind === 'image' && !l.parentId)
-  const originals = overlay
+  const originals = isOverlay
     ? []
     : page.layers
         .filter((l) => l.kind === 'panel')
@@ -329,14 +418,18 @@ export function applyTemplate(
           (a, b) =>
             (a.readingOrder ?? Infinity) - (b.readingOrder ?? Infinity) || a.y - b.y || b.x - a.x,
         )
-  // Coordinates are page-relative even inside folders. Use the nearest clipping owner.
+  // 文件夹内部也使用纸面坐标，裁切范围由最近的所属格框确定。
   const artworkByClip = new Map<string, Layer[]>()
-  if (!overlay) {
+  if (!isOverlay) {
     const byId = new Map(page.layers.map((l) => [l.id, l]))
     for (const layer of page.layers) {
       let ancestor: Layer | undefined = layer
-      while (ancestor && !ancestor.parentId) ancestor = byId.get(ancestor.folderId ?? '')
-      if (!ancestor) continue
+      while (ancestor && !ancestor.parentId) {
+        ancestor = byId.get(ancestor.folderId ?? '')
+      }
+      if (!ancestor) {
+        continue
+      }
       const members = artworkByClip.get(ancestor.id) ?? []
       members.push(layer)
       artworkByClip.set(ancestor.id, members)
@@ -346,7 +439,7 @@ export function applyTemplate(
   const targets = frames.map((frame, index) => {
     const old = originals[index]
     const children = old ? page.layers.filter((l) => l.parentId === old.id) : []
-    const locked = old && isLayerLocked(page.layers, old)
+    const isLocked = old && isLayerLocked(page.layers, old)
     const clipped = children.map((child) => {
       const members = artworkByClip.get(child.id) ?? []
       return {
@@ -355,39 +448,49 @@ export function applyTemplate(
         frozen: members.some((l) => isLayerLocked(page.layers, l) || l.kind === 'panel'),
       }
     })
-    // Keep the original clip for every protected subtree.
-    const reuse = old && !locked && !clipped.some((c) => c.frozen)
+    // 受保护的子树逐一保留当前裁切关系。
+    const isReuse = old && !isLocked && !clipped.some((c) => c.frozen)
     const target = makeLayer('panel', {
-      ...(reuse ? old : { id: action.newPanelIds?.[added.length] ?? crypto.randomUUID() }),
+      ...(isReuse ? old : { id: action.newPanelIds?.[added.length] ?? crypto.randomUUID() }),
       ...frame,
-      name: reuse ? old.name : '漫画格 ' + (index + 1),
+      name: isReuse ? old.name : '漫画格 ' + (index + 1),
       rotation: frame.rotation ?? 0,
       bleedRestore: undefined,
-      fill: transparent || (old && !reuse) ? 'none' : frame.fill,
+      fill: isTransparent || (old && !isReuse) ? 'none' : frame.fill,
     })
-    if (!locked && old) {
-      for (const { child, members, frozen } of clipped) {
-        if (frozen) continue
-        for (const member of members) remapArtwork(member, old, target)
+    if (!isLocked && old) {
+      for (const { child, members, frozen: isFrozen } of clipped) {
+        if (isFrozen) {
+          continue
+        }
+        for (const member of members) {
+          remapArtwork(member, old, target)
+        }
         child.parentId = target.id
       }
     }
-    if (reuse) Object.assign(old, target)
-    else added.push(target)
+    if (isReuse) {
+      Object.assign(old, target)
+    } else {
+      added.push(target)
+    }
     return target
   })
-  if (action.newPanelIds && added.length !== action.newPanelIds.length)
-    throw new Error('模板新增画格编号数量不匹配')
+  if (action.newPanelIds && added.length !== action.newPanelIds.length) {
+    throw new UserIssue('模板新增画格编号数量不匹配')
+  }
   const stackOrder =
     typeof action.templateId === 'string' ? undefined : action.templateId.stackOrder
-  if (stackOrder && overlay) page.layers.push(...stackOrder.map((index) => targets[index]))
-  else {
+  if (stackOrder && isOverlay) {
+    page.layers.push(...stackOrder.map((index) => targets[index]))
+  } else {
     page.layers.push(...added)
-    if (stackOrder)
+    if (stackOrder) {
       stackRemappedFrames(
         page,
         stackOrder.map((index) => targets[index]),
       )
+    }
   }
   return targets[0].id
 }

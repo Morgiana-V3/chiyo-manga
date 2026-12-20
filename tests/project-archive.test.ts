@@ -13,13 +13,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { strToU8, unzipSync, zipSync } from 'fflate'
-import { projectArchiveSource, readProjectArchive } from '../src/main/project-archive'
-import { readSnapshot, sha256, writeSnapshot } from '../src/main/project-file'
-import { writeProjectZip } from '../src/main/project-zip'
-import { applyAction } from '../src/shared/actions'
-import { assetSchema, createProject, makeLayer, publicationPages } from '../src/shared/model'
 
-function fixture(t: TestContext) {
+import {
+  projectArchiveSource,
+  readProjectArchive,
+  sha256,
+  projectFile,
+  writeProjectZip,
+} from '@/main/module/project'
+import { applyAction } from '@/shared/actions'
+import { assetSchema, createProject, makeLayer, publicationPages } from '@/shared/model'
+
+const fixture = (t: TestContext) => {
   const root = mkdtempSync(join(tmpdir(), 'chiyo-archive-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const project = createProject('稿件往返')
@@ -46,8 +51,11 @@ function fixture(t: TestContext) {
 
 test('逐项打包兼容常规 ZIP，读入时只提取需要的素材', (t) => {
   const { root, file, project, key, data } = fixture(t)
-  const digest = writeSnapshot(file, projectArchiveSource(project, root))
-  assert.equal(digest, readSnapshot(file).sha256)
+  const digest = projectFile.writeSnapshot({
+    path: file,
+    source: projectArchiveSource(project, root),
+  })
+  assert.equal(digest, projectFile.readSnapshot(file).sha256)
   assert.deepEqual(Buffer.from(unzipSync(readFileSync(file))[key]), data)
   const book = readProjectArchive(file)
   assert.deepEqual(book.project, project)
@@ -65,8 +73,16 @@ test('逐项打包兼容常规 ZIP，读入时只提取需要的素材', (t) => 
   )
   assert.deepEqual(extracted, [key])
   writeFileSync(join(root, key), 'bad cache')
-  assert.throws(() => writeSnapshot(file, projectArchiveSource(project, root), digest), /本机素材/)
-  assert.equal(readSnapshot(file).sha256, digest)
+  assert.throws(
+    () =>
+      projectFile.writeSnapshot({
+        path: file,
+        source: projectArchiveSource(project, root),
+        expected: digest,
+      }),
+    /本机素材/,
+  )
+  assert.equal(projectFile.readSnapshot(file).sha256, digest)
   assert.ok(!readdirSync(root).some((n) => n.endsWith('.tmp')))
 })
 
@@ -101,7 +117,7 @@ test('拒绝重复条目、被截断的目录、被更改的内容与单项异�
     [key, data],
   ])
   assert.throws(() => readProjectArchive(file), /损坏/)
-  writeSnapshot(file, projectArchiveSource(project, root))
+  projectFile.writeSnapshot({ path: file, source: projectArchiveSource(project, root) })
   const zip = readFileSync(file)
   writeFileSync(file, zip.subarray(0, zip.length - 6))
   assert.throws(() => readProjectArchive(file), /损坏/)
@@ -133,16 +149,21 @@ test('整册保留多轮试排和历史图，超过旧数量上限仍能在原�
   }
   function* entries(): Generator<[string, Uint8Array]> {
     yield ['project.json', Buffer.from(JSON.stringify(project))]
-    for (const asset of project.assets) yield ['assets/' + asset.id + '.png', data]
+    for (const asset of project.assets) {
+      yield ['assets/' + asset.id + '.png', data]
+    }
   }
   writeProjectZip(file, entries())
   const restored = readProjectArchive(file).project
   assert.deepEqual(restored, project)
   const newPageId = randomUUID()
-  const next = applyAction(restored, {
-    type: 'page.duplicate-variant',
-    sourcePageId: source.id,
-    newPageId,
+  const next = applyAction({
+    input: restored,
+    action: {
+      type: 'page.duplicate-variant',
+      sourcePageId: source.id,
+      newPageId,
+    },
   })
   assert.deepEqual(publicationPages(next), publicationPages(project))
   assert.equal(next.pages.length, 302)
@@ -151,8 +172,7 @@ test('整册保留多轮试排和历史图，超过旧数量上限仍能在原�
   assert.deepEqual(next.assets, project.assets)
 })
 
-// Opt in to writing several GiB of actual payload and reading the last ZIP64 member.
-// The regular suite must stay usable on small disks.
+// 写入数 GiB 实际数据并回读最后一条 ZIP64 记录。仅显式启用，避免常规测试占满小磁盘。
 test(
   '实际保存与读取跨过 512 MiB、1 GiB 与 4 GiB 的整册',
   { skip: process.env.CHIYO_TEST_LARGE_ARCHIVE !== '1' },
@@ -167,11 +187,13 @@ test(
     })
     function* entries(): Generator<[string, Uint8Array]> {
       yield ['project.json', Buffer.from(JSON.stringify(project))]
-      for (const a of project.assets) yield ['assets/' + a.id + '.png', sample]
+      for (const a of project.assets) {
+        yield ['assets/' + a.id + '.png', sample]
+      }
     }
     const digest = writeProjectZip(file, entries())
     assert.ok(statSync(file).size > 2 ** 32)
-    assert.equal(readSnapshot(file).sha256, digest)
+    assert.equal(projectFile.readSnapshot(file).sha256, digest)
     const book = readProjectArchive(file)
     assert.deepEqual(book.project, project)
     const end = 'assets/' + project.assets.at(-1)!.id + '.png'

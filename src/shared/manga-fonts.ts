@@ -1,4 +1,7 @@
-import type { Layer, Project } from './model'
+/** 整理漫画排字的字体、字重和说话人风格，供文字编辑与输出共用。 */
+import type { Layer, Project } from '@/shared/schema/project'
+
+import { UserIssue } from './outcome'
 import { isLayerLocked } from './layers'
 
 export const mangaFonts = [
@@ -35,15 +38,24 @@ export const mangaFonts = [
   },
 ] as const
 
-export function fontFamily(id?: string) {
+/**
+ * 根据工程字体标识生成浏览器使用的字体族名。
+ * @example fontFamily(id)
+ */
+export const fontFamily = (id?: string) => {
   const preset = mangaFonts.find((p) => p.value === id)
   if (preset) return preset.family
   if (!id) return '"Microsoft YaHei", sans-serif'
-  // UUIDs are reserved for archived faces. Always quote local family names.
+  // 工程内字体使用唯一编号，本机字体族名始终加引号以免误解为关键字。
   const name = /^[a-f\d-]{36}$/i.test(id) ? 'Chiyo-' + id : id
   return '"' + name.replace(/["\\]/g, '\\$&').replace(/[\r\n\f]/g, ' ') + '", sans-serif'
 }
-export function fontWeight(l: Layer) {
+
+/**
+ * 根据图层文字样式计算字重。
+ * @example fontWeight(l)
+ */
+export const fontWeight = (l: Layer) => {
   return (
     l.fontWeight ?? (l.fontFamily === 'shout-heavy' || l.fontFamily === 'sfx-impact' ? 900 : 400)
   )
@@ -62,7 +74,11 @@ const styleKeys = [
   'lineHeight',
 ] as const
 
-export function speakerBalloons(project: Project, source: Layer) {
+/**
+ * 从整个工程找出与来源气泡属于同一说话人的气泡。
+ * @example speakerBalloons(project, source)
+ */
+export const speakerBalloons = (project: Project, source: Layer) => {
   return project.pages.flatMap((page) =>
     page.layers
       .filter(
@@ -72,38 +88,54 @@ export function speakerBalloons(project: Project, source: Layer) {
       .map((layer) => ({ page, layer })),
   )
 }
-export function speakerStyleChanges(project: Project, source: Layer) {
+
+/**
+ * 列出同步说话人样式时实际会变化的气泡。
+ * @example speakerStyleChanges(project, source)
+ */
+export const speakerStyleChanges = (project: Project, source: Layer) => {
   return speakerBalloons(project, source).filter(({ layer }) =>
     styleKeys.some((k) => layer[k] !== source[k]),
   )
 }
-export function syncSpeakerStyle(project: Project, source: Layer) {
-  if (source.kind !== 'balloon' || !source.speaker?.trim())
-    throw new Error('请先选择有说话人的气泡')
+
+/**
+ * 将来源气泡的说话人样式同步到同一角色的其他气泡。
+ * @example syncSpeakerStyle(project, source)
+ */
+export const syncSpeakerStyle = (project: Project, source: Layer) => {
+  if (source.kind !== 'balloon' || !source.speaker?.trim()) {
+    throw new UserIssue('请先选择有说话人的气泡')
+  }
   let count = 0
   for (const { layer } of speakerStyleChanges(project, source)) {
     for (const key of styleKeys) {
-      if (source[key] === undefined) delete layer[key]
-      else Object.assign(layer, { [key]: source[key] })
+      if (source[key] === undefined) {
+        delete layer[key]
+      } else {
+        Object.assign(layer, { [key]: source[key] })
+      }
     }
     count++
   }
   return count
 }
 
-// Borderless lettering is drawn directly on the art. Use an opposite ink for
-// its halo, including in older projects which still store custom RGB values.
-export function letteringHalo(ink: string) {
+// 无框台词直接画在底图上，描边需与字色相反，同时兼容旧工程里的自定义颜色。
+/**
+ * 按文字颜色选择便于辨识的外描边颜色。
+ * @example letteringHalo(ink)
+ */
+export const letteringHalo = (ink: string) => {
   if (ink === 'none') return
   const rgb = Number.parseInt(ink.slice(1), 16)
   const gray = (rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114
   return gray >= 128000 ? '#171717' : '#ffffff'
 }
 
-// The same voice can be carried by different balloon shapes. These presets
-// only affect lettering, never the tail, speaker, direction, text or font size.
+// 同一声线可以搭配不同气泡。预设只修改排字风格，保留尾巴、说话人、方向、内容和字号。
 export const voiceTypes = ['speech', 'inner', 'caption', 'shout', 'whisper', 'broadcast'] as const
-export type VoiceType = (typeof voiceTypes)[number]
+type VoiceType = (typeof voiceTypes)[number]
 export const dialogueVoices: Record<
   VoiceType,
   {
@@ -165,7 +197,11 @@ export const dialogueVoices: Record<
   },
 }
 
-export function voiceStyle(voice: VoiceType, size: number) {
+/**
+ * 根据语气预设和字号生成气泡排字样式。
+ * @example voiceStyle(voice, size)
+ */
+export const voiceStyle = (voice: VoiceType, size: number) => {
   const style = dialogueVoices[voice]
   return {
     fontFamily: style.family,
@@ -173,7 +209,12 @@ export function voiceStyle(voice: VoiceType, size: number) {
     letterSpacing: Math.round(size * style.tracking * 10) / 10,
   }
 }
-export function currentVoice(layer: Layer) {
+
+/**
+ * 根据现有图层属性查找匹配的语气预设。
+ * @example currentVoice(layer)
+ */
+export const currentVoice = (layer: Layer) => {
   return voiceTypes.find((v) => {
     const style = voiceStyle(v, layer.fontSize)
     return (

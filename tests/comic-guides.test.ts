@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import sharp from 'sharp'
+
 import {
   comicGuides,
   guideGroups,
@@ -11,28 +12,28 @@ import {
   findGuides,
   guideById,
   guideReference,
-} from '../src/shared/comic-guides'
-import { libraryReferenceName } from '../src/shared/technique-reference'
-import { techniqueById } from '../src/shared/storyboard-techniques'
+} from '@/shared/comic-guides'
+import { libraryReferenceName } from '@/shared/technique-reference'
+import { techniqueById } from '@/shared/storyboard-techniques'
 import {
   emptyBalloonTypes,
   emptyBalloonInstruction,
   balloonNegative,
   type EmptyBalloon,
-} from '../src/shared/empty-balloon'
-import { inkBalloonIds, inkBalloons } from '../src/shared/ink-balloons'
-import { dialoguePath, dialoguePolygons } from '../src/shared/lettering'
-import { outlineNodes, defaultTail } from '../src/shared/balloon-geometry'
-import { layoutText } from '../src/shared/text-layout'
-import { makeLayer, createProject, layerSchema } from '../src/shared/model'
-import { naiV5RecipeSchema, nextShotRecipe, shotPrompt } from '../src/shared/board'
-import { segmentRequest } from '../src/renderer/src/board/agent-segments'
-import { balloonExamples } from '../src/renderer/src/board/balloon-examples'
-import { techniqueArt } from '../src/shared/technique-art'
-import { shotLines } from '../src/renderer/src/board/shot-review'
-import { preparePayload } from '../src/main/nai-v5'
-import { startMcp } from '../src/main/mcp'
-import { ProjectStore } from '../src/main/project-store'
+} from '@/shared/empty-balloon'
+import { inkBalloonIds, inkBalloons } from '@/shared/ink-balloons'
+import { dialoguePath, dialoguePolygons } from '@/shared/lettering'
+import { outlineNodes, defaultTail } from '@/shared/balloon-geometry'
+import { layoutText } from '@/shared/text-layout'
+import { makeLayer, createProject, layerSchema } from '@/shared/model'
+import { naiV5RecipeSchema, nextShotRecipe, shotPrompt } from '@/shared/board'
+import { segmentRequest } from '@/renderer/src/service/agent-segments'
+import { balloonExamples } from '@/renderer/src/service/balloon-examples'
+import { techniqueArt } from '@/shared/technique-art'
+import { shotLines } from '@/renderer/src/service/shot-review'
+import { naiV5Service } from '@/main/module/generation'
+import { startMcp } from '@/main/module/mcp'
+import { ProjectStore } from '@/main/module/project'
 
 const reference = join(process.cwd(), 'src/renderer/public/reference')
 test('漫画制作指南能用多个词检索，与可套用的分镜技法分开，共用引用名称', () => {
@@ -48,7 +49,9 @@ test('漫画制作指南能用多个词检索，与可套用的分镜技法分�
     assert(
       !JSON.stringify(guideReference(g)).match(/阿穗|瑞穗|小扬|佳佳|阿浩|死者请起立|阿穗放学后/),
     )
-    for (const text of Object.values(g).flat()) assert(text.trim().length > 0, g.id)
+    for (const text of Object.values(g).flat()) {
+      assert(text.trim().length > 0, g.id)
+    }
   }
   assert(findGuides('比例   脚点').some((g) => g.id === 'guide-scale'))
   assert(findGuides('v5 气泡', '气泡对白').length >= 2)
@@ -70,7 +73,9 @@ test('每条制作指南配同尺寸、内容不同的修改前和修改后，�
       assert(info.width >= 900)
       assert.equal(info.channels, 3)
       for (let i = 0; i < data.length; i += 3) {
-        if (data[i] !== data[i + 1] || data[i] !== data[i + 2]) assert.fail(file + ' 带色')
+        if (data[i] !== data[i + 1] || data[i] !== data[i + 2]) {
+          assert.fail(file + ' 带色')
+        }
       }
       pair.push(data)
       files.add(file)
@@ -107,23 +112,24 @@ test('原稿轮廓支持尾巴、八点形变与恢复。切换回基础不会�
       vertical: true,
       autoFit: true,
     })
-    const path = dialoguePath(b)
+    const path = dialoguePath({ layer: b })
     assert.match(path, /^M /)
     assert.doesNotMatch(path, /NaN|Infinity/)
-    assert(!layoutText(b).overflow)
+    assert(!layoutText({ layer: b }).overflow)
     paths.add(path)
     const outline = outlineNodes(b)
     outline[0] = [0.85, 0.5]
-    assert.notEqual(dialoguePath({ ...b, outline }), path)
-    assert.equal(dialoguePath(layerSchema.parse(JSON.parse(JSON.stringify(b)))), path)
-    if (base !== 'caption')
+    assert.notEqual(dialoguePath({ layer: { ...b, outline } }), path)
+    assert.equal(dialoguePath({ layer: layerSchema.parse(JSON.parse(JSON.stringify(b))) }), path)
+    if (base !== 'caption') {
       assert(
-        dialoguePolygons(b)
+        dialoguePolygons({ layer: b })
           .flat(2)
           .some((p) => p[1] > 1.1),
         id,
       )
-    assert.notEqual(dialoguePath({ ...b, balloonInk: null }), path)
+    }
+    assert.notEqual(dialoguePath({ layer: { ...b, balloonInk: null } }), path)
   }
   assert.equal(paths.size, inkBalloonIds.length)
 })
@@ -138,12 +144,15 @@ test('V5 空气泡不改写原始提示，侧向、黑底与旁白约束跟随�
     const prompt = shotPrompt(recipe)
     assert(prompt.includes('on the left'))
     assert(prompt.includes(emptyBalloonTypes[kind][1]))
-    const sent = await preparePayload(recipe, { references: [] })
+    const sent = await naiV5Service.preparePayload({ recipe, sources: { references: [] } })
     assert.equal(sent.input, prompt)
     assert(sent.parameters.negative_prompt.includes('rainy day'))
     assert.equal(sent.parameters.negative_prompt.includes('speech bubble'), kind === 'aside')
     assert.equal(recipe.negative, negative)
-    assert.equal(nextShotRecipe(recipe, true).emptyBalloon, undefined)
+    assert.equal(
+      nextShotRecipe({ source: recipe, isPositionPreserved: true }).emptyBalloon,
+      undefined,
+    )
   }
   assert.equal(emptyBalloonInstruction(), '')
   assert.equal(balloonNegative(negative), negative)
@@ -193,16 +202,16 @@ test('MCP 只读查询指南，只有一个匹配项时按需返回前后两图�
   const forbidden = () => {
     throw Error('不应访问画稿或工作区')
   }
-  const stop = await startMcp(
+  const stop = await startMcp({
     store,
-    forbidden,
-    forbidden,
-    forbidden,
-    forbidden,
-    forbidden,
-    forbidden,
-    reference,
-  )
+    screenshot: forbidden,
+    show: forbidden,
+    renderPage: forbidden,
+    setView: forbidden,
+    closeWindow: forbidden,
+    dragCanvas: forbidden,
+    referenceDirectory: reference,
+  })
   t.after(async () => {
     stop()
     await rm(dir, { recursive: true, force: true })

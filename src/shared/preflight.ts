@@ -1,9 +1,14 @@
+/** 按文字、画格、画稿和审阅状态检查单页输出风险，生成可定位的出稿提示。 */
 import polygonClipping, { type MultiPolygon } from 'polygon-clipping'
-import { adoptedPages, type Project, type Layer, type Page } from './model'
+
+import type { Project, Layer, Page } from '@/shared/schema/project'
+
+import { area, type Point } from './polygon'
+import { adoptedPages } from './model'
 import { bindingEdge, spineGuide } from './book-spreads'
 import { visiblePrintLayers } from './design-features'
 import { paperPolygon } from './breakout'
-import { area, panelVertices, type Point } from './panel-geometry'
+import { panelVertices } from './panel-geometry'
 import { dialoguePolygons } from './lettering'
 import { soundCorners, soundGlyphs } from './sound-lettering'
 import { balloonOverflows, layoutText } from './text-layout'
@@ -12,7 +17,8 @@ import { storyLinkIssue } from './story-links'
 import { pendingReview, reviewParts } from './panel-review'
 import { strokeTouchesPanel } from './ink-path'
 
-export interface PreflightIssue {
+export type PreflightIssue = {
+  /** 用于决定检查方式及定位目标的问题类别。 */
   kind:
     | 'overflow'
     | 'annotation'
@@ -22,9 +28,13 @@ export interface PreflightIssue {
     | 'review'
     | 'balloon-tangent'
     | 'balloon-overlap'
+  /** 导出检查项所属的页面标识。 */
   pageId: string
+  /** 问题图层标识，影响整页时可省略。 */
   layerId?: string
+  /** 需要继续处理的批注标识，无关联时省略。 */
   annotationId?: string
+  /** 向作者展示的检查提示。 */
   label: string
 }
 const box: Point[] = [
@@ -33,7 +43,12 @@ const box: Point[] = [
   [1, 1],
   [0, 1],
 ]
-export function panelReviewProgress(page: Page) {
+
+/**
+ * 汇总当前页的画格复核进度。
+ * @example panelReviewProgress(page)
+ */
+export const panelReviewProgress = (page: Page) => {
   const visible = visiblePrintLayers(page)
   const panels = visible.filter((l) => l.kind === 'panel')
   const pending = panels.filter((l) => pendingReview(l).length)
@@ -42,27 +57,48 @@ export function panelReviewProgress(page: Page) {
   )
   let label = `${done.length}/${panels.length} 格定稿`
   if (!panels.length) {
-    if (visible.some((l) => l.kind !== 'group')) label = '整页画稿'
-    else label = page.story ? '剧本待分镜' : '无正稿画格'
+    if (visible.some((l) => l.kind !== 'group')) {
+      label = '整页画稿'
+    } else {
+      label = page.story ? '剧本待分镜' : '无正稿画格'
+    }
   }
   return { label, first: pending[0], count: pending.length }
 }
-export function panelProgress(page: Page) {
+
+/**
+ * 统计页面中各画格的制作完成情况。
+ * @example panelProgress(page)
+ */
+export const panelProgress = (page: Page) => {
   const { label, count } = panelReviewProgress(page)
   return label + (count ? ' · ' + count + ' 格待核' : '')
 }
-// A wide text box may reach the fold even when every printed glyph is safe.
-function letteringFootprint(l: Layer, layout: typeof layoutText): MultiPolygon {
+// 宽文字框即使靠近装订线，也可能所有实际字形都处于安全区。
+const letteringFootprint = (l: Layer, layout: typeof layoutText): MultiPolygon => {
   if (l.kind === 'balloon' && l.balloonStyle !== 'borderless') {
-    return dialoguePolygons(l).map((poly) => poly.map((ring) => paperPolygon(l, ring)))
+    return dialoguePolygons({ layer: l }).map((poly) => poly.map((ring) => paperPolygon(l, ring)))
   }
   return glyphFootprint(l, layout)
 }
 
-// Keep text-only bounds separate from the balloon outline. An outline may
-// intentionally run off the page even when every line of dialogue fits.
-export function glyphFootprint(l: Layer, layout: typeof layoutText): MultiPolygon {
-  const rect = (x: number, y: number, w: number, h: number): Point[] => [
+// 台词字形和气泡轮廓分开计算。允许轮廓有意出框，同时保证每行台词完整可见。
+/**
+ * 根据排版结果计算文字或音效字在图层内占用的轮廓。
+ * @example glyphFootprint(l, layout)
+ */
+export const glyphFootprint = (l: Layer, layout: typeof layoutText): MultiPolygon => {
+  const rect = ({
+    x,
+    y,
+    width: w,
+    height: h,
+  }: {
+    x: number
+    y: number
+    width: number
+    height: number
+  }): Point[] => [
     [x, y],
     [x + w, y],
     [x + w, y + h],
@@ -74,22 +110,32 @@ export function glyphFootprint(l: Layer, layout: typeof layoutText): MultiPolygo
       const ring = soundCorners(g, curve).map(([x, y]): Point => [x / l.width, y / l.height])
       return [paperPolygon(l, ring)]
     })
-  const balloon = l.kind === 'balloon'
+  const isBalloon = l.kind === 'balloon'
   const blocks = [{ x: 0, y: 0, width: 1, height: 1, text: l.text }, ...(l.lobes ?? [])]
   return blocks.flatMap((block) => {
-    const b = layout(l, block.width * l.width, block.height * l.height, block.text)
+    const b = layout({
+      layer: l,
+      width: block.width * l.width,
+      height: block.height * l.height,
+      text: block.text,
+    })
     return b.extents.flatMap((extent, index) => {
       if (!extent) {
         return []
       }
-      const x = balloon ? (b.width - extent) / 2 : b.left
-      const y = balloon ? (b.height - b.lines.length * b.lineHeight) / 2 : b.top
-      const column = balloon
+      const x = isBalloon ? (b.width - extent) / 2 : b.left
+      const y = isBalloon ? (b.height - b.lines.length * b.lineHeight) / 2 : b.top
+      const column = isBalloon
         ? (b.width - b.size) / 2 + ((b.lines.length - 1) * b.lineHeight) / 2
         : b.width - b.left - b.size
       const ring = l.vertical
-        ? rect(column - index * b.lineHeight, b.columnTops[index], b.size, extent)
-        : rect(x, y + (index + 0.8) * b.lineHeight - b.size, extent, b.size)
+        ? rect({
+            x: column - index * b.lineHeight,
+            y: b.columnTops[index],
+            width: b.size,
+            height: extent,
+          })
+        : rect({ x, y: y + (index + 0.8) * b.lineHeight - b.size, width: extent, height: b.size })
       return [
         [
           paperPolygon(
@@ -101,11 +147,21 @@ export function glyphFootprint(l: Layer, layout: typeof layoutText): MultiPolygo
     })
   })
 }
-function nearFrame(footprint: MultiPolygon, panel: Layer, page: Page, clearance: number) {
+const nearFrame = ({
+  footprint,
+  panel,
+  page,
+  clearance,
+}: {
+  footprint: MultiPolygon
+  panel: Layer
+  page: Page
+  clearance: number
+}) => {
   const frame = paperPolygon(panel, panelVertices(panel))
   return frame.some(([x, y], index) => {
     const [ex, ey] = frame[(index + 1) % frame.length]
-    // A frame intentionally running along the paper edge has no adjoining gutter.
+    // 沿纸边延伸的画格在该侧没有相邻格缝。
     if (
       [0, page.width].some((edge) => Math.abs(x - edge) < 0.01 && Math.abs(ex - edge) < 0.01) ||
       [0, page.height].some((edge) => Math.abs(y - edge) < 0.01 && Math.abs(ey - edge) < 0.01)
@@ -121,22 +177,22 @@ function nearFrame(footprint: MultiPolygon, panel: Layer, page: Page, clearance:
     return footprint.some(([ring]) => {
       let min = Infinity
       let max = -Infinity
-      let nearSegment = false
+      let isNearSegment = false
       for (const [px, py] of ring) {
         const distance = (px - x) * dy - (py - y) * dx
         min = Math.min(min, distance)
         max = Math.max(max, distance)
         const along = (px - x) * dx + (py - y) * dy
         if (Math.hypot(distance, Math.max(0, -along, along - length)) <= clearance) {
-          nearSegment = true
+          isNearSegment = true
         }
       }
-      return nearSegment && (Math.abs(min) <= clearance || Math.abs(max) <= clearance)
+      return isNearSegment && (Math.abs(min) <= clearance || Math.abs(max) <= clearance)
     })
   })
 }
 
-function inkArea(polygons: MultiPolygon) {
+const inkArea = (polygons: MultiPolygon) => {
   return polygons.reduce(
     (sum, [outer, ...holes]) =>
       sum + area(outer) - holes.reduce((cut, ring) => cut + area(ring), 0),
@@ -144,7 +200,7 @@ function inkArea(polygons: MultiPolygon) {
   )
 }
 
-function printedBalloon(layer: Layer, footprint: MultiPolygon) {
+const printedBalloon = (layer: Layer, footprint: MultiPolygon) => {
   const points = footprint.flatMap(([outer]) => outer)
   const xs = points.map(([x]) => x)
   const ys = points.map(([, y]) => y)
@@ -159,14 +215,20 @@ function printedBalloon(layer: Layer, footprint: MultiPolygon) {
   }
 }
 
-export function preflight(
+/**
+ * 对选定页面执行导出前检查，找出画面、边界及排字问题。
+ * @example preflight(project, layout, included)
+ */
+export const preflight = (
   project: Project,
   layout: typeof layoutText = layoutText,
   included?: ReadonlySet<string>,
-): PreflightIssue[] {
+): PreflightIssue[] => {
   const issues: PreflightIssue[] = []
   for (const page of adoptedPages(project)) {
-    if (included && !included.has(page.id)) continue
+    if (included && !included.has(page.id)) {
+      continue
+    }
     const layers = visiblePrintLayers(page)
     const edge = bindingEdge(project, page.id)
     const { x: left, width: band } = spineGuide(page, edge)!
@@ -189,12 +251,13 @@ export function preflight(
         })
       if (l.kind === 'panel') {
         const pending = pendingReview(l)
-        if (pending.length)
+        if (pending.length) {
           report('review', pending.map((part) => reviewParts[part]).join('、') + '有改动，待复核')
+        }
       }
       if (l.kind === 'panel' && !l.sceneCamera) {
         const polygon = paperPolygon(l, panelVertices(l))
-        const ink = layers.some((art, i) => {
+        const isInk = layers.some((art, i) => {
           if (
             (art.parentId && art.parentId !== l.id) ||
             (i < index && l.fill !== 'none' && l.opacity === 1)
@@ -209,11 +272,19 @@ export function preflight(
           if (art.kind === 'stroke') return strokeTouchesPanel(art, l)
           return polygonClipping.intersection([polygon], [paperPolygon(art, box)]).length > 0
         })
-        if (!ink) report('empty-panel', '漫画格缺少画稿或底图')
+        if (!isInk) {
+          report('empty-panel', '漫画格缺少画稿或底图')
+        }
       }
-      if (l.kind !== 'text' && l.kind !== 'balloon') continue
-      if (l.kind === 'balloon' && balloonOverflows(l, layout)) report('overflow', '对白溢出')
-      if (l.kind === 'text' && !l.text.trim()) continue
+      if (l.kind !== 'text' && l.kind !== 'balloon') {
+        continue
+      }
+      if (l.kind === 'balloon' && balloonOverflows(l, layout)) {
+        report('overflow', '对白溢出')
+      }
+      if (l.kind === 'text' && !l.text.trim()) {
+        continue
+      }
       const layer = anchoredLayer(page, project.assets, l)
       let footprint = letteringFootprint(layer, layout)
       const parent = panels.find((p) => p.id === layer.parentId)
@@ -225,14 +296,20 @@ export function preflight(
         parent.stroke !== 'none' &&
         parent.strokeWidth > 0 &&
         layers.includes(parent) &&
-        nearFrame(footprint, parent, page, (parent.strokeWidth + layer.strokeWidth) / 2 + 2)
+        nearFrame({
+          footprint,
+          panel: parent,
+          page,
+          clearance: (parent.strokeWidth + layer.strokeWidth) / 2 + 2,
+        })
       ) {
         report('balloon-tangent', '气泡轮廓与格框擦边')
       }
-      if (parent && !layer.breakout)
+      if (parent && !layer.breakout) {
         footprint = polygonClipping.intersection(footprint, [
           paperPolygon(parent, panelVertices(parent)),
         ])
+      }
       if (layer.kind === 'balloon' && !layer.lobes?.length && footprint.length) {
         const current = printedBalloon(layer, polygonClipping.intersection(footprint, [paper]))
         const overlaps = balloons.filter((other) => {
@@ -271,8 +348,8 @@ export function preflight(
         })
       }
     }
-    for (const a of page.annotations ?? [])
-      if (a.status !== 'adopted')
+    for (const a of page.annotations ?? []) {
+      if (a.status !== 'adopted') {
         issues.push({
           kind: 'annotation',
           pageId: page.id,
@@ -284,6 +361,8 @@ export function preflight(
               a.status
             ],
         })
+      }
+    }
   }
   return issues
 }

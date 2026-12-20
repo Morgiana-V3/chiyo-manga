@@ -1,8 +1,12 @@
+/** 定义内置技能目录、可导入文档和自定义技能字段，解析名称、说明与提示正文。 */
 import { z } from 'zod'
 
 const fields = {
+  /** 技能列表中的显示名称，最多 100 个字符。 */
   name: z.string().trim().min(1).max(100),
+  /** 供作者挑选技能时查看的简述。 */
   description: z.string().trim().max(240),
+  /** 调用技能时交给助手的指令正文。 */
   prompt: z
     .string()
     .trim()
@@ -12,16 +16,22 @@ const fields = {
 export const workspaceSkillIdSchema = z.string().trim().min(1).max(100)
 export const workspaceSkillInputSchema = z.strictObject({
   ...fields,
+  /** 修改已有技能时传入的标识，新建时省略。 */
   id: workspaceSkillIdSchema.optional(),
 })
 export const workspaceAgentSkillSchema = z.strictObject({
+  /** 本轮启用的技能名称。 */
   name: fields.name,
+  /** 交给助手执行的技能指令正文。 */
   prompt: fields.prompt,
 })
 export const workspaceSkillSchema = z.strictObject({
   ...fields,
+  /** 在技能目录中区分各条记录的标识。 */
   id: workspaceSkillIdSchema,
+  /** 是否是应用自带的技能。 */
   builtin: z.boolean().optional(),
+  /** 用户技能最近一次修改时间。 */
   updatedAt: z.string().optional(),
 })
 
@@ -80,7 +90,14 @@ export const builtinWorkspaceSkills: readonly WorkspaceSkill[] = [
   },
 ]
 
-export function parseImportedSkillDocument(filename: string, content: string): WorkspaceSkillInput {
+/**
+ * 读取技能文件的元信息和正文，校验后返回可保存的自定义技能。
+ * @example parseImportedSkillDocument('镜头检查.md', content)
+ */
+export const parseImportedSkillDocument = (
+  filename: string,
+  content: string,
+): WorkspaceSkillInput => {
   const source = content
     .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')

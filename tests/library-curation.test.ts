@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { comicGuides, guideById } from '../src/shared/comic-guides'
-import { createProject } from '../src/shared/model'
-import { storyboardTechniques, techniqueById } from '../src/shared/storyboard-techniques'
-import { techniqueArt } from '../src/shared/technique-art'
-import { techniqueStudies } from '../src/shared/technique-studies'
-import { buildTechniqueLayers } from '../src/shared/storyboard-application'
-import { libraryReferenceName } from '../src/shared/technique-reference'
+
+import { comicGuides, guideById } from '@/shared/comic-guides'
+import { createProject } from '@/shared/model'
+import { storyboardTechniques, techniqueById } from '@/shared/storyboard-techniques'
+import { techniqueArt } from '@/shared/technique-art'
+import { techniqueStudies } from '@/shared/technique-studies'
+import { buildTechniqueLayers } from '@/shared/storyboard-application'
+import { libraryReferenceName } from '@/shared/technique-reference'
 import {
   browseGuides,
   browseTechniques,
@@ -16,7 +17,7 @@ import {
   guideStages,
   guideStudies,
   libraryGroup,
-} from '../src/shared/library-curation'
+} from '@/shared/library-curation'
 
 test('三个检查环节完整划分制作指南，关联案例能用原引用打开', () => {
   assert.deepEqual(Object.values(guideStages).flat().sort(), comicGuides.map((g) => g.id).sort())
@@ -35,8 +36,9 @@ test('三个检查环节完整划分制作指南，关联案例能用原引用�
       assert.ok(techniqueArt[id].file, id)
     }
   }
-  for (const { id } of techniqueStudies)
+  for (const { id } of techniqueStudies) {
     assert.ok(Object.values(guideStudies).flat().includes(id), id)
+  }
 })
 
 test('精选保留原编号，搜索自动扩至整个分类，明确选择的主题不变', () => {
@@ -71,7 +73,7 @@ test('四格首排或中排分格在左右读时都按正确顺序排，切换 A
   const page = createProject().pages[0]
   for (const direction of ['ltr', 'rtl'] as const) {
     for (const t of techniqueStudies) {
-      const layers = buildTechniqueLayers(page, t, direction, t.beats)
+      const layers = buildTechniqueLayers({ page, technique: t, direction, beats: t.beats })
       assert.equal(layers.length, t.beats.length)
       if (t.layout === 'split-top' || t.layout === 'split-middle') {
         const i = t.layout === 'split-top' ? 0 : 1
@@ -80,10 +82,12 @@ test('四格首排或中排分格在左右读时都按正确顺序排，切换 A
         assert.equal(new Set(layers.map((l) => l.y)).size, 3)
       }
       for (const { trial } of techniqueArt[t.id].compare!.variants) {
-        if (!trial) continue
+        if (!trial) {
+          continue
+        }
         const beats = trial.steps?.map((n) => t.beats[n - 1]) ?? t.beats
         const proposal = { ...t, layout: trial.layout, sourceSteps: trial.steps, beats }
-        const sequence = buildTechniqueLayers(page, proposal, direction, beats)
+        const sequence = buildTechniqueLayers({ page, technique: proposal, direction, beats })
         assert.deepEqual(
           sequence.map((l) => l.storyboardTechniques?.[0].step),
           trial.steps ?? [1, 2, 3, 4],

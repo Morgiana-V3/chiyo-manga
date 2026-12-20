@@ -1,29 +1,30 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
+
 import {
   filterPortalBoards,
   portalBoards,
   draggedPortalTarget,
   portalMenuBox,
-} from '../src/renderer/src/board/portal-options'
-import { boardItemSchema } from '../src/shared/board'
-import { syncBoardGroups } from '../src/shared/board-groups'
+} from '@/renderer/src/service/portal-options'
+import { boardItemSchema } from '@/shared/board'
+import { syncBoardGroups } from '@/shared/board-groups'
 import {
   fitPortalBounds,
   portalCardSize,
   portalFrame,
   portalMedia,
   resolvePortal,
-} from '../src/shared/board-portals'
-import { assetSchema, createProject } from '../src/shared/model'
-import { snapResize } from '../src/renderer/src/board/geometry'
+} from '@/shared/board-portals'
+import { assetSchema, createProject } from '@/shared/model'
+import { snapResize } from '@/renderer/src/service/board-geometry'
 
-function item(data: Record<string, unknown>) {
+const item = (data: Record<string, unknown>) => {
   return boardItemSchema.parse({ id: randomUUID(), x: 0, y: 0, width: 200, height: 300, ...data })
 }
 
-function fixture() {
+const fixture = () => {
   const p = createProject()
   const other = randomUUID()
   const first = p.pages[0]
@@ -110,7 +111,15 @@ test('联动按选定的参考裁切比例排版，原图和纯文字各用自�
 test('联动缩放按内图锁定比例，吸附线和分组使用含标题的实际外框', () => {
   const outer = { x: 10, y: 20, width: 204, height: 325 }
   const nearby = { x: 216, y: 800, width: 90, height: 100 }
-  const snap = snapResize(outer, [nearby], 204, 325, 1, 2 / 3, portalFrame)
+  const snap = snapResize({
+    box: outer,
+    others: [nearby],
+    width: 204,
+    height: 325,
+    zoom: 1,
+    aspectRatio: 2 / 3,
+    frame: portalFrame,
+  })
   assert.equal(snap.width, 206)
   assert.equal(snap.height, 328)
   assert.deepEqual(
@@ -118,7 +127,15 @@ test('联动缩放按内图锁定比例，吸附线和分组使用含标题的�
     [['x', 216]],
   )
   for (const size of [-1000, 20000]) {
-    const { width, height } = snapResize(outer, [], size, size, 1, 2 / 3, portalFrame)
+    const { width, height } = snapResize({
+      box: outer,
+      others: [],
+      width: size,
+      height: size,
+      zoom: 1,
+      aspectRatio: 2 / 3,
+      frame: portalFrame,
+    })
     assert.ok(Math.min(width, height) >= 80 && Math.max(width, height) <= 8000)
     assert.ok(Math.abs((width - portalFrame.width) / (height - portalFrame.height) - 2 / 3) < 1e-9)
   }
@@ -137,7 +154,7 @@ test('联动缩放按内图锁定比例，吸附线和分组使用含标题的�
     memberIds: [],
   }
   p.board!.groups = [group]
-  syncBoardGroups(p, previous)
+  syncBoardGroups({ project: p, previous })
   assert.deepEqual(group.memberIds, [portal.id])
   assert.equal(group.x + group.width, 234 + 16)
 })
@@ -185,19 +202,25 @@ test('拖入标签可指定主画布，不允许自联动、跨工程或已删�
 })
 
 test('联动浮窗在落点附近展开，避开邻侧工具与边界，狭窄画布也能完整展开', () => {
-  for (const width of [300, 336, 458, 480, 610, 960, 1670])
+  for (const width of [300, 336, 458, 480, 610, 960, 1670]) {
     for (const height of [275, 344, 540, 1080]) {
       const view = { width, height }
-      for (const x of [-180, 0, 60, width / 2, width - 1, width + 300])
+      for (const x of [-180, 0, 60, width / 2, width - 1, width + 300]) {
         for (const y of [-10, 0, 60, height / 2, height - 2, height + 20]) {
           const box = portalMenuBox({ x, y, width: 160, height: 68 }, view)
           assert.ok(box.x >= 8 && box.x + box.width <= width - 8)
           assert.ok(box.y >= 8 && box.y + box.height <= height - 8)
           assert.ok(box.width <= 544 && box.height <= 308)
-          if (width >= 480) assert.ok(box.x >= 64)
-          if (height >= 540) assert.ok(box.y >= 64 && box.y + box.height <= height - 60)
+          if (width >= 480) {
+            assert.ok(box.x >= 64)
+          }
+          if (height >= 540) {
+            assert.ok(box.y >= 64 && box.y + box.height <= height - 60)
+          }
         }
+      }
     }
+  }
   const normal = { width: 1280, height: 800 }
   const anchor = { x: 270, y: 100, width: 154, height: 64 }
   assert.equal(portalMenuBox(anchor, normal).y, 172)

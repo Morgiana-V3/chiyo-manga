@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { generationInputSchema } from '../src/shared/model'
-import { naiSampling, naiPrompts } from '../src/shared/nai-controls'
+
+import { generationInputSchema } from '@/shared/model'
+import { naiSampling, naiPrompts } from '@/shared/nai-controls'
 
 test('旧配方沿用各通道的采样默认值，局部重绘只显示可使用的调度', () => {
   const common = generationInputSchema.parse({ prompt: 'manga', seed: 0 })
@@ -39,15 +40,24 @@ test('旧配方沿用各通道的采样默认值，局部重绘只显示可使�
   )
 })
 test('质量词保留 Text 块在最后；默认负面预设不会抑制漫画网点', () => {
-  assert.deepEqual(naiPrompts('manga', 'artifacts', 'v4.5'), {
+  assert.deepEqual(naiPrompts({ base: 'manga', negative: 'artifacts', version: 'v4.5' }), {
     base: 'manga',
     negative: 'artifacts',
   })
-  assert.deepEqual(naiPrompts('manga, Text: Hello', '', 'v5', true), {
-    base: 'manga, very aesthetic, masterpiece, no text, Text: Hello',
-    negative: '',
-  })
+  assert.deepEqual(
+    naiPrompts({ base: 'manga, Text: Hello', negative: '', version: 'v5', isQuality: true }),
+    {
+      base: 'manga, very aesthetic, masterpiece, no text, Text: Hello',
+      negative: '',
+    },
+  )
   assert.ok(
-    naiPrompts('manga', 'bad hands', 'v4.5', false, 'heavy').negative.includes('screentone'),
+    naiPrompts({
+      base: 'manga',
+      negative: 'bad hands',
+      version: 'v4.5',
+      isQuality: false,
+      uc: 'heavy',
+    }).negative.includes('screentone'),
   )
 })

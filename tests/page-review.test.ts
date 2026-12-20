@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { compareProjects } from '../src/main/project-merge'
-import { applyAction } from '../src/shared/actions'
-import {
-  actionSchema,
-  createProject,
-  makeLayer,
-  projectSchema,
-  type Project,
-} from '../src/shared/model'
-import { allBoards } from '../src/shared/board'
+
+import { compareProjects } from '@/main/module/project'
+import { applyAction } from '@/shared/actions'
+import { actionSchema, createProject, makeLayer, projectSchema, type Project } from '@/shared/model'
+import { allBoards } from '@/shared/board'
 import {
   reviewChoices,
   reviewCriteria,
@@ -19,12 +14,17 @@ import {
   reviewSize,
   reviewTarget,
   type PageReview,
-} from '../src/shared/page-review'
-import { reviewContext } from '../src/shared/review-context'
+} from '@/shared/page-review'
+import { reviewContext } from '@/shared/review-context'
 
 const run = (p: Project, action: unknown, by: 'ai' | 'human' = 'human') =>
-  applyAction(p, actionSchema.parse(action), p.updatedAt, by)
-function source(pageId: string, x = 10) {
+  applyAction({
+    input: p,
+    action: actionSchema.parse(action),
+    updatedAt: p.updatedAt,
+    reviewer: by,
+  })
+const source = (pageId: string, x = 10) => {
   return {
     id: randomUUID(),
     kind: 'page',
@@ -36,27 +36,37 @@ function source(pageId: string, x = 10) {
     z: 0,
   } as const
 }
-function sheet(x = 300, review: PageReview = {}) {
+const sheet = (x = 300, review: PageReview = {}) => {
   return { id: randomUUID(), kind: 'review', review, x, y: 10, ...reviewSize, z: 1 } as const
 }
-function add(p: Project, item: unknown, boardId?: string) {
+const add = (p: Project, item: unknown, boardId?: string) => {
   return run(p, { type: 'board.item.add', item, boardId })
 }
-function update(id: string, review: unknown) {
+const update = (id: string, review: unknown) => {
   return { type: 'board.item.update', id, patch: { review } }
 }
-function data(p: Project, id: string) {
+const data = (p: Project, id: string) => {
   const item = allBoards(p)
     .flatMap((b) => b.items)
     .find((i) => i.id === id)
   assert.ok(item?.kind === 'review')
   return item.review
 }
-function check(p: Project, id: string, checks: unknown[], by: 'human' | 'ai' = 'human') {
+const check = ({
+  p,
+  id,
+  checks,
+  by = 'human',
+}: {
+  p: Project
+  id: string
+  checks: unknown[]
+  by?: 'human' | 'ai'
+}) => {
   return run(p, update(id, { checks }), by)
 }
 const approved = reviewCriteria.map(({ key }) => ({ key, status: 'pass' }))
-function versioned() {
+const versioned = () => {
   const p = createProject()
   const original = source(p.activePageId)
   const version = { ...createProject().pages[0], name: '背影 · 备选' }
@@ -89,10 +99,10 @@ test('落入编组时只看组内构图，多版不猜，明确选定后整理�
   assert.equal(data(q, many.id).pageId, undefined)
   assert.equal(reviewChoices(q.board!, one.id).members[0].id, original.id)
   assert.equal(reviewChoices(q.board!, many.id).members.length, 2)
-  assert.throws(() => check(q, many.id, approved), /先关联/)
+  assert.throws(() => check({ p: q, id: many.id, checks: approved }), /先关联/)
   assert.throws(() => run(q, update(many.id, { pageId: randomUUID() })), /当前画布/)
   const chosen = run(q, update(many.id, { pageId: draft.pageId }))
-  const done = check(chosen, many.id, approved)
+  const done = check({ p: chosen, id: many.id, checks: approved })
   const moved = run(done, { type: 'board.item.update', id: many.id, patch: { x: 335 } })
   const adopted = run(moved, { type: 'page.adopt-variant', pageId: draft.pageId })
   assert.equal(data(adopted, many.id).pageId, draft.pageId)
@@ -114,13 +124,17 @@ test('同名构图仅限本画布，原卡移出保留打回理由，禁止无�
   const q = run(add(p, original), { type: 'board.add', id: boardId, name: '其他画布' })
   assert.throws(() => add(q, sheet(100, { pageId: p.activePageId }), boardId), /当前画布/)
   const reason = '第 3 格的伤痕换边了'
-  const reviewed = check(add(q, card), card.id, [{ key: 'character', status: 'reject', reason }])
+  const reviewed = check({
+    p: add(q, card),
+    id: card.id,
+    checks: [{ key: 'character', status: 'reject', reason }],
+  })
   const copy = sheet(800, data(reviewed, card.id))
   assert.equal(reviewProgress(data(add(reviewed, copy), copy.id)).pending, 5)
   const detached = run(reviewed, { type: 'board.item.remove', id: original.id })
   assert.equal(reviewTarget(detached.board, original.pageId), undefined)
   assert.equal(data(detached, card.id).checks?.character?.reason, reason)
-  assert.throws(() => check(detached, card.id, approved), /先关联/)
+  assert.throws(() => check({ p: detached, id: card.id, checks: approved }), /先关联/)
   assert.equal(data(projectSchema.parse(detached), card.id).checks?.character?.reason, reason)
 })
 
@@ -138,28 +152,38 @@ test('五项独立记录，打回原因必填且只允许写在打回项，AI �
     [{ key: 'story', status: 'pending', reason: '无效' }],
     [{ key: 'extra', status: 'pass' }],
     [{ key: 'story', status: 'reject', reason: 'x'.repeat(1001) }],
-  ])
-    assert.throws(() => check(start, card.id, changes))
+  ]) {
+    assert.throws(() => check({ p: start, id: card.id, checks: changes }))
+  }
   const reason = '第 2 格右手拿票，第 3 格换成左手。统一为右手并对照两格。'
-  const human = check(start, card.id, [
-    { key: 'action', status: 'reject', reason: ' ' + reason + ' ' },
-  ])
-  const ai = check(human, card.id, [approved[1], approved[2]], 'ai')
+  const human = check({
+    p: start,
+    id: card.id,
+    checks: [{ key: 'action', status: 'reject', reason: ' ' + reason + ' ' }],
+  })
+  const ai = check({ p: human, id: card.id, checks: [approved[1], approved[2]], by: 'ai' })
   const review = data(ai, card.id)
   assert.equal(review.checks?.action?.reason, reason)
   assert.equal(review.checks?.action?.by, 'human')
   assert.equal(review.checks?.space?.by, 'ai')
   assert.deepEqual(reviewProgress(review), { pass: 2, pending: 2, reject: 1, status: 'reject' })
-  assert.throws(() => check(ai, card.id, approved, 'ai'), /人工结论/)
-  assert.throws(() => check(ai, card.id, [{ key: 'action', status: 'pending' }], 'ai'), /人工结论/)
-  const manual = check(ai, card.id, [approved[2], { key: 'action', status: 'pending' }])
+  assert.throws(() => check({ p: ai, id: card.id, checks: approved, by: 'ai' }), /人工结论/)
+  assert.throws(
+    () => check({ p: ai, id: card.id, checks: [{ key: 'action', status: 'pending' }], by: 'ai' }),
+    /人工结论/,
+  )
+  const manual = check({
+    p: ai,
+    id: card.id,
+    checks: [approved[2], { key: 'action', status: 'pending' }],
+  })
   assert.equal(data(manual, card.id).checks?.space?.by, 'human')
   assert.equal(data(manual, card.id).checks?.action, undefined)
-  const passed = check(manual, card.id, approved, 'ai')
+  const passed = check({ p: manual, id: card.id, checks: approved, by: 'ai' })
   assert.equal(reviewProgress(data(passed, card.id)).status, 'pass')
   assert.equal(data(passed, card.id).checks?.space?.by, 'human')
   const locked = run(passed, { type: 'board.item.update', id: card.id, patch: { locked: true } })
-  assert.throws(() => check(locked, card.id, approved), /解锁/)
+  assert.throws(() => check({ p: locked, id: card.id, checks: approved }), /解锁/)
 })
 
 test('实图变化只撤回相关的通过项，保留打回理由，布局和管理性操作不影响结论', () => {
@@ -168,7 +192,7 @@ test('实图变化只撤回相关的通过项，保留打回理由，布局和�
   const text = makeLayer('text', { text: '出发啦。' })
   p.pages[0].layers = [panel, text]
   const card = sheet()
-  const q = check(add(add(p, source(p.activePageId)), card), card.id, approved)
+  const q = check({ p: add(add(p, source(p.activePageId)), card), id: card.id, checks: approved })
   const layer = (id: string, patch: unknown) => ({
     type: 'layer.update',
     pageId: p.activePageId,
@@ -185,9 +209,11 @@ test('实图变化只撤回相关的通过项，保留打回理由，布局和�
       .map((c) => c.key),
     ['story', 'expression'],
   )
-  const rejected = check(lettered, card.id, [
-    { key: 'character', status: 'reject', reason: '核对袖口' },
-  ])
+  const rejected = check({
+    p: lettered,
+    id: card.id,
+    checks: [{ key: 'character', status: 'reject', reason: '核对袖口' }],
+  })
   const art = run(rejected, layer(panel.id, { x: 114 }))
   assert.deepEqual(reviewProgress(data(art, card.id)), {
     pass: 0,
@@ -214,7 +240,7 @@ test('备选稿读取本版和相邻正稿，跨页占两页，改邻页重审�
   assert.equal(context.previous?.id, prev.id)
   assert.equal(context.next?.id, next.id)
   const card = sheet(840, { pageId: draft.pageId })
-  const passed = check(add(q, card), card.id, approved)
+  const passed = check({ p: add(q, card), id: card.id, checks: approved })
   const redraw = run(passed, {
     type: 'layer.add',
     pageId: original.pageId,
@@ -234,25 +260,30 @@ test('合并时可同时保留不同项，同项冲突的状态、理由和来�
   const { p, original, draft } = versioned()
   const card = sheet(300, { pageId: original.pageId })
   const base = add(p, card)
-  const local = check(base, card.id, [approved[0]])
-  const remote = check(
-    base,
-    card.id,
-    [{ key: 'action', status: 'reject', reason: '第 2 格轮廓跳变' }],
-    'ai',
-  )
-  const merged = compareProjects(base, local, remote).project
+  const local = check({ p: base, id: card.id, checks: [approved[0]] })
+  const remote = check({
+    p: base,
+    id: card.id,
+    checks: [{ key: 'action', status: 'reject', reason: '第 2 格轮廓跳变' }],
+    by: 'ai',
+  })
+  const merged = compareProjects({ base, local, incoming: remote }).project
   assert.ok(merged)
   assert.equal(data(merged, card.id).checks?.story?.by, 'human')
   assert.equal(data(merged, card.id).checks?.action?.by, 'ai')
-  const opposed = check(base, card.id, [approved[3]])
-  const conflict = compareProjects(base, opposed, remote)
+  const opposed = check({ p: base, id: card.id, checks: [approved[3]] })
+  const conflict = compareProjects({ base, local: opposed, incoming: remote })
   assert.equal(conflict.project, undefined)
   const index = conflict.changes.findIndex((c) => c.side === 'conflict')
   assert.equal(conflict.changes[index].field, '动作与衔接')
   assert.match(conflict.changes[index].incoming, /AI · 打回 · 第 2 格轮廓跳变/)
   for (const side of ['local', 'incoming'] as const) {
-    const resolved = compareProjects(base, opposed, remote, { [index]: side }).project
+    const resolved = compareProjects({
+      base,
+      local: opposed,
+      incoming: remote,
+      picks: { [index]: side },
+    }).project
     assert.ok(resolved)
     assert.deepEqual(
       data(resolved, card.id).checks?.action,
@@ -260,21 +291,21 @@ test('合并时可同时保留不同项，同项冲突的状态、理由和来�
     )
   }
   const changed = run(base, update(card.id, { pageId: draft.pageId }))
-  assert.equal(compareProjects(base, changed, remote).project, undefined)
+  assert.equal(compareProjects({ base, local: changed, incoming: remote }).project, undefined)
 })
 
 test('一方修画另一方通过时不沿用旧图结论，若在改后图上通过则保留', () => {
   const p = createProject()
   const card = sheet()
   const base = add(add(p, source(p.activePageId)), card)
-  const remote = check(base, card.id, approved, 'ai')
+  const remote = check({ p: base, id: card.id, checks: approved, by: 'ai' })
   const local = run(base, { type: 'layer.add', pageId: p.activePageId, layer: makeLayer('panel') })
-  const merged = compareProjects(base, local, remote).project
+  const merged = compareProjects({ base, local, incoming: remote }).project
   assert.ok(merged)
   assert.equal(reviewProgress(data(merged, card.id)).pending, 5)
-  const here = check(local, card.id, approved)
+  const here = check({ p: local, id: card.id, checks: approved })
   const elsewhere = run(base, { type: 'project.rename', name: '第一卷' })
-  const fresh = compareProjects(base, here, elsewhere).project
+  const fresh = compareProjects({ base, local: here, incoming: elsewhere }).project
   assert.ok(fresh)
   assert.equal(reviewProgress(data(fresh, card.id)).pass, 5)
 })

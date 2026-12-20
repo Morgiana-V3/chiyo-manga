@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+
 import {
   storyAnchor,
   resolveStoryAnchor,
@@ -7,9 +8,10 @@ import {
   storyLinkIssue,
   lineSnapshot,
   type StoryLink,
-} from '../src/shared/story-links'
-import { createProject, makeLayer } from '../src/shared/model'
-import { applyAction } from '../src/shared/actions'
+} from '@/shared/story-links'
+import { createProject, makeLayer } from '@/shared/model'
+import { applyAction } from '@/shared/actions'
+
 test('原文增删后能找到唯一片段，重复文本需要原上下文，重叠区段只计一次', () => {
   const s = '她等一等。他伸手，她等一等。'
   const a = storyAnchor(s, 8, 12)
@@ -42,7 +44,10 @@ test('引句、改编及动作分开核对，台词、说话人或实际画格�
   assert.equal(storyLinkIssue(page, link), '')
   assert.match(storyLinkIssue(page, { ...link, anchor: storyAnchor(page.story, 0, 4) }), /不同/)
   const adapted = { ...link, mode: 'adapt' as const, anchor: storyAnchor(page.story, 0, 4) }
-  const q = applyAction(p, { type: 'story.link.set', pageId: page.id, link: adapted })
+  const q = applyAction({
+    input: p,
+    action: { type: 'story.link.set', pageId: page.id, link: adapted },
+  })
   assert.equal(q.pages[0].storyLinks?.length, 1)
   line.speaker = '满月'
   assert.match(storyLinkIssue(page, adapted), /说话人/)

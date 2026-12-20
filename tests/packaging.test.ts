@@ -14,8 +14,9 @@ test('便携包收录三端构建结果，跳过 out 中的旧验收工程、截
     'out/renderer/index.html',
     'out/renderer/assets/index-123.js',
     'out/renderer/reference/sample.webp',
-  ])
+  ]) {
     assert.ok(includes(path), path)
+  }
   for (const path of [
     'out/test.chiyo',
     'out/preview.png',
@@ -23,8 +24,9 @@ test('便携包收录三端构建结果，跳过 out 中的旧验收工程、截
     'out/chiyo-audit-tmp/appdata/chiyo-manga-dev/recovery-text.json',
     'out/inline-verify/Cache/data_0',
     'out/renderer-backup/index.html',
-  ])
+  ]) {
     assert.equal(includes(path), false, path)
+  }
 })
 
 test('不随生产依赖解压其构建机生成的 V8 缓存', () => {

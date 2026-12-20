@@ -4,16 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { testAiConnection } from '../src/main/ai-connection-test'
-import {
-  localAiSecrets,
-  loadAiSettings,
-  publicAiSettings,
-  saveAiSettings,
-  chatRuntime,
-} from '../src/main/ai-settings'
 
-async function temporarySettings(t: TestContext) {
+import { testAiConnection, aiSettingsService } from '@/main/module/settings'
+
+const temporarySettings = async (t: TestContext) => {
   const dir = await mkdtemp(join(tmpdir(), 'chiyo-connection-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   return dir
@@ -21,19 +15,19 @@ async function temporarySettings(t: TestContext) {
 
 test('已添加的对话模型去重保存，移除默认模型和清空列表后重新读取一致', async (t) => {
   const dir = await temporarySettings(t)
-  const previous = saveAiSettings(dir, { agentModel: 'existing' })
+  const previous = aiSettingsService.save(dir, { agentModel: 'existing' })
   assert.equal(previous.agentModel, 'existing')
   assert.equal(previous.agentModels, undefined)
-  saveAiSettings(dir, {
+  aiSettingsService.save(dir, {
     agentModels: ['existing', ' second ', 'second'],
     agentModel: 'second',
   })
-  const saved = publicAiSettings(loadAiSettings(dir))
+  const saved = aiSettingsService.getPublicSettings(aiSettingsService.load(dir))
   assert.deepEqual(saved.agentModels, ['existing', 'second'])
   assert.equal(saved.agentModel, 'second')
-  assert.equal(saveAiSettings(dir, { agentModels: ['existing'] }).agentModel, 'existing')
-  saveAiSettings(dir, { agentModels: [] })
-  const cleared = saveAiSettings(dir, { reasoningEffort: 'low' })
+  assert.equal(aiSettingsService.save(dir, { agentModels: ['existing'] }).agentModel, 'existing')
+  aiSettingsService.save(dir, { agentModels: [] })
+  const cleared = aiSettingsService.save(dir, { reasoningEffort: 'low' })
   assert.deepEqual(cleared.agentModels, [])
   assert.equal(cleared.agentModel, undefined)
 })
@@ -58,27 +52,33 @@ test('同名对话模型按配置隔离密钥和思考强度，换域名或移�
     baseUrl: 'https://example.com/v1',
     efforts: { [model]: 'ultra' as const },
   }
-  saveAiSettings(dir, {
+  aiSettingsService.save(dir, {
     apiKey: 'key-A',
     agentProfiles: [primary, second],
     agentKeys: { [id]: 'Bearer key-B' },
     agentDefaultId: id,
   })
-  const settings = loadAiSettings(dir)
-  assert.equal(chatRuntime(settings, model, 'primary').reasoningEffort, 'max')
-  assert.equal(chatRuntime(settings, 'gpt-4.1', 'primary').reasoningEffort, 'auto')
-  assert.equal(chatRuntime(settings, model, id).reasoningEffort, 'ultra')
-  assert.equal(chatRuntime(settings, model, id).apiKey, 'key-B')
-  assert.equal(chatRuntime(settings, model).baseUrl, second.baseUrl)
-  assert.equal(chatRuntime(settings, model, 'primary').apiKey, 'key-A')
-  assert.doesNotMatch(JSON.stringify(publicAiSettings(settings)), /key-A|key-B|agentKeys/)
-  const changed = saveAiSettings(dir, {
+  const settings = aiSettingsService.load(dir)
+  assert.equal(aiSettingsService.getChatRuntime(settings, model, 'primary').reasoningEffort, 'max')
+  assert.equal(
+    aiSettingsService.getChatRuntime(settings, 'gpt-4.1', 'primary').reasoningEffort,
+    'auto',
+  )
+  assert.equal(aiSettingsService.getChatRuntime(settings, model, id).reasoningEffort, 'ultra')
+  assert.equal(aiSettingsService.getChatRuntime(settings, model, id).apiKey, 'key-B')
+  assert.equal(aiSettingsService.getChatRuntime(settings, model).baseUrl, second.baseUrl)
+  assert.equal(aiSettingsService.getChatRuntime(settings, model, 'primary').apiKey, 'key-A')
+  assert.doesNotMatch(
+    JSON.stringify(aiSettingsService.getPublicSettings(settings)),
+    /key-A|key-B|agentKeys/,
+  )
+  const changed = aiSettingsService.save(dir, {
     agentProfiles: [primary, { ...second, baseUrl: 'https://other.example/v1' }],
   })
-  assert.equal(chatRuntime(changed, model, id).apiKey, '')
-  const removed = saveAiSettings(dir, { agentProfiles: [primary] })
+  assert.equal(aiSettingsService.getChatRuntime(changed, model, id).apiKey, '')
+  const removed = aiSettingsService.save(dir, { agentProfiles: [primary] })
   assert.equal(removed.agentDefaultId, 'primary')
-  assert.throws(() => chatRuntime(removed, model, id), /重新选择/)
+  assert.throws(() => aiSettingsService.getChatRuntime(removed, model, id), /重新选择/)
 })
 
 test('仅回显本地密钥，清空后环境凭据仅用于官方服务', async (t) => {
@@ -92,19 +92,23 @@ test('仅回显本地密钥，清空后环境凭据仅用于官方服务', async
       process.env.OPENAI_API_KEY = previous
     }
   })
-  saveAiSettings(dir, {
+  aiSettingsService.save(dir, {
     gptImageApiKey: ' Bearer sk-image ',
     naiToken: ' Bearer pst-local ',
     apiKey: ' Bearer sk-local ',
   })
-  assert.deepEqual(localAiSecrets(dir), {
+  assert.deepEqual(aiSettingsService.getLocalSecrets(dir), {
     gptImageApiKey: 'sk-image',
     naiToken: 'pst-local',
     apiKey: 'sk-local',
   })
-  saveAiSettings(dir, { gptImageApiKey: '', naiToken: '', apiKey: '' })
-  assert.deepEqual(localAiSecrets(dir), { gptImageApiKey: '', naiToken: '', apiKey: '' })
-  const publicSettings = publicAiSettings(loadAiSettings(dir))
+  aiSettingsService.save(dir, { gptImageApiKey: '', naiToken: '', apiKey: '' })
+  assert.deepEqual(aiSettingsService.getLocalSecrets(dir), {
+    gptImageApiKey: '',
+    naiToken: '',
+    apiKey: '',
+  })
+  const publicSettings = aiSettingsService.getPublicSettings(aiSettingsService.load(dir))
   assert.equal(publicSettings.hasApiKey, true)
   assert.ok(
     !(
@@ -113,17 +117,17 @@ test('仅回显本地密钥，清空后环境凭据仅用于官方服务', async
       'naiToken' in publicSettings
     ),
   )
-  let called = false
+  let isCalled = false
   const forbidden = await testAiConnection(
     dir,
     { service: 'openai', baseUrl: 'https://relay.example/v1' },
     async () => {
-      called = true
+      isCalled = true
       return Response.json({})
     },
   )
   assert.equal(forbidden.ok, false)
-  assert.equal(called, false)
+  assert.equal(isCalled, false)
 })
 
 test('NovelAI 使用草稿 Token 读取订阅等级、余额、耗时，401 隐去密钥', async (t) => {
@@ -170,7 +174,7 @@ test('NovelAI 的 V5 订阅额度与 Anlas 分开显示，取整为零时只按�
 
 test('兼容服务认证、模型命中、非法地址及缺少 models 的中转', async (t) => {
   const dir = await temporarySettings(t)
-  saveAiSettings(dir, {
+  aiSettingsService.save(dir, {
     baseUrl: 'https://relay.example/v1/',
     apiKey: 'sk-fixture',
     model: 'image-model',
@@ -189,13 +193,13 @@ test('兼容服务认证、模型命中、非法地址及缺少 models 的中转
     'invalid',
     'https://user:pass@relay.example',
   ]) {
-    let called = false
+    let isCalled = false
     const failed = await testAiConnection(dir, { ...input, baseUrl }, async () => {
-      called = true
+      isCalled = true
       return Response.json({})
     })
     assert.equal(failed.ok, false)
-    assert.equal(called, false)
+    assert.equal(isCalled, false)
   }
   for (const status of [401, 404, 405]) {
     const failed = await testAiConnection(dir, input, async () =>
@@ -228,19 +232,19 @@ test('网络异常与超时均返回中文诊断，异常原文中的密钥不�
 
 test('主 Agent 和 GPT 独立读取模型，排序去重，更换域名时不携带旧凭据', async (t) => {
   const dir = await temporarySettings(t)
-  saveAiSettings(dir, {
+  aiSettingsService.save(dir, {
     baseUrl: 'https://chat.example/v1',
     apiKey: 'agent-key',
     gptImageBaseUrl: 'https://image.example/v1',
     gptImageApiKey: 'image-key',
   })
   for (const service of ['openai', 'gpt-image'] as const) {
-    const image = service === 'gpt-image'
+    const isImage = service === 'gpt-image'
     const result = await testAiConnection(dir, { service }, async (url, init) => {
-      assert.equal(url, 'https://' + (image ? 'image' : 'chat') + '.example/v1/models')
+      assert.equal(url, 'https://' + (isImage ? 'image' : 'chat') + '.example/v1/models')
       assert.equal(
         new Headers(init?.headers).get('authorization'),
-        'Bearer ' + (image ? 'image-key' : 'agent-key'),
+        'Bearer ' + (isImage ? 'image-key' : 'agent-key'),
       )
       return Response.json({ data: [{ id: 'zeta' }, { id: 'beta' }, { id: 'beta' }] })
     })
@@ -253,7 +257,7 @@ test('主 Agent 和 GPT 独立读取模型，排序去重，更换域名时不�
   )
   assert.equal(rejected.ok, false)
   assert.equal(
-    saveAiSettings(dir, { gptImageBaseUrl: 'https://different.example' }).gptImageApiKey,
+    aiSettingsService.save(dir, { gptImageBaseUrl: 'https://different.example' }).gptImageApiKey,
     '',
   )
 })

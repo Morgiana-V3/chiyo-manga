@@ -1,6 +1,9 @@
-import type { Layer } from './model'
+/** 按声音特征整理拟声效果预设，根据输入文字提供候选样式。 */
+import type { SoundCurve } from '@/shared/schema/layer-effects'
+import type { Layer } from '@/shared/schema/project'
+
 import type { mangaFonts } from './manga-fonts'
-import { defaultSoundCurve, fitSoundBounds, soundUnits, type SoundCurve } from './sound-lettering'
+import { defaultSoundCurve, fitSoundBounds, soundUnits } from './sound-lettering'
 
 type Profile = {
   label: string
@@ -10,7 +13,7 @@ type Profile = {
   weight: NonNullable<Layer['fontWeight']>
   shape: Pick<SoundCurve, 'stretchX' | 'stretchY' | 'skew' | 'ink'>
   outline: number
-  // Rise, bow and character advance are in em, independent of the target panel size.
+  // 起伏、弧度和字距都以 em 为单位，独立于目标格尺寸。
   rise: number
   bow: number
   spacing: number
@@ -250,13 +253,21 @@ export const soundPresets = {
 export type SoundPreset = keyof typeof soundPresets
 export const soundPresetIds = Object.keys(soundPresets) as [SoundPreset, ...SoundPreset[]]
 
-export function suggestSound(text: string): SoundPreset {
+/**
+ * 根据拟声词内容推荐适合的音效样式。
+ * @example suggestSound(text)
+ */
+export const suggestSound = (text: string): SoundPreset => {
   const word = text.trim()
   return soundPresetIds.find((id) => soundPresets[id].match.test(word)) ?? 'impact'
 }
 
-// A sound carries its actual type settings, so books don't depend on future changes to the samples.
-export function soundType(id: SoundPreset, original?: SoundCurve) {
+// 拟声词保存实际排版参数，避免日后修改示例时改变已有书稿。
+/**
+ * 将音效预设转换为文字样式，可沿用已有曲线。
+ * @example soundType(id, original)
+ */
+export const soundType = (id: SoundPreset, original?: SoundCurve) => {
   const s: Profile = soundPresets[id]
   const curve = original ?? defaultSoundCurve()
   const soundCurve: SoundCurve = {
@@ -276,7 +287,11 @@ export function soundType(id: SoundPreset, original?: SoundCurve) {
   return { fontFamily: s.family, fontWeight: s.weight, soundCurve }
 }
 
-export function currentSound(layer: Layer) {
+/**
+ * 查找与当前图层匹配的音效预设，未匹配时返回 undefined。
+ * @example currentSound(layer)
+ */
+export const currentSound = (layer: Layer) => {
   const curve = layer.soundCurve
   if (!curve) return
   return soundPresetIds.find((id) => {
@@ -291,22 +306,25 @@ export function currentSound(layer: Layer) {
   })
 }
 
-// Arrange only on creation or explicit reflow. A manually placed path remains untouched
-// on style changes. The three handles are normalized again by fitSoundBounds.
-export function arrangeSound(
+// 只在新建或主动重排时调整位置。更改样式保留手绘路径，由 fitSoundBounds 重新归一化三个手柄。
+/**
+ * 根据预设曲线重新安排音效字。
+ * @example arrangeSound(layer, id)
+ */
+export const arrangeSound = (
   layer: Layer,
   id = currentSound(layer) ?? suggestSound(layer.text),
-): Layer {
+): Layer => {
   const curve = layer.soundCurve
   if (!curve) return layer
   const s = curve.flow ?? soundPresets[id]
   const n = Math.max(1, soundUnits(layer.text).length)
-  // Narrow, leaning letters still need room for the top of the neighbouring glyph.
+  // 窄而倾斜的字形仍要给相邻字形的顶部留出空间。
   const slant = Math.abs(Math.tan(((curve.skew ?? 0) * Math.PI) / 180))
   const emWidth = (curve.stretchX ?? 1) + 0.38 * slant * (curve.stretchY ?? 1)
   const advance = ((emWidth * (1 + curve.endSize)) / 2) * s.spacing
   const spanEm = n === 1 ? 0.5 : (n - 1) * advance
-  // Allow for the glyphs, not just their centres, when fitting a very long string.
+  // 超长字符串适配时需要计算完整字形，不能只看各字中心。
   const roomEm = Math.max(
     2,
     (emWidth + (1 + slant) * (curve.stretchY ?? 1)) * Math.max(1, curve.endSize) * 1.1,
@@ -323,10 +341,14 @@ export function arrangeSound(
   const y = layer.y + (layer.height - height) / 2
   if (width > 10000 || Math.abs(x) > 10000 || Math.abs(y) > 10000) return layer
   const inset = em / width
-  // With only two letters a high arch turns the glyphs toward each other.
+  // 只有两个字时，拱形过高会使两个字相对倾倒。
   let bow = s.bow
-  if (n === 1) bow = 0
-  if (n === 2) bow *= 0.14
+  if (n === 1) {
+    bow = 0
+  }
+  if (n === 2) {
+    bow *= 0.14
+  }
   const points: SoundCurve['points'] = [
     [inset, 0.5 + rise / height / 2],
     [0.5, 0.5 - (bow * em * 2) / height],
@@ -347,12 +369,18 @@ export function arrangeSound(
   return { ...fitted, x: left, y: top }
 }
 
-export function soundInBox(layer: Layer, id: SoundPreset) {
+/**
+ * 在指定图层范围内调整音效字的布局和尺寸。
+ * @example soundInBox(layer, id)
+ */
+export const soundInBox = (layer: Layer, id: SoundPreset) => {
   const initial = { ...layer, ...soundType(id), vertical: false, strokeWidth: 0 }
   let result = arrangeSound(initial, id)
   for (let i = 0; i < 3; i++) {
     const ratio = Math.min(initial.width / result.width, initial.height / result.height)
-    if (ratio >= 1 || result.fontSize <= 8) break
+    if (ratio >= 1 || result.fontSize <= 8) {
+      break
+    }
     result = arrangeSound(
       { ...initial, fontSize: Math.max(8, Math.floor(result.fontSize * ratio)) },
       id,
@@ -361,7 +389,11 @@ export function soundInBox(layer: Layer, id: SoundPreset) {
   return result
 }
 
-export function soundEdit(layer: Layer, patch: Partial<Layer>): Partial<Layer> {
+/**
+ * 合并音效字属性修改并重新计算排布。
+ * @example soundEdit(layer, patch)
+ */
+export const soundEdit = (layer: Layer, patch: Partial<Layer>): Partial<Layer> => {
   const changed = { ...layer, ...patch }
   if (!changed.soundCurve?.autoSpace) return patch
   const { x, y, width, height, fontSize, soundCurve } = arrangeSound(changed)

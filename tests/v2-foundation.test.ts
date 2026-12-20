@@ -6,13 +6,14 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { unzipSync } from 'fflate'
 import sharp from 'sharp'
-import { exportBook } from '../src/main/book-export'
-import { ProjectStore } from '../src/main/project-store'
-import { applyAction } from '../src/shared/actions'
-import { pageAnnotationSchema } from '../src/shared/annotations'
-import { bookSpreads } from '../src/shared/book-spreads'
-import { canvasPanelSource } from '../src/shared/canvas-panel'
-import { draftFrame } from '../src/shared/draft-studio'
+
+import { bookExportService } from '@/main/module/export'
+import { ProjectStore } from '@/main/module/project'
+import { applyAction } from '@/shared/actions'
+import { pageAnnotationSchema } from '@/shared/annotations'
+import { bookSpreads } from '@/shared/book-spreads'
+import { canvasPanelSource } from '@/shared/canvas-panel'
+import { draftFrame } from '@/shared/draft-studio'
 import {
   actionSchema,
   activePage,
@@ -27,7 +28,7 @@ import {
   type Action,
   type Layer,
   type Page,
-} from '../src/shared/model'
+} from '@/shared/model'
 import {
   layerPaperPoint,
   localPoint,
@@ -35,15 +36,15 @@ import {
   splitPanel,
   visibleLocalBounds,
   type Point,
-} from '../src/shared/panel-geometry'
+} from '@/shared/panel-geometry'
 
-function near(actual: Point, expected: Point, tolerance = 0.01) {
+const near = (actual: Point, expected: Point, tolerance = 0.01) => {
   const drift = Math.hypot(actual[0] - expected[0], actual[1] - expected[1])
   assert.ok(drift < tolerance, `坐标误差 ${drift} px`)
 }
 
 const opposite = { nw: 'se', ne: 'sw', se: 'nw', sw: 'ne' } as const
-function corner(layer: Layer, handle: keyof typeof opposite): Point {
+const corner = (layer: Layer, handle: keyof typeof opposite): Point => {
   const b = visibleLocalBounds(layer)
   return [handle.endsWith('e') ? b.maxX : b.minX, handle.startsWith('s') ? b.maxY : b.minY]
 }
@@ -51,9 +52,14 @@ function corner(layer: Layer, handle: keyof typeof opposite): Point {
 for (const rotation of [0, 30, 37, 90]) {
   test(`普通分格旋转 ${rotation}° 时，四个可见角分别跟随指针并固定对角`, () => {
     const box = makeLayer('panel', { x: 113.5, y: 225.75, width: 400, height: 320, rotation })
-    const pieces = splitPanel(box, layerPaperPoint(box, [0, 64]), layerPaperPoint(box, [80, 0]), 0)
+    const pieces = splitPanel({
+      layer: box,
+      from: layerPaperPoint(box, [0, 64]),
+      to: layerPaperPoint(box, [80, 0]),
+      gapPx: 0,
+    })
     const vertices = pieces.find((piece) => piece.length === 3)!
-    // Offset the cut triangle inside its original box to exercise nonzero minima on both axes.
+    // 将切出的三角形在原外框内偏移，让两个轴的最小坐标都不为零。
     const panel = makeLayer('panel', {
       ...box,
       shape: 'polygon',
@@ -73,10 +79,16 @@ for (const rotation of [0, 30, 37, 90]) {
       ]
       const pointer = layerPaperPoint(panel, target)
       near(localPoint(panel, pointer), target, 1e-9)
-      const next = { ...panel, ...resizeLayerFromVisibleHandle(panel, handle, pointer) }
+      const next = {
+        ...panel,
+        ...resizeLayerFromVisibleHandle({ layer: panel, handle, targetPagePoint: pointer }),
+      }
       near(layerPaperPoint(next, corner(next, handle)), pointer)
       near(layerPaperPoint(next, corner(next, opposite[handle])), fixed)
-      const clamped = { ...panel, ...resizeLayerFromVisibleHandle(panel, handle, fixed) }
+      const clamped = {
+        ...panel,
+        ...resizeLayerFromVisibleHandle({ layer: panel, handle, targetPagePoint: fixed }),
+      }
       near([visibleLocalBounds(clamped).width, visibleLocalBounds(clamped).height], [8, 8])
       near(layerPaperPoint(clamped, corner(clamped, opposite[handle])), fixed)
     }
@@ -96,13 +108,17 @@ test('非格框按整层选框，超大拖动限制到 10000 px 且保持对角'
   })
   const next = {
     ...layer,
-    ...resizeLayerFromVisibleHandle(layer, 'nw', layerPaperPoint(layer, [-40000, -40000])),
+    ...resizeLayerFromVisibleHandle({
+      layer,
+      handle: 'nw',
+      targetPagePoint: layerPaperPoint(layer, [-40000, -40000]),
+    }),
   }
   assert.deepEqual([next.width, next.height], [10000, 10000])
   near(layerPaperPoint(next, [next.width, next.height]), layerPaperPoint(layer, [200, 100]))
 })
 
-function artwork() {
+const artwork = () => {
   const id = randomUUID()
   return assetSchema.parse({
     id,
@@ -117,14 +133,18 @@ function artwork() {
   })
 }
 
-async function workspace(t: TestContext) {
+const workspace = async (t: TestContext) => {
   const dir = await mkdtemp(join(tmpdir(), 'chiyo-v2-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   return new ProjectStore(dir, { root: dir, dataDirectory: dir, mode: 'test', mcpConfig: '' })
 }
 
-function command(store: ProjectStore, action: Action) {
-  return store.execute(action, store.project.revision, randomUUID())
+const command = (store: ProjectStore, action: Action) => {
+  return store.execute({
+    input: action,
+    expectedRevision: store.project.revision,
+    operationId: randomUUID(),
+  })
 }
 
 test('复制页内对象和引用可重放，原页、外部素材和任务彼此独立', () => {
@@ -185,9 +205,9 @@ test('复制页内对象和引用可重放，原页、外部素材和任务彼�
     newPageId: randomUUID(),
     name: '方案 B',
   } as const
-  const next = applyAction(project, duplicate)
+  const next = applyAction({ input: project, action: duplicate })
   const copy = activePage(next)
-  assert.deepEqual(applyAction(project, duplicate), next)
+  assert.deepEqual(applyAction({ input: project, action: duplicate }), next)
   assert.deepEqual(project, before)
   assert.deepEqual(copy, projectSchema.parse(next).pages[1])
   assert.equal(copy.variantGroupId, source.id)
@@ -209,7 +229,7 @@ test('复制页内对象和引用可重放，原页、外部素材和任务彼�
   assert.equal(copy.annotations![0].latestJobId, undefined)
   assert.equal(copy.annotations![0].status, 'draft')
   validateProject(next)
-  assert.throws(() => applyAction(next, duplicate))
+  assert.throws(() => applyAction({ input: next, action: duplicate }))
 })
 
 test('方案前后分散时采用仍占原出版页位，可单步撤销、删除备选并清理组', async (t) => {
@@ -277,19 +297,26 @@ test('整册 CBZ 只渲染采用页并连续编号', async (t) => {
   const a = activePage(project)
   a.width = a.height = 256
   project.pages.push({ ...a, id: randomUUID() })
-  const next = applyAction(project, {
-    type: 'page.duplicate-variant',
-    sourcePageId: a.id,
-    newPageId: randomUUID(),
+  const next = applyAction({
+    input: project,
+    action: {
+      type: 'page.duplicate-variant',
+      sourcePageId: a.id,
+      newPageId: randomUUID(),
+    },
   })
   const png = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#fff' } })
     .png()
     .toBuffer()
   const rendered: string[] = []
   const file = join(store.directory, 'book.cbz')
-  await exportBook(file, next.pages, async (id) => {
-    rendered.push(id)
-    return png
+  await bookExportService.exportBook({
+    destination: file,
+    pages: next.pages,
+    renderPage: async (id) => {
+      rendered.push(id)
+      return png
+    },
   })
   assert.deepEqual(
     rendered,
@@ -298,15 +325,15 @@ test('整册 CBZ 只渲染采用页并连续编号', async (t) => {
   assert.deepEqual(Object.keys(unzipSync(await readFile(file))), ['0001.png', '0002.png'])
 })
 
-function backgroundPage(project = createProject()) {
+const backgroundPage = (project = createProject()) => {
   const a = activePage(project)
   const selected = makeLayer('text')
   const b = { ...a, id: randomUUID(), layers: [selected] }
   project.pages.push(b)
   project.activePageId = b.id
   project.selectedId = selected.id
-  function edit(action: Action) {
-    project = applyAction(project, actionSchema.parse(action))
+  const edit = (action: Action) => {
+    project = applyAction({ input: project, action: actionSchema.parse(action) })
     assert.equal(project.activePageId, b.id)
     assert.equal(project.selectedId, selected.id)
     assert.deepEqual(activePage(project), b)
@@ -389,7 +416,7 @@ test('后台页底稿划格、采用修订和选区贴回均保留活动页选�
   )
   const panelId = randomUUID()
   const cutAction = { type: 'draft.cut' as const, panelId, frame }
-  const preview = activePage(applyAction(project, cutAction))
+  const preview = activePage(applyAction({ input: project, action: cutAction }))
   const panel = preview.layers.find((l) => l.id === panelId)!
   candidate.panelEdit = {
     source: 'canvas',
@@ -452,7 +479,7 @@ test('切页和切换选中态保留原 dirty，通知并可从恢复文件读�
   const recovered = new ProjectStore(store.directory, store.runtime)
   assert.equal(recovered.project.activePageId, page.id)
   assert.equal(recovered.project.selectedId, layer.id)
-  assert.equal(recovered.dirty, false)
+  assert.equal(recovered.isDirty, false)
   assert.equal(notifications, 2)
   assert.equal(store.state().canUndo, false)
   command(store, { type: 'layer.update', id: layer.id, patch: { text: '修改' } })

@@ -1,31 +1,54 @@
+/** 校验印刷与整册输出设置，换算纸张尺寸、出血范围和页面输出几何。 */
 import { z } from 'zod'
+
+import type { Project, Page } from '@/shared/schema/project'
+
+import { UserIssue } from './outcome'
 import { artworkLayers, visiblePrintLayers } from './layers'
-import type { Project, Page } from './model'
 import { socialSettings, socialPresets, socialPreset } from './social-edition'
 
 export const printSettings = z.object({
+  /** 按原稿物理尺寸或统一纸张出图，初始为原稿尺寸。 */
   paper: z.enum(['native', 'uniform']),
+  /** 统一纸张宽度，单位为毫米，初始值 70。 */
   width: z.number().min(10).max(1500),
+  /** 统一纸张高度，单位为毫米，初始值 100。 */
   height: z.number().min(10).max(1500),
+  /** 画面与纸张的适配方式，初始为 inside。 */
   fit: z.enum(['inside', 'contain', 'cover']),
+  /** 画面内缩量，单位为毫米，初始值 2。 */
   inset: z.number().min(0).max(100),
+  /** 裁切线外的出血量，单位为毫米，初始值 0。 */
   bleed: z.number().min(0).max(20),
+  /** 是否添加裁切标记，初始关闭。 */
   marks: z.boolean(),
+  /** 统一纸张时是否为跨页使用双倍宽度。 */
   doubleSpread: z.boolean().optional(),
 })
 export type PrintSettings = z.infer<typeof printSettings>
 export const manuscriptExportSettings = z
   .object({
+    /** 整册输出格式，可选漫画压缩包、PDF、阅读器、离线网页或社交图片。 */
     format: z.enum(['cbz', 'pdf', 'reader', 'html', 'social']),
+    /** 社交图片的尺寸与分组设置，省略时采用默认发布预设。 */
     social: socialSettings.optional(),
+    /** 离线网页是否公开章节目录，纯画稿模式关闭。 */
     includeChapters: z.boolean().optional(),
+    /** 离线网页是否附带备注，纯画稿模式关闭。 */
     includeNotes: z.boolean().optional(),
+    /** 离线网页是否额外附带无字稿，纯画稿模式关闭。 */
     includeArt: z.boolean().optional(),
+    /** 是否只输出无字画稿。 */
     artOnly: z.boolean().optional(),
+    /** 导出起始序号，从 1 开始。 */
     first: z.number().int().min(1).max(100),
+    /** 导出结束序号，包含该页。 */
     last: z.number().int().min(1).max(100),
+    /** 是否转为灰度输出。 */
     gray: z.boolean(),
+    /** 导出时使用的作品名称。 */
     name: z.string().trim().max(150),
+    /** 纸张和印刷设置，非印刷格式使用相应默认值。 */
     print: printSettings,
   })
   .transform((o) => {
@@ -52,8 +75,18 @@ export const defaultPrintSettings: PrintSettings = {
   bleed: 0,
   marks: false,
 }
-// Use the same subset in manuscript checks, the proof and the final renderer.
-export function printProject(project: Project, artOnly?: boolean): Project {
+// 书稿检查、校样和正式渲染共用同一批入选页。
+/**
+ * 生成用于输出的工程，未选择纯画面模式时沿用原工程。
+ * @example printProject({ project, isArtOnly: true })
+ */
+export const printProject = ({
+  project,
+  isArtOnly: artOnly,
+}: {
+  project: Project
+  isArtOnly?: boolean
+}): Project => {
   if (!artOnly) return project
   return {
     ...project,
@@ -70,7 +103,11 @@ export function printProject(project: Project, artOnly?: boolean): Project {
   }
 }
 
-export function needsColorCheck(page: Page) {
+/**
+ * 判断页面是否有需要检查残留颜色的内容。
+ * @example needsColorCheck(page)
+ */
+export const needsColorCheck = (page: Page) => {
   const tinted = (hex: string) => hex !== 'none' && !/^#([0-9a-f]{2})\1\1$/i.test(hex)
   return visiblePrintLayers(page).some(
     (l) =>
@@ -83,11 +120,20 @@ export function needsColorCheck(page: Page) {
   )
 }
 
-export function editionExtension(format: ManuscriptExportSettings['format']) {
+/**
+ * 根据成稿导出格式选择文件扩展名。
+ * @example editionExtension(format)
+ */
+export const editionExtension = (format: ManuscriptExportSettings['format']) => {
   if (format === 'social') return 'zip'
   return format === 'reader' ? 'pdf' : format
 }
-export function editionFilename(settings: ManuscriptExportSettings, title: string) {
+
+/**
+ * 结合导出设置和作品标题生成交付文件名。
+ * @example editionFilename(settings, title)
+ */
+export const editionFilename = (settings: ManuscriptExportSettings, title: string) => {
   const ext = '.' + editionExtension(settings.format)
   const raw =
     (settings.name || title)
@@ -95,34 +141,56 @@ export function editionFilename(settings: ManuscriptExportSettings, title: strin
       .replace(/[. ]+$/, '')
       .replace(/\.(cbz|pdf|html?|zip)$/i, '') || '书稿'
   let suffix = settings.format === 'reader' ? ' · 阅读版' : ''
-  if (settings.format === 'html') suffix = ' · 试读'
-  if (settings.format === 'social')
+  if (settings.format === 'html') {
+    suffix = ' · 试读'
+  }
+  if (settings.format === 'social') {
     suffix = ' · ' + socialPresets[settings.social?.preset ?? 'strip'].name
-  if (settings.artOnly) suffix += ' · 无字稿'
+  }
+  if (settings.artOnly) {
+    suffix += ' · 无字稿'
+  }
   return (raw.endsWith(suffix) ? raw : raw + suffix) + ext
 }
 
-export interface PressPage {
+export type PressPage = {
+  /** 成稿页面的显示名称。 */
   name: string
+  /** 成稿原始宽度，单位为像素。 */
   width: number
+  /** 成稿原始高度，单位为像素。 */
   height: number
+  /** 计算印刷尺寸时使用的每英寸点数。 */
   dpi: number
+  /** 源图未标明密度时是否采用备用分辨率。 */
   fallbackDpi: boolean
+  /** 源图实际颜色空间是否为灰度。 */
   gray: boolean
-  // Pixel edges in source coordinates; exclusive right and bottom.
+  // 以源图像素边界为准，右边界和下边界不包含在范围中。
+  /** 墨迹范围的左、上、右、下像素边界，右下为开区间，全白页为 null。 */
   ink: [number, number, number, number] | null
+  /** 印刷校样使用的 PNG 缩略图数据地址。 */
   thumbnail: string
+  /** 用于核对源页是否被修改的内容摘要。 */
   hash: string
 }
-export interface PressBook {
+export type PressBook = {
+  /** 本轮印刷预检票据，导出时与源文件配对使用。 */
   ticket: string
+  /** 已选择的成稿归档文件名。 */
   name: string
+  /** 按印刷顺序排列的源页信息。 */
   pages: PressPage[]
 }
-export function pressGeometry(
+
+/**
+ * 将页面尺寸和印刷设置换算为出血及裁切范围。
+ * @example pressGeometry(page, settings)
+ */
+export const pressGeometry = (
   page: Pick<PressPage, 'width' | 'height' | 'dpi' | 'ink'> & { spread?: boolean },
   settings: PrintSettings,
-) {
+) => {
   const b = settings.bleed
   const originalW = (page.width * 25.4) / page.dpi
   const originalH = (page.height * 25.4) / page.dpi
@@ -131,13 +199,17 @@ export function pressGeometry(
       ? originalW - 2 * b
       : settings.width * (page.spread && settings.doubleSpread ? 2 : 1)
   const trimH = settings.paper === 'native' ? originalH - 2 * b : settings.height
-  if (Math.min(trimW, trimH) <= 0) throw new Error('出血宽度超过原稿可裁范围')
+  if (Math.min(trimW, trimH) <= 0) {
+    throw new UserIssue('出血宽度超过原稿可裁范围')
+  }
   const bleedW = trimW + 2 * b
   const bleedH = trimH + 2 * b
-  const inside = settings.paper === 'uniform' && settings.fit === 'inside'
-  const availableW = inside ? trimW - 2 * settings.inset : bleedW
-  const availableH = inside ? trimH - 2 * settings.inset : bleedH
-  if (Math.min(availableW, availableH) <= 0) throw new Error('页内留白超过净裁尺寸')
+  const isInside = settings.paper === 'uniform' && settings.fit === 'inside'
+  const availableW = isInside ? trimW - 2 * settings.inset : bleedW
+  const availableH = isInside ? trimH - 2 * settings.inset : bleedH
+  if (Math.min(availableW, availableH) <= 0) {
+    throw new UserIssue('页内留白超过净裁尺寸')
+  }
   const scale =
     settings.paper === 'native'
       ? 25.4 / page.dpi
@@ -153,7 +225,7 @@ export function pressGeometry(
   const x = slug + (bleedW - imageW) / 2
   const y = slug + (bleedH - imageH) / 2
   const ink = page.ink
-  const outside =
+  const isOutside =
     !!ink &&
     (x + ink[0] * scale < trimX - 1e-7 ||
       y + ink[1] * scale < trimX - 1e-7 ||
@@ -173,11 +245,16 @@ export function pressGeometry(
     imageW,
     imageH,
     effectiveDpi: 25.4 / scale,
-    outside,
+    outside: isOutside,
   }
 }
 export type PressGeometry = ReturnType<typeof pressGeometry>
-export function cropLines(g: PressGeometry) {
+
+/**
+ * 根据印刷几何信息计算裁切线段。
+ * @example cropLines(g)
+ */
+export const cropLines = (g: PressGeometry) => {
   const left = g.trimX
   const right = left + g.trimW
   const top = g.trimX

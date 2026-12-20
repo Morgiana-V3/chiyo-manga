@@ -1,21 +1,17 @@
+/** 校验画面内的屏幕四角与遮挡轮廓，将照片或文字透视贴合到屏幕上。 */
 import { z } from 'zod'
-import { validRegion } from './regions'
+
+import { validRegion } from '@/shared/schema/region'
+
 export type ScreenPoint = [number, number]
 const unit = z.number().min(0).max(1)
 const corner = z.tuple([unit, unit])
-export const screenPhotoSchema = z.object({
-  assetId: z.string().uuid(),
-  corners: z
-    .tuple([corner, corner, corner, corner])
-    .refine(validScreen, '四角须顺时针围成凸四边形'),
-  follow: z.boolean(),
-  fit: z.literal('contain').optional(),
-  occlusion: z.array(corner).min(3).max(128).refine(validRegion).optional(),
-  focus: corner,
-  zoom: z.number().min(1).max(5),
-})
-export type ScreenPhoto = z.infer<typeof screenPhotoSchema>
-export function validScreen(points: ScreenPoint[]) {
+
+/**
+ * 校验四个角点能否组成可投影的屏幕区域。
+ * @example validScreen(points)
+ */
+export const validScreen = (points: ScreenPoint[]) => {
   return (
     points.length === 4 &&
     points.every(([x, y], i) => {
@@ -25,13 +21,44 @@ export function validScreen(points: ScreenPoint[]) {
     })
   )
 }
-export function projectScreen(
-  width: number,
-  height: number,
-  spec: Pick<ScreenPhoto, 'corners' | 'focus' | 'zoom' | 'fit'>,
-  source: { width: number; height: number; data: Uint8ClampedArray },
-  fitToCorners = false,
-) {
+
+export const screenPhotoSchema = z.object({
+  /** 贴到屏幕上的图片素材版本。 */
+  assetId: z.string().uuid(),
+  /** 屏幕四角在原图中的归一化坐标，顺时针排列。 */
+  corners: z
+    .tuple([corner, corner, corner, corner])
+    .refine(validScreen, '四角须顺时针围成凸四边形'),
+  /** 是否跟随同系列素材的采用版本。 */
+  follow: z.boolean(),
+  /** contain 表示保留完整图片，省略时填满屏幕。 */
+  fit: z.literal('contain').optional(),
+  /** 前景遮住屏幕的归一化多边形范围。 */
+  occlusion: z.array(corner).min(3).max(128).refine(validRegion).optional(),
+  /** 屏幕图片的归一化取景中心。 */
+  focus: corner,
+  /** 屏幕图片的取景倍率，范围为 1 到 5。 */
+  zoom: z.number().min(1).max(5),
+})
+export type ScreenPhoto = z.infer<typeof screenPhotoSchema>
+
+/**
+ * 按目标四角将图片或文字投影到屏幕表面，可选用完整原图匹配四角。
+ * @example projectScreen({ width, height, spec, source, isCornerFitEnabled })
+ */
+export const projectScreen = ({
+  width,
+  height,
+  spec,
+  source,
+  isCornerFitEnabled = false,
+}: {
+  width: number
+  height: number
+  spec: Pick<ScreenPhoto, 'corners' | 'focus' | 'zoom' | 'fit'>
+  source: { width: number; height: number; data: Uint8ClampedArray }
+  isCornerFitEnabled?: boolean
+}) => {
   const points = spec.corners.map(([x, y]) => [x * width, y * height] as ScreenPoint)
   const xs = points.map(([x]) => x)
   const ys = points.map(([, y]) => y)
@@ -60,16 +87,16 @@ export function projectScreen(
   const ratio =
     (Math.hypot(x1 - x0, y1 - y0) + Math.hypot(x2 - x3, y2 - y3)) /
     (Math.hypot(x3 - x0, y3 - y0) + Math.hypot(x2 - x1, y2 - y1))
-  const whole = spec.fit === 'contain'
-  const imageWidth = whole
+  const isWhole = spec.fit === 'contain'
+  const imageWidth = isWhole
     ? Math.max(source.width, source.height * ratio)
     : Math.min(source.width, source.height * ratio) / spec.zoom
-  const cropW = fitToCorners ? source.width : imageWidth
-  const cropH = fitToCorners ? source.height : cropW / ratio
-  const originX = whole
+  const cropW = isCornerFitEnabled ? source.width : imageWidth
+  const cropH = isCornerFitEnabled ? source.height : cropW / ratio
+  const originX = isWhole
     ? (source.width - cropW) / 2
     : Math.max(0, Math.min(source.width - cropW, spec.focus[0] * source.width - cropW / 2))
-  const originY = whole
+  const originY = isWhole
     ? (source.height - cropH) / 2
     : Math.max(0, Math.min(source.height - cropH, spec.focus[1] * source.height - cropH / 2))
   for (let row = 0; row < oh; row++) {
@@ -81,13 +108,17 @@ export function projectScreen(
       const D = d - y * g
       const E = e - y * j
       const det = A * E - B * D
-      if (!det) continue
+      if (!det) {
+        continue
+      }
       const u = ((x - x0) * E - B * (y - y0)) / det
       const v = (A * (y - y0) - (x - x0) * D) / det
-      if (u < 0 || v < 0 || u > 1 || v > 1) continue
+      if (u < 0 || v < 0 || u > 1 || v > 1) {
+        continue
+      }
       const o = (row * ow + col) * 4
       if (
-        whole &&
+        isWhole &&
         (originX + u * cropW < 0 ||
           originX + u * cropW >= source.width ||
           originY + v * cropH < 0 ||
@@ -112,14 +143,16 @@ export function projectScreen(
       const wd = fx * fy * src[q + stride + 3]
       const alpha = wa + wb + wc + wd
       pixels[o + 3] = alpha
-      if (alpha)
-        for (let c = 0; c < 3; c++)
+      if (alpha) {
+        for (let c = 0; c < 3; c++) {
           pixels[o + c] =
             (wa * src[p + c] +
               wb * src[q + c] +
               wc * src[p + stride + c] +
               wd * src[q + stride + c]) /
             alpha
+        }
+      }
     }
   }
   return { pixels, ow, oh, left, top, width: w, height: h }

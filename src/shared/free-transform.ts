@@ -1,13 +1,21 @@
-import type { Action, Layer } from './model'
+/** 从手势起点和原始图层快照计算移动、旋转与缩放结果，按确认后的变换生成编辑动作。 */
+import type { Layer } from '@/shared/schema/project'
+
+import type { Point } from './polygon'
+import type { Action } from './model'
 import { alignedPatches, isLayerLocked, subtreeIds } from './layers'
-import { layerPaperPoint, type Point } from './panel-geometry'
+import { layerPaperPoint } from './panel-geometry'
 
 type Box = Pick<Layer, 'x' | 'y' | 'width' | 'height' | 'rotation'>
-function box({ x, y, width, height, rotation }: Box): Box {
+const box = ({ x, y, width, height, rotation }: Box): Box => {
   return { x, y, width, height, rotation }
 }
 
-export function startTransform(layers: Layer[], id: string) {
+/**
+ * 为指定图层建立变换起点，图层不存在或被锁定时返回 undefined。
+ * @example startTransform(layers, id)
+ */
+export const startTransform = (layers: Layer[], id: string) => {
   const layer = layers.find((l) => l.id === id)
   if (!layer || isLayerLocked(layers, layer)) return
   const ids = subtreeIds(layers, id)
@@ -41,7 +49,11 @@ export function startTransform(layers: Layer[], id: string) {
 }
 export type TransformSession = NonNullable<ReturnType<typeof startTransform>>
 
-export function transformedLayers(session: TransformSession, draft: Layer) {
+/**
+ * 将变换草稿应用到临时图层集合，用于实时预览。
+ * @example const preview = transformedLayers(session, draft)
+ */
+export const transformedLayers = (session: TransformSession, draft: Layer) => {
   const original = session.original
   const sx = draft.width / original.width
   const sy = draft.height / original.height
@@ -74,8 +86,12 @@ export function transformedLayers(session: TransformSession, draft: Layer) {
   })
 }
 
-// Pointer gestures only replace the draft. Discarding it leaves the source and history untouched.
-export function transformAction(session: TransformSession, pageId: string): Action | undefined {
+// 手势只更新草稿，放弃时保留原图和撤销历史。
+/**
+ * 将一次图层变换整理为可提交的工程动作。
+ * @example transformAction(session, pageId)
+ */
+export const transformAction = (session: TransformSession, pageId: string): Action | undefined => {
   if (JSON.stringify(box(session.original)) === JSON.stringify(box(session.draft))) return
   return { type: 'layer.transform', pageId, id: session.original.id, box: box(session.draft) }
 }

@@ -2,17 +2,18 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
-import { createProject, layerSchema, makeLayer } from '../src/shared/model'
-import { layerPaperPoint } from '../src/shared/panel-geometry'
-import { glyphFootprint } from '../src/shared/preflight'
-import { layoutText } from '../src/shared/text-layout'
+
+import { createProject, layerSchema, makeLayer } from '@/shared/model'
+import { layerPaperPoint } from '@/shared/panel-geometry'
+import { glyphFootprint } from '@/shared/preflight'
+import { layoutText } from '@/shared/text-layout'
 import {
   defaultSoundCurve,
   soundCorners,
   soundCurveSchema,
   soundGlyphs,
   soundMatrix,
-} from '../src/shared/sound-lettering'
+} from '@/shared/sound-lettering'
 import {
   arrangeSound,
   currentSound,
@@ -22,11 +23,13 @@ import {
   soundPresets,
   soundType,
   suggestSound,
-} from '../src/shared/sound-presets'
-import { shapeHandles, moveShapeHandle } from '../src/renderer/src/canvas-geometry'
-import { planScriptLines } from '../src/renderer/src/board/script-plan'
-import { scriptEntries } from '../src/shared/script-lines'
-import { operation } from '../src/main/workspace-operations'
+} from '@/shared/sound-presets'
+import { shapeHandles, moveShapeHandle } from '@/renderer/src/service/canvas-geometry'
+import { planScriptLines } from '@/renderer/src/service/script-plan'
+import { scriptEntries } from '@/shared/script-lines'
+import { operation } from '@/main/module/canvas'
+
+import { createViewServer } from './view-server'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, a + ' ≠ ' + b)
 
@@ -69,7 +72,12 @@ test('声源样张、剧本识别和画布 AI 使用同一组预设，创建的�
     assert.deepEqual(layerSchema.parse(JSON.parse(JSON.stringify(l))).soundCurve, l.soundCurve)
     page.story = '拟声字：' + text
     const row = scriptEntries(page)[0]
-    const result = planScriptLines(page, [{ row, panelId: panel.id }], 'rtl', true)
+    const result = planScriptLines({
+      page,
+      requests: [{ row, panelId: panel.id }],
+      direction: 'rtl',
+      isVertical: true,
+    })
     assert.equal(result.failed.size, 0, id)
     const scripted = result.entries[0].layer
     assert.equal(currentSound(scripted), id)
@@ -181,8 +189,9 @@ test('旧工程的拟声轨迹不自动更改，不合法的变形参数不能�
     { skew: 41 },
     { ink: -0.03 },
     { flow: { rise: 0, bow: 0, spacing: 0 } },
-  ])
+  ]) {
     assert.ok(!soundCurveSchema.safeParse({ ...legacy, ...field }).success)
+  }
 })
 
 test('减细笔画可以独立于描边，文字、字宽、中心和印前安全范围保持不变', () => {
@@ -223,18 +232,8 @@ test('长拟声在页幅上限内按字数重排，保留组合字符和全部�
 })
 
 test('声源示例的数值均符合属性框步长，反白细字预览中每个字使用自己的蒙版', async (t) => {
-  // Load Vite as ESM so tsx does not rewrite its Less worker functions.
-  const { createServer } = await import('vite')
-  const { default: vue } = await import('@vitejs/plugin-vue')
-  const server = await createServer({
-    configFile: false,
-    plugins: [vue()],
-    optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false },
-    appType: 'custom',
-  })
-  t.after(() => server.close())
-  const component = (await server.ssrLoadModule('/src/renderer/src/components/SoundInspector.vue'))
+  const server = await createViewServer(t)
+  const component = (await server.ssrLoadModule('/src/renderer/src/view/SoundInspector.vue'))
     .default
   const pageId = createProject().pages[0].id
   const render = (layer: ReturnType<typeof makeLayer>) =>
@@ -268,5 +267,7 @@ test('声源示例的数值均符合属性框步长，反白细字预览中每�
   )
   const masks = Array.from(html.matchAll(/<mask\b[^>]*\bid="([^"]+)"/g), (m) => m[1])
   assert.equal(new Set(masks).size, 3)
-  for (const id of masks) assert.ok(html.includes('mask="url(#' + id + ')"'))
+  for (const id of masks) {
+    assert.ok(html.includes('mask="url(#' + id + ')"'))
+  }
 })

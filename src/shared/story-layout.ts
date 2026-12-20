@@ -1,25 +1,38 @@
-import { makeLayer, type Page } from './model'
+/** 把整话剧本拆成镜头和对白，按分页与格数要求生成分镜草案。 */
+import type { Page } from '@/shared/schema/project'
+
+import { UserIssue } from './outcome'
+import { makeLayer } from './model'
 import { defaultTail } from './balloon-geometry'
 
-export interface ScriptLine {
+type ScriptLine = {
   id: string
   text: string
   speaker: string
   designId?: string
   quotation?: string
 }
-export interface ScriptShot {
+export type ScriptShot = {
+  /** 脚本镜头标识，编辑和拆分时用于区分来源。 */
   id: string
+  /** 是否强制在本镜头前换页，默认按排版规则分页。 */
   pageBreakBefore?: boolean
+  /** 此镜头对应的原始脚本文本。 */
   source: string
+  /** 供分镜排版参考的画面指示，未填写时为空字符串。 */
   direction: string
+  /** 按原文顺序提取的台词列表。 */
   lines: ScriptLine[]
 }
-export function scriptLine(text = ''): ScriptLine {
+const scriptLine = (text = ''): ScriptLine => {
   return { id: crypto.randomUUID(), speaker: '', text }
 }
 
-export function storyQuotations(source: string) {
+/**
+ * 提取脚本中引号内的文字，并记录完整引文和原文偏移。
+ * @example storyQuotations('她问：“要出发吗？”')
+ */
+export const storyQuotations = (source: string) => {
   const out: { text: string; quotation: string; start: number }[] = []
   for (const m of source.matchAll(/“([^”]*)”|「([^」]*)」|"([^"\n]+)"/gu)) {
     const text = (m[1] ?? m[2] ?? m[3]).trim()
@@ -28,7 +41,11 @@ export function storyQuotations(source: string) {
   return out
 }
 
-export function parseStory(source: string): ScriptShot[] {
+/**
+ * 将脚本拆成镜头段落并提取台词，空文本返回空数组。
+ * @example const shots = parseStory(source)
+ */
+export const parseStory = (source: string): ScriptShot[] => {
   const text = source.replace(/\r\n?/g, '\n').trim()
   if (!text) return []
   const blocks = text.split(/\n[\t ]*\n+/)
@@ -52,7 +69,12 @@ export function parseStory(source: string): ScriptShot[] {
 }
 
 type Layout = 'strip' | 'grid'
-export function splitScriptShot(shot: ScriptShot, index: number): ScriptShot {
+
+/**
+ * 从指定位置拆分脚本镜头，为新片段分配独立标识。
+ * @example splitScriptShot(shot, index)
+ */
+export const splitScriptShot = (shot: ScriptShot, index: number): ScriptShot => {
   let cursor = 0
   let cut = -1
   for (const line of shot.lines.slice(0, index + 1)) {
@@ -61,22 +83,39 @@ export function splitScriptShot(shot: ScriptShot, index: number): ScriptShot {
       continue
     }
     cut = shot.source.indexOf(line.quotation, cursor)
-    if (cut >= 0) cursor = cut + line.quotation.length
+    if (cut >= 0) {
+      cursor = cut + line.quotation.length
+    }
   }
   const source = cut >= 0 ? shot.source.slice(cut) : ''
-  if (cut >= 0) shot.source = shot.source.slice(0, cut)
+  if (cut >= 0) {
+    shot.source = shot.source.slice(0, cut)
+  }
   return { id: crypto.randomUUID(), source, direction: '', lines: shot.lines.splice(index) }
 }
-export function scriptPages(
-  shots: ScriptShot[],
-  paper: Page,
-  title: string,
-  perPage: number,
-  layout: Layout,
-  rtl: boolean,
-): Page[] {
-  if (!Number.isInteger(perPage) || perPage < 1 || perPage > 6)
-    throw new Error('每页请选择一至六格')
+
+/**
+ * 按纸张、布局、阅读方向和每页格数编排脚本页面。
+ * @example scriptPages({ shots, paper, title, perPage, layout, isRtl })
+ */
+export const scriptPages = ({
+  shots,
+  paper,
+  title,
+  perPage,
+  layout,
+  isRtl,
+}: {
+  shots: ScriptShot[]
+  paper: Page
+  title: string
+  perPage: number
+  layout: Layout
+  isRtl: boolean
+}): Page[] => {
+  if (!Number.isInteger(perPage) || perPage < 1 || perPage > 6) {
+    throw new UserIssue('每页请选择一至六格')
+  }
   const { width, height, margin, dpi } = paper
   const innerW = width - 2 * margin
   const innerH = height - 2 * margin
@@ -85,8 +124,11 @@ export function scriptPages(
   const groups: ScriptShot[][] = []
   for (const shot of shots) {
     const last = groups.at(-1)
-    if (!last || last.length === perPage || shot.pageBreakBefore) groups.push([shot])
-    else last.push(shot)
+    if (!last || last.length === perPage || shot.pageBreakBefore) {
+      groups.push([shot])
+    } else {
+      last.push(shot)
+    }
   }
   for (const group of groups) {
     const rows = layout === 'strip' ? group.length : Math.ceil(group.length / 2)
@@ -104,13 +146,15 @@ export function scriptPages(
     }
     let at = 0
     for (let row = 0; row < rows; row++) {
-      const single = layout === 'strip' || (group.length % 2 === 1 && row === 0)
-      const columns = single ? 1 : 2
+      const isSingle = layout === 'strip' || (group.length % 2 === 1 && row === 0)
+      const columns = isSingle ? 1 : 2
       const w = (innerW - gap * (columns - 1)) / columns
-      if (w < 32 || h < 32) throw new Error('画格空间不足，请减少每页格数或调整页面边距')
+      if (w < 32 || h < 32) {
+        throw new UserIssue('画格空间不足，请减少每页格数或调整页面边距')
+      }
       for (let col = 0; col < columns; col++) {
         const shot = group[at++]
-        const x = margin + (rtl ? columns - 1 - col : col) * (w + gap)
+        const x = margin + (isRtl ? columns - 1 - col : col) * (w + gap)
         const y = margin + row * (h + gap)
         const spoken = shot.lines.filter((l) => l.text.trim())
         const references = [...new Set(spoken.flatMap((l) => (l.designId ? [l.designId] : [])))]
@@ -129,8 +173,9 @@ export function scriptPages(
         page.layers.push(panel)
         const pad = Math.min(18, w * 0.05, h * 0.05)
         const slot = (h - 2 * pad) / Math.max(1, spoken.length)
-        if (spoken.length && slot < 18)
-          throw new Error(`第 ${pages.length + 1} 页第 ${at} 格的对白太密，请另拆一格`)
+        if (spoken.length && slot < 18) {
+          throw new UserIssue(`第 ${pages.length + 1} 页第 ${at} 格的对白太密，请另拆一格`)
+        }
         for (const [i, line] of spoken.entries()) {
           const size = Math.max(12, Math.min(36, Math.round(width / 31)))
           const bw = Math.max(
@@ -150,7 +195,7 @@ export function scriptPages(
               ),
             ),
           )
-          const right = (i % 2 === 1) !== rtl
+          const isRight = (i % 2 === 1) !== isRtl
           page.layers.push(
             makeLayer('balloon', {
               id: line.id,
@@ -160,7 +205,7 @@ export function scriptPages(
               readingOrder: i + 1,
               text: line.text,
               parentId: panel.id,
-              x: right ? x + w - pad - bw : x + pad,
+              x: isRight ? x + w - pad - bw : x + pad,
               y: y + pad + i * slot,
               width: bw,
               height: bh,
@@ -176,8 +221,9 @@ export function scriptPages(
         }
       }
     }
-    if ((page.story?.length ?? 0) > 10000 || page.layers.length > 500)
-      throw new Error('单页内容超过工程容量，请减少每页格数或分段处理')
+    if ((page.story?.length ?? 0) > 10000 || page.layers.length > 500) {
+      throw new UserIssue('单页内容超过工程容量，请减少每页格数或分段处理')
+    }
     pages.push(page)
   }
   return pages

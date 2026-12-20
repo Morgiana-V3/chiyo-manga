@@ -1,5 +1,7 @@
-import { reviewCriteria } from './page-review'
-import type { ProductionWorkflow } from './production-workflows'
+/** 描述双模型逐页绘制的工作步骤、输入和作者确认要求，供制作流程资料引用。 */
+import { reviewCriteria } from '@/shared/schema/review'
+
+import type { ProductionWorkflow } from './workflow-types'
 
 const submission = [
   '按下列格式提交当前页。用实际画面作证，缺图标明未审，提交后停在本页等待作者审核。',

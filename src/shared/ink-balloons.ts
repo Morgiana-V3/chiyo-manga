@@ -1,8 +1,7 @@
-// Traces of original, empty V5 ink balloons. Coordinates are thousandths of the
-// lettering box. Only the perimeter is used, so type and tails stay independent.
-import type { Point } from './panel-geometry'
+/** 定义手绘气泡的轮廓预设及可用标识，计算对应的墨线形状。 */
+import type { Point } from './polygon'
 
-function path(input: string): Point[] {
+const path = (input: string): Point[] => {
   return input.split(' ').map((pair) => {
     const [x, y] = pair.split(',').map(Number)
     return [x / 1000, y / 1000]
@@ -90,9 +89,12 @@ export const inkBalloons = {
 export type InkBalloon = keyof typeof inkBalloons
 export const inkBalloonIds = Object.keys(inkBalloons) as [InkBalloon, ...InkBalloon[]]
 
-// The same eight handles remain meaningful. Interpolate displacements around the
-// centre, preserving the tiny ink irregularities between handles.
-export function inkBody(key: InkBalloon, outline?: Point[]): Point[] {
+// 沿中心插值八个手柄的位移，保留控制点之间细小的墨线起伏。
+/**
+ * 根据手绘气泡模板和可选轮廓生成主体顶点。
+ * @example inkBody(key, outline)
+ */
+export const inkBody = (key: InkBalloon, outline?: Point[]): Point[] => {
   const points = inkBalloons[key].contour
   if (!outline) return points.map(([x, y]) => [x, y])
   const delta = outline.map(([x, y], index) => {

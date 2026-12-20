@@ -1,8 +1,8 @@
-import { findGuides, guideGroups } from './comic-guides'
-import { findTechniques, techniqueGroups } from './storyboard-techniques'
+/** 组织常用教程、精选技法和研读顺序，按关键词与分类筛选资料。 */
+import { findGuides } from './comic-guides'
+import { findTechniques } from './storyboard-techniques'
 
-// An entry retains its subject and stable reference ID. These lists are reading
-// shortcuts, never a second catalogue or a filter on citations saved in projects.
+// 阅读快捷列表只引用原目录的主题和固定编号，避免维护两份目录，也不能据此过滤工程已有的引用。
 export const commonGuides = '连读常查'
 export const commonTechniques = '精选技法'
 export const guideStages: Record<string, readonly string[]> = {
@@ -72,26 +72,37 @@ export const featuredTechniques: readonly string[] = [
   'wide-panel-placement',
   'dialogue-pauses',
 ]
-export const guideFilters = [...Object.keys(guideStages), ...guideGroups]
-export const techniqueFilters = [commonTechniques, ...techniqueGroups]
 
-function inOrder<T extends { id: string }>(items: T[], ids: readonly string[]) {
+const inOrder = <T extends { id: string }>(items: T[], ids: readonly string[]) => {
   const results = new Map(items.map((item) => [item.id, item]))
   return ids.flatMap((id) => results.get(id) ?? [])
 }
-export function browseGuides(query: string, group: string) {
+
+/**
+ * 按关键词和资料分组浏览分镜指引。
+ * @example browseGuides(query, group)
+ */
+export const browseGuides = (query: string, group: string) => {
   const stage = Object.hasOwn(guideStages, group) ? guideStages[group] : undefined
   return stage ? inOrder(findGuides(query), stage) : findGuides(query, group)
 }
-export function browseTechniques(query: string, group: string) {
+
+/**
+ * 按关键词和资料分组浏览分镜技法。
+ * @example browseTechniques(query, group)
+ */
+export const browseTechniques = (query: string, group: string) => {
   return group === commonTechniques
     ? inOrder(findTechniques(query), featuredTechniques)
     : findTechniques(query, group)
 }
 
-// Search from the initial shelf reaches the entire section. An explicit subject
-// stays in effect, even when the query changes. The two sections keep their own filters.
-export function libraryGroup(filter: string | undefined, query: string, initial: string) {
+// 从初始列表搜索时覆盖整个分区。手动选定分类后保留筛选条件，两个分区各自记录。
+/**
+ * 解析资料库的当前分组，搜索时允许跨组查看。
+ * @example libraryGroup(filter, query, initial)
+ */
+export const libraryGroup = (filter: string | undefined, query: string, initial: string) => {
   return filter ?? (query.trim() ? '' : initial)
 }
 export const guideStudies: Record<string, readonly string[]> = {

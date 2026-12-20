@@ -5,28 +5,33 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { ProjectStore } from '../src/main/project-store'
-import { WorkspaceAgent } from '../src/main/workspace-agent'
-import { aiSettingsSchema } from '../src/shared/annotations'
-import { findCanvasBoard, findBoard, isGenerationCard } from '../src/shared/board'
-import { stylePreset, styleTemplate } from '../src/shared/technique-reference'
-import { techniqueArt } from '../src/shared/technique-art'
-import { guideById, guideReference } from '../src/shared/comic-guides'
-import { techniqueById } from '../src/shared/storyboard-techniques'
-import { makeLayer, actionSchema, createProject } from '../src/shared/model'
-import { imagePoint } from '../src/shared/regions'
-import { referenceSource } from '../src/renderer/src/board/nai-v5'
-import { blockingPositions, initialBlocking } from '../src/shared/scene-blocking'
-import type { WorkspaceAgentRequest } from '../src/shared/workspace-agent'
+
+import { ProjectStore } from '@/main/module/project'
+import { WorkspaceAgent } from '@/main/module/workspace'
+import { aiSettingsSchema } from '@/shared/annotations'
+import { findCanvasBoard, findBoard, isGenerationCard } from '@/shared/board'
+import { stylePreset, styleTemplate } from '@/shared/technique-reference'
+import { techniqueArt } from '@/shared/technique-art'
+import { guideById, guideReference } from '@/shared/comic-guides'
+import { techniqueById } from '@/shared/storyboard-techniques'
+import { makeLayer, actionSchema, createProject } from '@/shared/model'
+import { imagePoint } from '@/shared/regions'
+import { referenceSource } from '@/renderer/src/service/nai-v5'
+import { blockingPositions, initialBlocking } from '@/shared/scene-blocking'
+import type { WorkspaceAgentRequest } from '@/shared/workspace-agent'
 
 const bounds = { x: 0, y: 0, width: 200, height: 200 }
 const settings = () => aiSettingsSchema.parse({ apiKey: 'fixture-key' })
 
-function execute(store: ProjectStore, action: unknown) {
-  return store.execute(action, store.project.revision, randomUUID())
+const execute = (store: ProjectStore, action: unknown) => {
+  return store.execute({
+    input: action,
+    expectedRevision: store.project.revision,
+    operationId: randomUUID(),
+  })
 }
 
-async function workspace(t: TestContext) {
+const workspace = async (t: TestContext) => {
   const directory = await mkdtemp(join(tmpdir(), 'chiyo-workspace-agent-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   return new ProjectStore(directory, {
@@ -37,10 +42,10 @@ async function workspace(t: TestContext) {
   })
 }
 
-function message(
+const message = (
   store: ProjectStore,
   partial: Partial<WorkspaceAgentRequest> = {},
-): WorkspaceAgentRequest {
+): WorkspaceAgentRequest => {
   return {
     requestId: randomUUID(),
     projectId: store.project.id,
@@ -52,11 +57,11 @@ function message(
   }
 }
 
-function completion(answer: unknown) {
+const completion = (answer: unknown) => {
   return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] })
 }
 
-function sseDelta(content: string) {
+const sseDelta = (content: string) => {
   return 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\r\n\r\n'
 }
 
@@ -93,11 +98,13 @@ test('验收单让画布 AI 看到前后正稿与所选备选，按项回填并�
     .png()
     .toBuffer()
   const read: string[] = []
-  let unavailable = false
+  let isUnavailable = false
   const agent = new WorkspaceAgent(store, {
     settings,
     renderPage: async (pageId) => {
-      if (unavailable) throw new Error('模拟渲染失败')
+      if (isUnavailable) {
+        throw new Error('模拟渲染失败')
+      }
       read.push(pageId)
       return 'data:image/png;base64,' + png.toString('base64')
     },
@@ -107,9 +114,11 @@ test('验收单让画布 AI 看到前后正稿与所选备选，按项回填并�
       const data = body.messages[2].content
       assert.equal(
         data.filter((part: { type: string }) => part.type === 'image_url').length,
-        unavailable ? 0 : 3,
+        isUnavailable ? 0 : 3,
       )
-      if (!unavailable) assert.match(JSON.stringify(data), /current/)
+      if (!isUnavailable) {
+        assert.match(JSON.stringify(data), /current/)
+      }
       return completion({
         reply: '审稿',
         operations: [{ type: 'review.update', id, checks: changes }],
@@ -127,10 +136,10 @@ test('验收单让画布 AI 看到前后正稿与所选备选，按项回填并�
   assert.equal((await send('ask')).applied, 0)
   assert.deepEqual(read, [previous, draft.id, next.id])
   assert.equal(review(), undefined)
-  unavailable = true
+  isUnavailable = true
   await assert.rejects(send(), /尚未看到/)
   assert.equal(review(), undefined)
-  unavailable = false
+  isUnavailable = false
   assert.equal((await send()).applied, 1)
   assert.equal(review()?.action?.reason, reason)
   assert.equal(review()?.story?.by, 'ai')
@@ -345,7 +354,9 @@ test('流式正文按分片解码，画布修改只在完整回复验证后执�
             const frames =
               ': ping\r\n\r\n' +
               sseDelta('~~~json\n{"operations":[{"type":"text","text":"内部内容"}],"reply":"开')
-            for (const byte of Buffer.from(frames)) controller.enqueue(Uint8Array.of(byte))
+            for (const byte of Buffer.from(frames)) {
+              controller.enqueue(Uint8Array.of(byte))
+            }
           },
         }),
         { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } },
@@ -375,7 +386,7 @@ test('流式正文按分片解码，画布修改只在完整回复验证后执�
 test('取消或缺少结束事件的回复流不提交画布修改', async (t) => {
   const store = await workspace(t)
   const revision = store.project.revision
-  for (const cancel of [false, true]) {
+  for (const isCancel of [false, true]) {
     const request = message(store, { mode: 'edit' })
     const agent = new WorkspaceAgent(store, {
       settings,
@@ -388,7 +399,9 @@ test('取消或缺少结束事件的回复流不提交画布修改', async (t) =
                   sseDelta('{"reply":"草稿","operations":[{"type":"text","text":"不应写入"}]}'),
                 ),
               )
-              if (!cancel) controller.close()
+              if (!isCancel) {
+                controller.close()
+              }
             },
           }),
           { headers: { 'Content-Type': 'text/event-stream' } },
@@ -396,9 +409,11 @@ test('取消或缺少结束事件的回复流不提交画布修改', async (t) =
     })
     await assert.rejects(
       agent.send(request, () => {
-        if (cancel) agent.cancel(request.requestId)
+        if (isCancel) {
+          agent.cancel(request.requestId)
+        }
       }),
-      cancel ? /已停止/ : /回复/,
+      isCancel ? /已停止/ : /回复/,
     )
     assert.equal(store.project.revision, revision)
   }
@@ -444,7 +459,13 @@ test('画布对话仅传当前元素与缩略图，只读模式不会写入操�
   await sharp({ create: { width: 12, height: 16, channels: 3, background: 'teal' } })
     .png()
     .toFile(filename)
-  await store.importBoardImages([filename], 50, 50, store.projectSession, boardId)
+  await store.importBoardImages({
+    paths: [filename],
+    x: 50,
+    y: 50,
+    session: store.projectSession,
+    boardId,
+  })
   execute(store, {
     type: 'board.item.add',
     boardId,
@@ -553,7 +574,13 @@ test('显式上下文只包含当前画布内指定缩略图', async (t) => {
   await sharp({ create: { width: 12, height: 16, channels: 3, background: 'teal' } })
     .png()
     .toFile(filename)
-  await store.importBoardImages([filename, filename], 40, 50, store.projectSession, boardId)
+  await store.importBoardImages({
+    paths: [filename, filename],
+    x: 40,
+    y: 50,
+    session: store.projectSession,
+    boardId,
+  })
   const [first, second] = findBoard(store.project, boardId)!.items
   let callCount = 0
   const agent = new WorkspaceAgent(store, {
@@ -652,7 +679,7 @@ test('发送前后选择页面和图层，AI 仍可提交操作并保留作者�
   assert.equal(store.project.selectedId, layer.id)
   assert.equal(store.project.board?.items[0].kind, 'text')
   assert.equal(store.project.revision, request.revision + 3)
-  // A subsequent view change must not mask the content edit made by this request.
+  // 后续视图变化不能掩盖这次请求产生的内容修改。
   execute(store, { type: 'page.select', id: pageId })
   await assert.rejects(agent.send({ ...request, requestId: randomUUID() }), /本次 AI 修改未应用/)
   assert.equal(store.project.board?.items.length, 1)
@@ -663,7 +690,7 @@ test('等待回复时重新打开同一工程，旧会话结果失效', async (t
   const agent = new WorkspaceAgent(store, {
     settings,
     fetchImpl: async () => {
-      store.replace(structuredClone(store.project))
+      store.replace({ project: structuredClone(store.project) })
       return completion({ reply: '上一会话的回复' })
     },
   })
@@ -674,7 +701,7 @@ test('思考强度按模型协议发送，自动模式保留服务端默认', as
   const store = await workspace(t)
   for (const model of ['gpt-4.1', 'deepseek-reasoner', 'relay-model']) {
     for (const effort of ['auto', 'none', 'low', 'medium', 'high'] as const) {
-      const deepSeek = model.includes('deepseek') || model === 'relay-model'
+      const isDeepSeek = model.includes('deepseek') || model === 'relay-model'
       const agent = new WorkspaceAgent(store, {
         settings: () => ({
           ...settings(),
@@ -683,11 +710,11 @@ test('思考强度按模型协议发送，自动模式保留服务端默认', as
         }),
         fetchImpl: async (_url, init) => {
           const body = JSON.parse(String(init?.body))
-          const sendEffort = effort !== 'auto' && !(deepSeek && effort === 'none')
-          assert.equal(body.reasoning_effort, sendEffort ? effort : undefined)
+          const isSendEffort = effort !== 'auto' && !(isDeepSeek && effort === 'none')
+          assert.equal(body.reasoning_effort, isSendEffort ? effort : undefined)
           assert.deepEqual(
             body.thinking,
-            deepSeek && effort !== 'auto'
+            isDeepSeek && effort !== 'auto'
               ? { type: effort === 'none' ? 'disabled' : 'enabled' }
               : undefined,
           )
@@ -740,9 +767,11 @@ test('对话按当前配置和模型发送思考参数，切换时不沿用上�
       return completion({ reply: '完成' })
     },
   })
-  for (const profile of profiles.agentProfiles!)
-    for (const model of profile.models)
+  for (const profile of profiles.agentProfiles!) {
+    for (const model of profile.models) {
       await agent.send(message(store, { model, profileId: profile.id }))
+    }
+  }
   assert.deepEqual(requests, [
     ['api.openai.com', 'Bearer openai-test', 'gpt-6.3-astra', 'max', undefined],
     ['api.openai.com', 'Bearer openai-test', 'gpt-6.2-sol', 'xhigh', undefined],
@@ -799,7 +828,7 @@ test('Claude 配置使用 Messages API，流式提取正文并忽略思考片段
   assert.equal(reply.text, '已完成')
 })
 
-async function directorFixture(t: TestContext) {
+const directorFixture = async (t: TestContext) => {
   const store = await workspace(t)
   const boardId = randomUUID()
   const compositionId = randomUUID()
@@ -814,7 +843,13 @@ async function directorFixture(t: TestContext) {
   await sharp({ create: { width: 128, height: 32, channels: 3, background: 'teal' } })
     .png()
     .toFile(path)
-  await store.importBoardImages([path], 500, 0, store.projectSession, boardId)
+  await store.importBoardImages({
+    paths: [path],
+    x: 500,
+    y: 0,
+    session: store.projectSession,
+    boardId,
+  })
   const image = findCanvasBoard(store.project, boardId)!.items.find((i) => i.kind === 'image')!
   assert.ok(image.assetId)
   const send = (operations: unknown[], mode: 'ask' | 'edit' = 'edit') =>
@@ -948,7 +983,10 @@ test('整页导演一次提交，模板格位、配方和精确连线可跨工�
     { assetId, sourceCardId, role: 'character', strength: 0.8, preferSameOutfit: true },
   ])
   assert.deepEqual(v5.recipe.img2img, { assetId, sourceCardId, strength: 0.55, noise: 0.12 })
-  assert.equal(referenceSource(items, v5, v5.recipe.references[0])?.id, sourceCardId)
+  assert.equal(
+    referenceSource({ items, target: v5, reference: v5.recipe.references[0] })?.id,
+    sourceCardId,
+  )
   assert.deepEqual(gpt.recipe.references, [{ assetId, sourceCardId }])
   assert.deepEqual(v5.targetPanel, { pageId, panelId: p1.id })
   assert.deepEqual(gpt.targetPanel, { pageId, panelId: p2.id })
@@ -971,12 +1009,20 @@ test('已有生图卡可 inspect 当前预览、局部改词和采用显示版�
   } = await directorFixture(t)
   const panel = makeLayer('panel', { x: 0, y: 0, width: 200, height: 200 })
   const balloon = makeLayer('balloon', { parentId: panel.id, text: '请留下。' })
-  for (const layer of [panel, balloon]) execute(store, { type: 'layer.add', pageId, layer })
+  for (const layer of [panel, balloon]) {
+    execute(store, { type: 'layer.add', pageId, layer })
+  }
   const otherPath = join(store.directory, 'second.png')
   await sharp({ create: { width: 32, height: 128, channels: 3, background: 'lightgray' } })
     .png()
     .toFile(otherPath)
-  await store.importBoardImages([otherPath], 0, 240, store.projectSession, boardId)
+  await store.importBoardImages({
+    paths: [otherPath],
+    x: 0,
+    y: 240,
+    session: store.projectSession,
+    boardId,
+  })
   const alternateAssetId = store.project.assets.at(-1)!.id
   const source = randomUUID()
   execute(store, {
@@ -1384,7 +1430,9 @@ test('引用制作指南按顺序附前后图，历史只带检查方法，不�
       assert.deepEqual(JSON.parse(now[0].text), guideReference(guide))
       assert.match(now[1].text, /修改前/)
       assert.match(now[3].text, /修改后/)
-      for (const i of [2, 4]) assert.match(now[i].image_url.url, /^data:image\/jpeg;base64,/)
+      for (const i of [2, 4]) {
+        assert.match(now[i].image_url.url, /^data:image\/jpeg;base64,/)
+      }
       assert.notEqual(now[2].image_url.url, now[4].image_url.url)
       assert.equal(now[5].text, '画面前后关系清楚吗')
       return completion({ reply: '先看立面。' })

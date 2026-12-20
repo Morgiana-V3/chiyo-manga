@@ -1,15 +1,24 @@
-import type { Layer } from './model'
-import { layerPaperPoint, panelVertices, type Point } from './panel-geometry'
+/** 根据笔压与笔宽计算笔迹轮廓，判断笔画和画格的接触范围。 */
+import type { Layer } from '@/shared/schema/project'
 
-// A low-pressure nib still leaves a hairline. The inspector's line width is
-// the maximum diameter, so old width controls work for variable lines too.
-export function inkRadius(width: number, pressure?: number) {
+import type { Point } from './polygon'
+import { layerPaperPoint, panelVertices } from './panel-geometry'
+
+// 轻压时仍要留下细线。属性面板的线宽作为最大直径，原有控制也可调整压感笔迹。
+/**
+ * 按笔宽和压感计算笔触半径。
+ * @example inkRadius(width, pressure)
+ */
+export const inkRadius = (width: number, pressure?: number) => {
   return (width / 2) * (pressure === undefined ? 1 : 0.12 + 0.88 * pressure)
 }
 
-// Clip each nib movement against the inward edges of a convex frame. A long
-// diagonal stroke can miss panels covered by its bounding rectangle.
-export function strokeTouchesPanel(layer: Layer, panel: Layer) {
+// 按凸格框内侧裁切每一段笔迹，避免把外接矩形覆盖但斜线实际没有经过的画格算入。
+/**
+ * 判断笔迹是否接触指定画格。
+ * @example strokeTouchesPanel(layer, panel)
+ */
+export const strokeTouchesPanel = (layer: Layer, panel: Layer) => {
   if (!layer.strokeWidth || !layer.points.length || layer.stroke === 'none') return false
   const vertices = panelVertices(panel).map(([x, y]) =>
     layerPaperPoint(panel, [x * panel.width, y * panel.height]),
@@ -37,9 +46,15 @@ export function strokeTouchesPanel(layer: Layer, panel: Layer) {
         hi = -1
         break
       }
-      if (from < 0) lo = Math.max(lo, from / (from - to))
-      if (to < 0) hi = Math.min(hi, from / (from - to))
-      if (lo > hi) break
+      if (from < 0) {
+        lo = Math.max(lo, from / (from - to))
+      }
+      if (to < 0) {
+        hi = Math.min(hi, from / (from - to))
+      }
+      if (lo > hi) {
+        break
+      }
     }
     if (lo <= hi) return true
     a = b
@@ -48,18 +63,20 @@ export function strokeTouchesPanel(layer: Layer, panel: Layer) {
   return false
 }
 
-function pair(x: number, y: number) {
+const pair = (x: number, y: number) => {
   return Math.round(x * 1000) / 1000 + ' ' + Math.round(y * 1000) / 1000
 }
-function disk([x, y]: Point, r: number) {
+const disk = ([x, y]: Point, r: number) => {
   const arc = 'A' + pair(r, r) + ' 0 1 0 '
   return 'M' + pair(x - r, y) + arc + pair(x + r, y) + arc + pair(x - r, y) + 'Z'
 }
 
-// Use the two shared tangents of successive circular nib impressions. Every
-// subpath has the same winding, so tight corners and crossings do not leave
-// tiny gaps or darken a translucent stroke at overlapping joins.
-export function pressurePath(points: Point[], width: number, pressure: number[]) {
+// 用连续圆形笔触的两条公切线衔接。各子路径保持一致绕向，避免转角和交叉处出现空隙或重复加深。
+/**
+ * 按笔迹采样点、宽度和压感生成绘制路径。
+ * @example pressurePath(points, width, pressure)
+ */
+export const pressurePath = (points: Point[], width: number, pressure: number[]) => {
   if (!width || !points.length || points.length !== pressure.length) return ''
   let a = points[0]
   let r = inkRadius(width, pressure[0])

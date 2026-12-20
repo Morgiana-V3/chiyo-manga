@@ -4,10 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ProjectStore } from '../src/main/project-store'
-import { applyAction } from '../src/shared/actions'
-import { allBoards, allBoardItems, boardItemSchema, type BoardElement } from '../src/shared/board'
-import { resolvePortal } from '../src/shared/board-portals'
+
+import { ProjectStore } from '@/main/module/project'
+import { applyAction } from '@/shared/actions'
+import { allBoards, allBoardItems, boardItemSchema, type BoardElement } from '@/shared/board'
+import { resolvePortal } from '@/shared/board-portals'
 import {
   actionSchema,
   assetSchema,
@@ -18,24 +19,24 @@ import {
   validateProject,
   type Project,
   type Page,
-} from '../src/shared/model'
+} from '@/shared/model'
 import {
   pageBoardPlan,
   boardSlot,
   canvasVersionChoice,
   initialSheet,
   isPageHome,
-} from '../src/shared/page-workspaces'
+} from '@/shared/page-workspaces'
 
-function run(p: Project, input: unknown) {
-  return applyAction(p, actionSchema.parse(input))
+const run = (p: Project, input: unknown) => {
+  return applyAction({ input: p, action: actionSchema.parse(input) })
 }
-function card(fields: Record<string, unknown>) {
+const card = (fields: Record<string, unknown>) => {
   return boardItemSchema.parse({ id: randomUUID(), x: 0, y: 0, width: 200, height: 300, ...fields })
 }
 const organize = { type: 'board.organize-pages' } as const
 const formal = (p: Project) => publicationPages(p).map((r) => r.page.id)
-function sheet(name: string): Page {
+const sheet = (name: string): Page => {
   return { ...createProject().pages[0], name }
 }
 
@@ -62,45 +63,7 @@ test('自由画布先摆两份草稿，选第一份建页后能原位改选第�
   assert.equal(command(1), undefined)
 })
 
-test('原主画布不再堆积其他页面的工作图，原始图片、独立导入和全局素材均保留', () => {
-  const { p, shots, second } = sample()
-  function image(name: string, libraryRole: 'reference' | 'work') {
-    const id = randomUUID()
-    return assetSchema.parse({
-      id,
-      familyId: id,
-      name,
-      kind: 'artwork',
-      libraryRole,
-      originBoardId: 'default',
-      width: 512,
-      height: 512,
-      sha256: '1'.repeat(64),
-      sourceName: name,
-      provenance: '导入',
-      createdAt: '',
-    })
-  }
-  const out = image('已采用', 'work')
-  const alt = image('未采用', 'work')
-  const ref = image('参考角色', 'reference')
-  const loose = image('独立参考', 'work')
-  p.assets = [out, alt, ref, loose]
-  const shot = shots[0]
-  assert.ok(shot.kind === 'nai-v5')
-  shot.runAssetIds = [out.id, alt.id, ref.id]
-  second.layers.push(makeLayer('image', { assetId: out.id }))
-  const q = run(p, organize)
-  const target = q.boards!.find((b) => b.homePageId === second.id)!.id
-  assert.deepEqual(q.assets, [
-    { ...out, originBoardId: target },
-    { ...alt, originBoardId: target },
-    ref,
-    loose,
-  ])
-  assert.equal(out.originBoardId, 'default')
-})
-function sample() {
+const sample = () => {
   const p = createProject()
   const first = p.pages[0]
   const second = sheet('转场')
@@ -144,6 +107,45 @@ function sample() {
   validateProject(p)
   return { p, shots, f, s, ref, outside, first, second, boardId }
 }
+
+test('原主画布不再堆积其他页面的工作图，原始图片、独立导入和全局素材均保留', () => {
+  const { p, shots, second } = sample()
+  const image = (name: string, libraryRole: 'reference' | 'work') => {
+    const id = randomUUID()
+    return assetSchema.parse({
+      id,
+      familyId: id,
+      name,
+      kind: 'artwork',
+      libraryRole,
+      originBoardId: 'default',
+      width: 512,
+      height: 512,
+      sha256: '1'.repeat(64),
+      sourceName: name,
+      provenance: '导入',
+      createdAt: '',
+    })
+  }
+  const out = image('已采用', 'work')
+  const alt = image('未采用', 'work')
+  const ref = image('参考角色', 'reference')
+  const loose = image('独立参考', 'work')
+  p.assets = [out, alt, ref, loose]
+  const shot = shots[0]
+  assert.ok(shot.kind === 'nai-v5')
+  shot.runAssetIds = [out.id, alt.id, ref.id]
+  second.layers.push(makeLayer('image', { assetId: out.id }))
+  const q = run(p, organize)
+  const target = q.boards!.find((b) => b.homePageId === second.id)!.id
+  assert.deepEqual(q.assets, [
+    { ...out, originBoardId: target },
+    { ...alt, originBoardId: target },
+    ref,
+    loose,
+  ])
+  assert.equal(out.originBoardId, 'default')
+})
 
 test('新建书稿批量分画布，已有封面可直接复用，跨页保留两个版位', () => {
   const p = createProject()
@@ -420,8 +422,9 @@ test('旧工程按页整理可以整体撤销与重做，保存重开仍能找�
     mcpConfig: '',
   })
   const { p, shots, second } = sample()
-  store.replace(p)
-  const send = (input: unknown) => store.execute(input, store.project.revision, randomUUID())
+  store.replace({ project: p })
+  const send = (input: unknown) =>
+    store.execute({ input, expectedRevision: store.project.revision, operationId: randomUUID() })
   send(organize)
   const boards = structuredClone(allBoards(store.project))
   send({ type: 'history.undo' })

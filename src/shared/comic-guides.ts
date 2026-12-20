@@ -1,18 +1,29 @@
-// One record drives the reader, reference attachment and AI lookup.
-// Examples are teaching layouts. Their captions describe the pictures only.
+/** 按稳定编号组织漫画教程、前后对照图和分类，提供检索与图片定位。 */
+// 阅读、参考引用和助手检索共用一份记录。教学例图的图注只描述图中可见内容。
 export const guideGroups = ['叙事连读', '空间透视', '动作接触', '气泡对白', '成稿检查'] as const
-export type GuideGroup = (typeof guideGroups)[number]
+type GuideGroup = (typeof guideGroups)[number]
 export type ComicGuide = {
+  /** 教学指引的稳定标识。 */
   id: string
+  /** 资料库内的分类。 */
   group: GuideGroup
+  /** 指导案例标题。 */
   name: string
+  /** 可通过该案例识别的画面问题。 */
   symptom: string
+  /** 对修改前画面的解释。 */
   before: string
+  /** 对修改后画面的解释。 */
   after: string
+  /** 按顺序执行的两步练习。 */
   steps: [string, string]
+  /** 完成修改后的核对标准。 */
   check: string
+  /** 允许偏离此规则的场景。 */
   exception: string
+  /** 复查时重点关注的问题。 */
   review: string
+  /** 用于资料库搜索的补充关键词。 */
   keywords: string
 }
 
@@ -529,11 +540,19 @@ export const comicGuides: ComicGuide[] = [
 
 export const guideById = new Map(comicGuides.map((guide) => [guide.id, guide]))
 
-export function guideFile(guide: ComicGuide, stage: 'before' | 'after') {
+/**
+ * 根据指导案例和修改阶段生成示例图的相对路径。
+ * @example guideFile(guide, stage)
+ */
+export const guideFile = (guide: ComicGuide, stage: 'before' | 'after') => {
   return 'guides/' + guide.id + '-' + stage + '.webp'
 }
 
-export function findGuides(query: string, group = '') {
+/**
+ * 根据检索文字和分组筛选指导案例。
+ * @example findGuides(query, group)
+ */
+export const findGuides = (query: string, group = '') => {
   const terms = query.toLowerCase().trim().split(/\s+/u).filter(Boolean)
   return comicGuides.filter((guide) => {
     if (group && guide.group !== group) return false
@@ -542,7 +561,11 @@ export function findGuides(query: string, group = '') {
   })
 }
 
-export function guideReference(guide: ComicGuide) {
+/**
+ * 将指导案例整理为助理可引用的资料。
+ * @example guideReference(guide)
+ */
+export const guideReference = (guide: ComicGuide) => {
   return {
     id: guide.id,
     reference: guide.name,

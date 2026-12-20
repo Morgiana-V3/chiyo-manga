@@ -4,8 +4,9 @@ import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import sharp from 'sharp'
-import { exportBook } from '../src/main/book-export'
-import { createProject } from '../src/shared/model'
+
+import { bookExportService } from '@/main/module/export'
+import { createProject } from '@/shared/model'
 
 test('整册导出中途尺寸异常保留已有目标并清理暂存文件', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chiyo-book-'))
@@ -22,9 +23,13 @@ test('整册导出中途尺寸异常保留已有目标并清理暂存文件', as
       .toBuffer()
     const ids: string[] = []
     await assert.rejects(
-      exportBook(target, [page, second], async (id) => {
-        ids.push(id)
-        return 'data:image/png;base64,' + png.toString('base64')
+      bookExportService.exportBook({
+        destination: target,
+        pages: [page, second],
+        renderPage: async (id) => {
+          ids.push(id)
+          return 'data:image/png;base64,' + png.toString('base64')
+        },
       }),
       /第 2 页/,
     )

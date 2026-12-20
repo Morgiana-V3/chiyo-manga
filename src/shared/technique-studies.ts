@@ -1,7 +1,7 @@
-// Selected from 漫画分镜技巧, catalogue entries 112, 113, 115, 117, 126, 129, 130, 133.
-// Comparison rectangles use the original, unscaled two-up images. See public/reference/CREDITS.txt.
-import type { StoryboardTechnique } from './storyboard-techniques'
-import type { TechniqueArt } from './technique-art'
+/** 整理技法案例的出处、示例图和观察要点，供资料库研读。 */
+// 选自《漫画分镜技巧》目录第 112、113、115、117、126、129、130、133 项。
+// 对比区域以未经缩放的双页原图为准，出处见 public/reference/CREDITS.txt。
+import type { StoryboardTechnique, TechniqueArt } from './technique-types'
 
 export const studySources = {
   'action-outcome-source-1': {

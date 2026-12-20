@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createProject, assetSchema, type Asset, type Project } from '../src/shared/model'
-import { applyAction } from '../src/shared/actions'
-import { draftFrame, editContext, isReference, panelSignature } from '../src/shared/draft-studio'
-function asset(kind: Asset['kind'], name: string) {
+
+import { createProject, assetSchema, type Asset, type Project } from '@/shared/model'
+import { applyAction } from '@/shared/actions'
+import { draftFrame, editContext, isReference, panelSignature } from '@/shared/draft-studio'
+
+const asset = (kind: Asset['kind'], name: string) => {
   const id = randomUUID()
   return assetSchema.parse({
     id,
@@ -19,7 +21,7 @@ function asset(kind: Asset['kind'], name: string) {
     provenance: '本地导入',
   })
 }
-function setup() {
+const setup = () => {
   const p = createProject()
   const base = asset('artwork', '草稿')
   const person = asset('character', '角色')
@@ -35,7 +37,7 @@ function setup() {
     width: 1024,
     toneLpi: 60,
   }
-  const approved = applyAction(p, confirm)
+  const approved = applyAction({ input: p, action: confirm })
   assert.equal(approved.board?.homePageId, p.activePageId)
   const id = randomUUID()
   const frame = draftFrame(
@@ -48,7 +50,7 @@ function setup() {
     randomUUID(),
   )
   const cut = { type: 'draft.cut' as const, pageId: p.pages[0].id, panelId: id, frame }
-  const result = applyAction(approved, cut)
+  const result = applyAction({ input: approved, action: cut })
   const pg = result.pages[0]
   const panel = pg.layers.find((l) => l.id === id)!
   const edit = {
@@ -63,13 +65,13 @@ function setup() {
 }
 test('作者锚定后按源像素划格，保留页外构图。旧生成结果独立于正式参考库', () => {
   const { p, base, person, approved, cut, result, pg, panel, edit, confirm } = setup()
-  assert.throws(() => applyAction(p, cut), /确认/)
+  assert.throws(() => applyAction({ input: p, action: cut }), /确认/)
   assert.equal(approved.pages.length, 1)
   assert.equal(pg.layers[0].locked, true)
   assert.equal(pg.layers[0].assetId, base.id)
   assert.equal(panel.width, 512)
   assert.deepEqual(result.pages[0].layers[2].sourceCrop, [32 / 512, 32 / 512, 288 / 512, 224 / 512])
-  const extra = applyAction(result, confirm)
+  const extra = applyAction({ input: result, action: confirm })
   assert.equal(extra.pages.length, 2)
   assert.deepEqual(extra.pages[0], pg)
   const legacy = { ...result, generations: [{ resultAssetId: person.id }] } as Project

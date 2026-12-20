@@ -1,26 +1,8 @@
+/** 按编号组织漫画制作流程、步骤和操作说明，提供检索和引用。 */
 import { dualPageWorkflow } from './dual-page-workflow'
+import type { WorkflowStep, ProductionWorkflow } from './workflow-types'
 
-/** Stable IDs keep saved chat citations readable when a new production route is added. */
-export interface WorkflowStep {
-  id: string
-  name: string
-  tool: string
-  action: string
-  practice: string
-  check: string
-  prompt: string
-  guide?: string
-}
-
-export interface ProductionWorkflow {
-  id: string
-  name: string
-  summary: string
-  /** Applies even if only one step is quoted or copied. */
-  rules?: string[]
-  models: { name: string; job: string; limit: string }[]
-  steps: WorkflowStep[]
-}
+export type { ProductionWorkflow } from './workflow-types'
 
 export const productionWorkflows: ProductionWorkflow[] = [
   {
@@ -199,11 +181,16 @@ export const productionWorkflows: ProductionWorkflow[] = [
 ]
 
 export const workflowById = new Map(productionWorkflows.map((flow) => [flow.id, flow]))
-// Exercises are optional. A citation passes the production instructions only.
-function instruction({ id, name, tool, action, check, prompt }: WorkflowStep) {
+// 练习内容可选。作为引用发送时只提供实际制作说明。
+const instruction = ({ id, name, tool, action, check, prompt }: WorkflowStep) => {
   return { id, name, tool, action, check, prompt }
 }
-export function workflowReference(id: string) {
+
+/**
+ * 按标识查找工作流程或其中的步骤，未匹配时返回 undefined。
+ * @example workflowReference(id)
+ */
+export const workflowReference = (id: string) => {
   const [key, stepId, extra] = id.split('/')
   const flow = workflowById.get(key)
   if (!flow || extra !== undefined) return
@@ -221,7 +208,11 @@ export function workflowReference(id: string) {
     return { id, name: step.name, workflow: flow.name, rules: flow.rules, step: instruction(step) }
 }
 
-export function findWorkflows(query: string) {
+/**
+ * 按检索词查找工作流程。
+ * @example findWorkflows(query)
+ */
+export const findWorkflows = (query: string) => {
   const words = query.toLowerCase().trim().split(/\s+/u)
   return productionWorkflows.filter((flow) => {
     const body = [

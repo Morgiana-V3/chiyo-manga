@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+
 import {
   computeFloatingBarStyle,
   edgePanSeconds,
@@ -8,17 +9,19 @@ import {
   gridStyleForViewport,
   snapMove,
   snapResize,
-} from '../src/renderer/src/board-snapping'
+  pasteOffset,
+  fitAspect,
+  intersects,
+} from '@/renderer/src/service/board-geometry'
 import {
   chipIds,
   contextIds,
   serializeSegments,
   fuzzySearch,
   hasDraftContent,
-} from '../src/renderer/src/board/agent-segments'
-import { pasteOffset, fitAspect, intersects } from '../src/renderer/src/board/geometry'
-import type { WorkspaceAgentSegment, WorkspaceAgentReference } from '../src/shared/workspace-agent'
-import { parseBoardMarkdown, parseMarkdownInline } from '../src/renderer/src/board-markdown'
+} from '@/renderer/src/service/agent-segments'
+import type { WorkspaceAgentSegment, WorkspaceAgentReference } from '@/shared/workspace-agent'
+import { parseBoardMarkdown, parseMarkdownInline } from '@/renderer/src/tool/board-markdown'
 
 test('画布点阵跟随视口，缩小时逐渐淡出', () => {
   const pan = { x: 29, y: -51 }
@@ -40,7 +43,7 @@ test('移动使用整体包围盒对齐，且吸附阈值随缩放变化', () =>
     { x: 150, y: 0, width: 100, height: 100 },
   ]
   const others = [{ x: 15, y: 180, width: 300, height: 160 }]
-  assert.deepEqual(snapMove(moving, others, 37, 176, 1), {
+  assert.deepEqual(snapMove({ moving, others, dx: 37, dy: 176, zoom: 1 }), {
     dx: 40,
     dy: 180,
     guides: [
@@ -48,14 +51,29 @@ test('移动使用整体包围盒对齐，且吸附阈值随缩放变化', () =>
       { axis: 'y', at: 180, from: 15, to: 315 },
     ],
   })
-  assert.deepEqual(snapMove(moving, others, 36, 176, 2), { dx: 36, dy: 176, guides: [] })
-  assert.deepEqual(snapMove([], others, 1, 2, 0.5), { dx: 1, dy: 2, guides: [] })
+  assert.deepEqual(snapMove({ moving, others, dx: 36, dy: 176, zoom: 2 }), {
+    dx: 36,
+    dy: 176,
+    guides: [],
+  })
+  assert.deepEqual(snapMove({ moving: [], others, dx: 1, dy: 2, zoom: 0.5 }), {
+    dx: 1,
+    dy: 2,
+    guides: [],
+  })
 })
 
 test('调整图片大小时只吸附右边和下边，内容等比且卡片尺寸合法', () => {
   const box = { x: 10, y: 20, width: 160, height: 80 }
   const target = { x: 214, y: 122, width: 90, height: 160 }
-  const result = snapResize(box, [target], 200, 100, 1, 2)
+  const result = snapResize({
+    box,
+    others: [target],
+    width: 200,
+    height: 100,
+    zoom: 1,
+    aspectRatio: 2,
+  })
   assert.deepEqual(result, {
     width: 204,
     height: 102,
@@ -65,17 +83,42 @@ test('调整图片大小时只吸附右边和下边，内容等比且卡片尺�
     ],
   })
   assert.equal(result.width / result.height, 2)
-  const tooSmall = snapResize(box, [], -100, -100, 1, 2)
+  const tooSmall = snapResize({
+    box,
+    others: [],
+    width: -100,
+    height: -100,
+    zoom: 1,
+    aspectRatio: 2,
+  })
   assert.deepEqual(tooSmall, { width: 160, height: 80, guides: [] })
-  const tooLarge = snapResize(box, [], 80030, 90000, 1, 0.5)
+  const tooLarge = snapResize({
+    box,
+    others: [],
+    width: 80030,
+    height: 90000,
+    zoom: 1,
+    aspectRatio: 0.5,
+  })
   assert.deepEqual(tooLarge, { width: 4000, height: 8000, guides: [] })
-  const bottomOnly = snapResize(box, [{ ...target, x: 400 }], 200, 100, 1, 2)
+  const bottomOnly = snapResize({
+    box,
+    others: [{ ...target, x: 400 }],
+    width: 200,
+    height: 100,
+    zoom: 1,
+    aspectRatio: 2,
+  })
   assert.equal(bottomOnly.width, 204)
   assert.deepEqual(
     bottomOnly.guides.map((guide) => guide.axis),
     ['y'],
   )
-  assert.deepEqual(snapResize(box, [], 12, 9000, 1), { width: 80, height: 8000, guides: [] })
+  assert.deepEqual(snapResize({ box, others: [], width: 12, height: 9000, zoom: 1 }), {
+    width: 80,
+    height: 8000,
+    guides: [],
+  })
 })
 
 test('边缘平移以可视区为准，在四周 48px 内加速，越过边界后保持最大速度', () => {
@@ -133,25 +176,54 @@ test('侧栏入口移到标签栏后，适合窗口可用满左上角，标题�
 test('屏幕工具栏上方优先，翻转、夹紧，并隐藏完全移出的锚点', () => {
   const view = { left: 60, right: 430, top: 8, bottom: 300 }
   const size = { width: 120, height: 36 }
-  assert.deepEqual(computeFloatingBarStyle({ x: 180, y: 100, width: 64, height: 80 }, size, view), {
-    left: '152px',
-    top: '56px',
-    maxWidth: '370px',
-    maxHeight: '292px',
+  assert.deepEqual(
+    computeFloatingBarStyle({
+      anchor: { x: 180, y: 100, width: 64, height: 80 },
+      barSize: size,
+      bounds: view,
+    }),
+    {
+      left: '152px',
+      top: '56px',
+      maxWidth: '370px',
+      maxHeight: '292px',
+    },
+  )
+  const below = computeFloatingBarStyle({
+    anchor: { x: 400, y: 16, width: 100, height: 72 },
+    barSize: size,
+    bounds: view,
   })
-  const below = computeFloatingBarStyle({ x: 400, y: 16, width: 100, height: 72 }, size, view)
   assert.equal(below.left, '310px')
   assert.equal(below.top, '96px')
-  const clamped = computeFloatingBarStyle({ x: 10, y: -4, width: 100, height: 400 }, size, view)
+  const clamped = computeFloatingBarStyle({
+    anchor: { x: 10, y: -4, width: 100, height: 400 },
+    barSize: size,
+    bounds: view,
+  })
   assert.equal(clamped.left, '60px')
   assert.equal(clamped.top, '8px')
   assert.equal(
-    computeFloatingBarStyle({ x: 450, y: 8, width: 100, height: 80 }, size, view).visibility,
+    computeFloatingBarStyle({
+      anchor: { x: 450, y: 8, width: 100, height: 80 },
+      barSize: size,
+      bounds: view,
+    }).visibility,
     'hidden',
   )
-  const caption = computeFloatingBarStyle({ x: 180, y: 100, width: 64, height: 80 }, size, view, 28)
+  const caption = computeFloatingBarStyle({
+    anchor: { x: 180, y: 100, width: 64, height: 80 },
+    barSize: size,
+    bounds: view,
+    captionHeight: 28,
+  })
   assert.equal(caption.top, '28px')
-  const flipped = computeFloatingBarStyle({ x: 180, y: 65, width: 64, height: 80 }, size, view, 28)
+  const flipped = computeFloatingBarStyle({
+    anchor: { x: 180, y: 65, width: 64, height: 80 },
+    barSize: size,
+    bounds: view,
+    captionHeight: 28,
+  })
   assert.equal(flipped.top, '153px')
 })
 
@@ -258,8 +330,8 @@ test('引用按原位序列化，消息保留元素 ID，对话标题使用名�
     { type: 'text', text: ' 和 ' },
     image,
   ]
-  assert.equal(serializeSegments(draft), '请参考\n@分镜 A [img] 和 @分镜 A [img]')
-  assert.equal(serializeSegments(draft, false), '请参考\n@分镜 A 和 @分镜 A')
+  assert.equal(serializeSegments({ segments: draft }), '请参考\n@分镜 A [img] 和 @分镜 A [img]')
+  assert.equal(serializeSegments({ segments: draft, hasIds: false }), '请参考\n@分镜 A 和 @分镜 A')
   assert.equal(hasDraftContent([image]), true)
   assert.equal(hasDraftContent([{ type: 'text', text: ' \n　' }]), false)
   assert.equal(hasDraftContent([]), false)
@@ -275,7 +347,10 @@ test('富文本中的技能、资料与画布引用各按原位序列化，独�
     { type: 'text', text: '，参考' },
     { type: 'ref', id: 'page-1', kind: 'page', name: '第 1 页' },
   ]
-  assert.equal(serializeSegments(draft), '请用/分镜脚本分析@四格，参考@第 1 页 [page-1]')
+  assert.equal(
+    serializeSegments({ segments: draft }),
+    '请用/分镜脚本分析@四格，参考@第 1 页 [page-1]',
+  )
   assert.deepEqual(chipIds([...draft, skill], 'skill'), ['script'])
   assert.deepEqual(chipIds(draft, 'technique'), ['four-beat'])
   assert.deepEqual(contextIds(draft), ['page-1'])
@@ -314,18 +389,21 @@ test('引用与技能支持跨字段、忽略大小写的子序列搜索', () =>
 })
 test('粘贴避开已占据的落点，保持组内距离与坐标边界', () => {
   const box = { x: 0, y: 0, width: 120, height: 80 }
-  const free = pasteOffset([box], [box], 0, 0)
+  const free = pasteOffset({ entries: [box], existing: [box], dx: 0, dy: 0 })
   assert.equal(intersects(box, { ...box, x: free.offsetX, y: free.offsetY }), false)
   const corner = { ...box, x: 50000, y: 50000 }
-  const nearby = pasteOffset([corner], [corner], 1000, 1000)
+  const nearby = pasteOffset({ entries: [corner], existing: [corner], dx: 1000, dy: 1000 })
   assert.equal(
     intersects(corner, { ...corner, x: corner.x + nearby.offsetX, y: corner.y + nearby.offsetY }),
     false,
   )
-  assert.deepEqual(pasteOffset([box, { ...box, x: 40 }], [], 60000, -60000), {
-    offsetX: 49960,
-    offsetY: -50000,
-  })
+  assert.deepEqual(
+    pasteOffset({ entries: [box, { ...box, x: 40 }], existing: [], dx: 60000, dy: -60000 }),
+    {
+      offsetX: 49960,
+      offsetY: -50000,
+    },
+  )
   const art = fitAspect(box, 1)
   assert.deepEqual(art, { ...box, width: 80 })
   assert.equal(intersects(art, { ...box, x: 80 }), false)

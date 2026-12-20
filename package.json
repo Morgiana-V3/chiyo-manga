@@ -18,10 +18,10 @@
     "lint:fix": "eslint src scripts tests --fix",
     "style:check": "stylelint \"src/renderer/**/*.{less,vue}\"",
     "style:fix": "stylelint \"src/renderer/**/*.{less,vue}\" --fix",
-    "boundaries:check": "node scripts/check-boundaries.mjs",
+    "boundaries:check": "tsx scripts/check-boundaries.ts",
     "check": "npm run typecheck && npm run lint:check && npm run style:check && npm run boundaries:check && npm run format:check",
     "test": "tsx --test tests/*.test.ts",
-    "library:sync": "node scripts/sync-comic-notes.mjs",
+    "library:sync": "node scripts/sync-comic-notes.mjs && tsx scripts/sync-reference-sizes.ts",
     "preexport:skills": "npm run library:sync",
     "export:skills": "tsx scripts/export-comic-skills.ts",
     "export:guides": "tsx scripts/export-comic-guides.ts",
@@ -94,5 +94,8 @@
         "portable"
       ]
     }
+  },
+  "imports": {
+    "#manifest": "./package.json"
   }
 }

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sceneWindow } from '../src/shared/scene-camera'
+
+import { sceneWindow } from '@/shared/scene-camera'
+
 test('场景铺满目标画格，变换景别和贴边取景不会读出底图范围', () => {
   const source = { width: 1200, height: 600 }
   const camera = { assetId: crypto.randomUUID(), focus: [0.5, 0.5] as [number, number], zoom: 1 }

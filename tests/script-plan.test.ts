@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applyAction } from '../src/shared/actions'
-import { letteringOutline } from '../src/shared/lettering'
-import { makeLayer, createProject, actionSchema, type Layer } from '../src/shared/model'
-import { outsidePanel } from '../src/shared/panel-geometry'
-import { extractScriptEntries, scriptEntries } from '../src/shared/script-lines'
-import { storyAnchor, storyLinkIssue } from '../src/shared/story-links'
-import { planScriptLines } from '../src/renderer/src/board/script-plan'
-import { layoutText } from '../src/shared/text-layout'
 
-function scene() {
+import { applyAction } from '@/shared/actions'
+import { letteringOutline } from '@/shared/lettering'
+import { makeLayer, createProject, actionSchema, type Layer } from '@/shared/model'
+import { outsidePanel } from '@/shared/panel-geometry'
+import { extractScriptEntries, scriptEntries } from '@/shared/script-lines'
+import { storyAnchor, storyLinkIssue } from '@/shared/story-links'
+import { planScriptLines } from '@/renderer/src/service/script-plan'
+import { layoutText } from '@/shared/text-layout'
+
+const scene = () => {
   const project = createProject()
   const page = project.pages[0]
   const panel = makeLayer('panel', {
@@ -32,7 +33,7 @@ function scene() {
   const requests = scriptEntries(page).map((row) => ({ row, panelId: panel.id }))
   return { project, page, panel, requests }
 }
-function box(layer: Layer) {
+const box = (layer: Layer) => {
   const points = letteringOutline(layer)
   const xs = points.map((p) => p[0])
   const ys = points.map((p) => p[1])
@@ -57,7 +58,9 @@ test('保留混排原文的标点、引号内外上下文与真实 UTF-16 偏移
       ['', '第一行\n第二行'],
     ],
   )
-  for (const r of rows) assert.equal(source.slice(r.from, r.from + r.text.length), r.text)
+  for (const r of rows) {
+    assert.equal(source.slice(r.from, r.from + r.text.length), r.text)
+  }
 })
 
 test('句首带引号的称呼、标题和引用保留全句，同一行轮流说话仍分开', () => {
@@ -74,12 +77,14 @@ test('句首带引号的称呼、标题和引用保留全句，同一行轮流�
       ['乙', '真的？'],
     ],
   )
-  for (const row of rows) assert.equal(source.slice(row.from, row.from + row.text.length), row.text)
+  for (const row of rows) {
+    assert.equal(source.slice(row.from, row.from + row.text.length), row.text)
+  }
 })
 
 test('同格多句在斜边和旋转格内避让已有台词及尾巴，支持横排竖排与拟声', () => {
-  for (const direction of ['rtl', 'ltr'] as const)
-    for (const vertical of [true, false]) {
+  for (const direction of ['rtl', 'ltr'] as const) {
+    for (const isVertical of [true, false]) {
       const { page, panel, requests } = scene()
       const caption = makeLayer('balloon', {
         parentId: panel.id,
@@ -91,47 +96,65 @@ test('同格多句在斜边和旋转格内避让已有台词及尾巴，支持�
         locked: true,
       })
       page.layers.push(caption)
-      const { entries, failed } = planScriptLines(page, requests, direction, vertical)
+      const { entries, failed } = planScriptLines({
+        page,
+        requests,
+        direction,
+        isVertical: isVertical,
+      })
       assert.deepEqual([...failed], [])
       assert.equal(entries.length, 5)
-      assert.equal(entries[0].layer.vertical, vertical)
+      assert.equal(entries[0].layer.vertical, isVertical)
       assert.equal(entries[2].layer.balloonStyle, 'caption')
       assert.ok(entries[3].layer.soundCurve)
       const boxes = [box(caption)]
       for (const { layer } of entries) {
         assert.ok(letteringOutline(layer).every((p) => !outsidePanel(panel, p)))
-        if (!layer.soundCurve) assert.equal(layoutText(layer).overflow, false)
+        if (!layer.soundCurve) {
+          assert.equal(layoutText({ layer }).overflow, false)
+        }
         const a = box(layer)
-        for (const b of boxes)
+        for (const b of boxes) {
           assert.ok(
             a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top,
           )
+        }
         boxes.push(a)
       }
       assert.equal(page.layers.length, 2)
     }
+  }
 })
 test('拖入原稿按落点定位，点选自动从阅读方向开始，超小画格不截字', () => {
   const { page, panel, requests } = scene()
   panel.rotation = 0
   panel.shape = 'rectangle'
   const entry = requests[0]
-  const layer = planScriptLines(page, [{ ...entry, point: { x: 550, y: 460 } }], 'rtl').entries[0]
-    .layer
+  const layer = planScriptLines({
+    page,
+    requests: [{ ...entry, point: { x: 550, y: 460 } }],
+    direction: 'rtl',
+  }).entries[0].layer
   assert.equal(layer.x + layer.width / 2, 550)
   assert.equal(layer.y + layer.height / 2, 460)
   assert.ok(
-    planScriptLines(page, [entry], 'rtl').entries[0].layer.x >
-      planScriptLines(page, [entry], 'ltr').entries[0].layer.x,
+    planScriptLines({ page, requests: [entry], direction: 'rtl' }).entries[0].layer.x >
+      planScriptLines({ page, requests: [entry], direction: 'ltr' }).entries[0].layer.x,
   )
   panel.width = panel.height = 48
-  assert.match(planScriptLines(page, [entry], 'rtl').failed.get(entry.row.from)!, /空间不足/u)
+  assert.match(
+    planScriptLines({ page, requests: [entry], direction: 'rtl' }).failed.get(entry.row.from)!,
+    /空间不足/u,
+  )
   panel.locked = true
-  assert.match(planScriptLines(page, [entry], 'rtl').failed.get(entry.row.from)!, /锁定/u)
+  assert.match(
+    planScriptLines({ page, requests: [entry], direction: 'rtl' }).failed.get(entry.row.from)!,
+    /锁定/u,
+  )
 })
 test('提交一批台词只写一个版本，复用原句约束且不会覆盖画面链接', () => {
   const { project, page, panel, requests } = scene()
-  const { entries } = planScriptLines(page, requests, 'rtl')
+  const { entries } = planScriptLines({ page, requests, direction: 'rtl' })
   page.storyLinks = [
     {
       id: crypto.randomUUID(),
@@ -144,33 +167,46 @@ test('提交一批台词只写一个版本，复用原句约束且不会覆盖�
   ]
   assert.equal(scriptEntries(page).filter((l) => l.placed).length, 0)
   const batch = actionSchema.parse({ type: 'story.place-batch', pageId: page.id, entries })
-  const next = applyAction(project, batch)
+  const next = applyAction({ input: project, action: batch })
   const result = next.pages[0]
   assert.equal(next.revision, project.revision + 1)
   assert.equal(result.storyLinks?.length, 6)
   assert.equal(scriptEntries(result).filter((l) => l.placed).length, 5)
-  for (const e of entries) assert.equal(storyLinkIssue(result, e.link), '')
-  const retry = planScriptLines(page, requests, 'rtl')
+  for (const e of entries) {
+    assert.equal(storyLinkIssue(result, e.link), '')
+  }
+  const retry = planScriptLines({ page, requests, direction: 'rtl' })
   assert.throws(
-    () => applyAction(next, { type: 'story.place-batch', pageId: page.id, entries: retry.entries }),
+    () =>
+      applyAction({
+        input: next,
+        action: { type: 'story.place-batch', pageId: page.id, entries: retry.entries },
+      }),
     /已上页/u,
   )
   assert.throws(
     () =>
-      applyAction(project, {
-        type: 'story.place-batch',
-        pageId: page.id,
-        entries: [entries[1], retry.entries[1]],
+      applyAction({
+        input: project,
+        action: {
+          type: 'story.place-batch',
+          pageId: page.id,
+          entries: [entries[1], retry.entries[1]],
+        },
       }),
     /重复/u,
   )
   entries[4].layer.text = '悄悄改动'
   assert.throws(
-    () => applyAction(project, { type: 'story.place-batch', pageId: page.id, entries }),
+    () =>
+      applyAction({
+        input: project,
+        action: { type: 'story.place-batch', pageId: page.id, entries },
+      }),
     /台词/u,
   )
   assert.equal(page.layers.length, 1)
   assert.equal(page.storyLinks.length, 1)
   panel.locked = true
-  assert.throws(() => applyAction(project, batch), /锁定/u)
+  assert.throws(() => applyAction({ input: project, action: batch }), /锁定/u)
 })

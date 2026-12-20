@@ -13,16 +13,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
-import { startMcp } from '../src/main/mcp'
-import { ProjectStore } from '../src/main/project-store'
-import { compareProjects } from '../src/main/project-merge'
-import { readProjectArchive } from '../src/main/project-archive'
-import { ProjectFileChanged, sha256 } from '../src/main/project-file'
-import { createProject, makeLayer, type Project } from '../src/shared/model'
-import { adoptVariant, duplicateVariant } from '../src/shared/page-variants'
-import { groupFileChanges } from '../src/shared/file-review'
 
-function fixture(t: TestContext) {
+import { startMcp } from '@/main/module/mcp'
+import {
+  ProjectStore,
+  compareProjects,
+  readProjectArchive,
+  ProjectFileChanged,
+  sha256,
+} from '@/main/module/project'
+import { createProject, makeLayer, type Project } from '@/shared/model'
+import { adoptVariant, duplicateVariant } from '@/shared/page-variants'
+import { groupFileChanges } from '@/shared/file-review'
+
+const fixture = (t: TestContext) => {
   const root = mkdtempSync(join(tmpdir(), 'chiyo-disk-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const start = () =>
@@ -32,9 +36,10 @@ function fixture(t: TestContext) {
   const stage = join(root, 'stage.chiyo')
   const project = createProject('原稿')
   project.pages.push({ ...project.pages[0], id: randomUUID(), layers: [makeLayer('text')] })
-  s.replace(project)
+  s.replace({ project })
   s.save(path)
-  const execute = (action: unknown) => s.execute(action, s.project.revision, randomUUID())
+  const execute = (action: unknown) =>
+    s.execute({ input: action, expectedRevision: s.project.revision, operationId: randomUUID() })
   const bytes = (p: Project) => zipSync({ 'project.json': strToU8(JSON.stringify(p)) })
   const update = (name = '新版', p = project) => {
     const next = { ...p, name, revision: s.project.revision }
@@ -57,7 +62,7 @@ test('同一路径被原子替换，即使版本号相同也只同步一次，�
   const events: string[] = []
   s.notify = () => events.push(s.project.name)
   const hash = update()
-  for (const field of ['busy', 'editing'] as const) {
+  for (const field of ['isBusy', 'isEditing'] as const) {
     s[field] = true
     poll()
     s[field] = false
@@ -69,7 +74,7 @@ test('同一路径被原子替换，即使版本号相同也只同步一次，�
   poll()
   poll()
   assert.deepEqual(events, ['新版'])
-  assert.equal(s.dirty, false)
+  assert.equal(s.isDirty, false)
   assert.equal(s.filePath, path)
   assert.equal(s.projectSession, projectSession + 1)
   assert.ok(s.project.revision > project.revision)
@@ -79,10 +84,16 @@ test('同一路径被原子替换，即使版本号相同也只同步一次，�
   assert.equal(s.sync.pull(), false)
   assert.deepEqual(events, ['新版'])
   assert.equal(start().project.name, '新版')
-  assert.throws(() => executeOld(), /页面已变化/)
-  function executeOld() {
-    s.execute({ type: 'project.rename', name: '迟到的旧命令' }, project.revision, randomUUID())
+
+  const executeOld = () => {
+    s.execute({
+      input: { type: 'project.rename', name: '迟到的旧命令' },
+      expectedRevision: project.revision,
+      operationId: randomUUID(),
+    })
   }
+
+  assert.throws(() => executeOld(), /页面已变化/)
 })
 
 test('监控尚未收到事件时 Ctrl+S 也不能覆盖，重启不从旧恢复记录写回', (t) => {
@@ -97,7 +108,7 @@ test('监控尚未收到事件时 Ctrl+S 也不能覆盖，重启不从旧恢复
   recovered.sync.poll()
   assert.equal(recovered.project.name, '新版')
   assert.equal(recovered.state().fileIssue, undefined)
-  assert.equal(recovered.dirty, false)
+  assert.equal(recovered.isDirty, false)
   assert.equal(sha256(readFileSync(path)), hash)
 })
 
@@ -108,10 +119,10 @@ test('双方都有修改时保留本地、拒绝原路径、仍能另存一份�
   poll()
   assert.equal(s.state().fileIssue?.kind, 'review')
   assert.equal(s.project.name, '本地稿')
-  assert.ok(s.dirty)
+  assert.ok(s.isDirty)
   assert.throws(() => s.save(path), ProjectFileChanged)
   const restored = start()
-  assert.ok(restored.dirty)
+  assert.ok(restored.isDirty)
   assert.throws(() => restored.save(path), ProjectFileChanged)
   restored.save(stage)
   assert.equal(restored.state().fileIssue, undefined)
@@ -125,17 +136,17 @@ test('切页和撤销回到保存点会清掉未保存，离开保存点又会�
   execute({ type: 'page.select', id: s.project.pages[1].id })
   execute({ type: 'project.rename', name: '第一稿' })
   execute({ type: 'history.undo' })
-  assert.equal(s.dirty, false)
+  assert.equal(s.isDirty, false)
   execute({ type: 'history.redo' })
-  assert.equal(s.dirty, true)
+  assert.equal(s.isDirty, true)
   s.save(path)
   execute({ type: 'history.undo' })
-  assert.equal(s.dirty, true)
+  assert.equal(s.isDirty, true)
   update()
   poll()
   assert.equal(s.state().fileIssue?.kind, 'review')
   execute({ type: 'history.redo' })
-  assert.equal(s.dirty, false)
+  assert.equal(s.isDirty, false)
   poll()
   assert.equal(s.project.name, '新版')
   assert.equal(s.state().fileIssue, undefined)
@@ -165,7 +176,7 @@ test('文件缺失、写了一半或被另一部作品替换时保留窗口，�
 test('旧版恢复记录不把当前磁盘当作保存基准，未保存内容不能被启动同步丢弃', (t) => {
   const { root, s, path, update, start, execute } = fixture(t)
   const record = join(root, 'recovery.json')
-  function legacy() {
+  const legacy = () => {
     const recovery = JSON.parse(readFileSync(record, 'utf8'))
     delete recovery.fileSha256
     delete recovery.fileStamp
@@ -181,15 +192,15 @@ test('旧版恢复记录不把当前磁盘当作保存基准，未保存内容�
   update()
   assert.throws(() => local.sync.pull(), ProjectFileChanged)
   assert.equal(local.project.name, '未保存草稿')
-  assert.ok(local.dirty)
+  assert.ok(local.isDirty)
   assert.throws(() => local.save(path), ProjectFileChanged)
-  s.dirty = false
+  s.isDirty = false
   s.project.name = '已保存的旧窗口'
   s.persist()
   const clean = legacy()
   clean.sync.pull()
   assert.equal(clean.project.name, '新版')
-  assert.equal(clean.dirty, false)
+  assert.equal(clean.isDirty, false)
 })
 
 test('只有选择位置或打包方式变化时，保留本地修改和历史', (t) => {
@@ -204,7 +215,7 @@ test('只有选择位置或打包方式变化时，保留本地修改和历史',
   assert.equal(s.sync.sha256, hash)
   assert.equal(s.sync.issue, undefined)
   assert.equal(s.project.name, '编辑中')
-  assert.equal(s.dirty, true)
+  assert.equal(s.isDirty, true)
   assert.equal(s.state().canUndo, true)
   s.save(path)
   assert.equal(readProjectArchive(path).project.name, '编辑中')
@@ -215,19 +226,19 @@ test('MCP 发布整册和拉取共用文件保护，拒绝越权替换，保留�
   const forbidden = () => {
     throw Error('不能抢占窗口或触发其他操作')
   }
-  const stop = await startMcp(
-    s,
-    forbidden,
-    forbidden,
-    forbidden,
-    forbidden,
-    forbidden,
-    forbidden,
-    root,
-  )
+  const stop = await startMcp({
+    store: s,
+    screenshot: forbidden,
+    show: forbidden,
+    renderPage: forbidden,
+    setView: forbidden,
+    closeWindow: forbidden,
+    dragCanvas: forbidden,
+    referenceDirectory: root,
+  })
   t.after(stop)
   const { token, port } = JSON.parse(readFileSync(join(root, 'bridge.json'), 'utf8'))
-  async function rpc(name?: string, args?: unknown) {
+  const rpc = async (name?: string, args?: unknown) => {
     const response = await fetch('http://127.0.0.1:' + port + '/rpc', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token },
@@ -251,7 +262,7 @@ test('MCP 发布整册和拉取共用文件保护，拒绝越权替换，保留�
   })
   const before = current()
   const source = { path: stage, base_sha256: sha256(readFileSync(path)), sha256: '' }
-  function prepare(project: Project) {
+  const prepare = (project: Project) => {
     const data = bytes(project)
     writeFileSync(stage, data)
     source.sha256 = sha256(data)
@@ -274,9 +285,9 @@ test('MCP 发布整册和拉取共用文件保护，拒绝越权替换，保留�
   s.pendingDrafts = 1
   assert.ok((await rpc(tool, publish)).isError)
   s.pendingDrafts = 0
-  s.editing = true
+  s.isEditing = true
   assert.ok((await rpc(tool, publish)).isError)
-  s.editing = false
+  s.isEditing = false
   assert.equal(sha256(readFileSync(path)), source.base_sha256)
   const events: string[] = []
   s.notify = () => events.push(s.project.name)
@@ -339,9 +350,11 @@ test('对比保存按 ID 合并同一图层的文字与位置，同时保留插�
   const card = { kind: 'text' as const, title: '修改', width: 300, height: 160, x: 0, y: 0, z: 1 }
   const card1 = { ...card, text: '本地备注', id: randomUUID() }
   const card2 = { ...card, text: '传入备注', id: randomUUID() }
-  s.updateCurrent((p) => {
-    p.board!.items.push(card1)
-    return true
+  s.updateCurrent({
+    mutate: (p) => {
+      p.board!.items.push(card1)
+      return true
+    },
   })
   remote.board!.items.push(card2)
   remote.pages[1].layers[0].x = 520
@@ -362,7 +375,7 @@ test('对比保存按 ID 合并同一图层的文字与位置，同时保留插�
     }),
     true,
   )
-  assert.equal(restored.dirty, false)
+  assert.equal(restored.isDirty, false)
   const merged = readProjectArchive(path).project
   assert.equal(merged.pages[2].layers[0].text, '本地对白')
   assert.equal(merged.pages[2].layers[0].x, 520)
@@ -402,7 +415,7 @@ test('同一句两种写法才要求点选，保留另一边的其他字段，�
   })
   assert.equal(s.project.name, '我起的名字')
   assert.equal(s.project.pages[0].story, '传入的剧本')
-  assert.equal(s.dirty, false)
+  assert.equal(s.isDirty, false)
 })
 
 for (const action of ['incoming', 'local'] as const) {
@@ -412,7 +425,9 @@ for (const action of ['incoming', 'local'] as const) {
     const hash = update('磁盘稿')
     await s.sync.saveWithReview(path, async () => ({ action }))
     const name = action === 'incoming' ? '磁盘稿' : '窗口稿'
-    if (action === 'incoming') assert.equal(sha256(readFileSync(path)), hash)
+    if (action === 'incoming') {
+      assert.equal(sha256(readFileSync(path)), hash)
+    }
     assert.equal(readProjectArchive(path).project.name, name)
     assert.equal(
       readProjectArchive(join(root, 'merge-backups', '窗口版.chiyo')).project.name,
@@ -424,7 +439,7 @@ for (const action of ['incoming', 'local'] as const) {
     )
     assert.equal(start().project.name, name)
     assert.equal(s.sync.issue, undefined)
-    assert.equal(s.dirty, false)
+    assert.equal(s.isDirty, false)
   })
 }
 
@@ -441,7 +456,7 @@ test('打开弹窗后对方再次保存，旧的选择不再有权覆盖', async
   )
   assert.equal(s.project.name, '本地')
   assert.equal(readProjectArchive(path).project.name, '第二次')
-  assert.ok(s.dirty)
+  assert.ok(s.isDirty)
 })
 
 test('并发制作期间已在窗口保存过，以制作开始时的共同版本对比，暂存结果可跨重启', async (t) => {
@@ -480,36 +495,39 @@ test('删除与修改同一图层要选一边，双方相同改动只记一次�
   a.pages[0].layers.splice(1, 1)
   b.pages[0].layers[1].text = '改稿'
   b.pages[0].layers.reverse()
-  const preview = compareProjects(base, a, b)
+  const preview = compareProjects({ base, local: a, incoming: b })
   const i = preview.changes.findIndex((c) => c.side === 'conflict')
   assert.ok(i >= 0)
   assert.equal(preview.changes.filter((c) => c.side === 'both').length, 1)
-  const keep = compareProjects(base, a, b, { [i]: 'incoming' })
+  const keep = compareProjects({ base, local: a, incoming: b, picks: { [i]: 'incoming' } })
   assert.deepEqual(
     keep.project?.pages[0].layers.map((l) => l.id),
     [last.id, middle.id, first.id],
   )
   assert.equal(keep.project?.pages[0].layers[1].text, '改稿')
-  const remove = compareProjects(base, a, b, { [i]: 'local' })
+  const remove = compareProjects({ base, local: a, incoming: b, picks: { [i]: 'local' } })
   assert.deepEqual(
     remove.project?.pages[0].layers.map((l) => l.id),
     [last.id, first.id],
   )
-  assert.match(compareProjects(undefined, a, b).blocked ?? '', /共同版本/)
+  assert.match(
+    compareProjects({ base: undefined, local: a, incoming: b }).blocked ?? '',
+    /共同版本/,
+  )
 })
 
 test('选了不同正稿只需选择一次，随版本调整顺序和章节，同时保留两份画稿', () => {
   const base = createProject()
   base.pages[0].chapter = { title: '开场' }
-  duplicateVariant(base, base.pages[0], randomUUID(), '版一')
-  duplicateVariant(base, base.pages[0], randomUUID(), '版二')
+  duplicateVariant({ project: base, source: base.pages[0], newPageId: randomUUID(), name: '版一' })
+  duplicateVariant({ project: base, source: base.pages[0], newPageId: randomUUID(), name: '版二' })
   const a = structuredClone(base)
   const b = structuredClone(base)
   a.pages[1].story = '保留文字 A'
   b.pages[2].story = '保留文字 B'
   adoptVariant(a, a.pages[1])
   adoptVariant(b, b.pages[2])
-  const merged = compareProjects(base, a, b)
+  const merged = compareProjects({ base, local: a, incoming: b })
   assert.equal(merged.project, undefined)
   assert.deepEqual(
     merged.changes.filter((c) => c.side === 'conflict').map((c) => c.field),
@@ -517,7 +535,12 @@ test('选了不同正稿只需选择一次，随版本调整顺序和章节，�
   )
   const index = merged.changes.findIndex((c) => c.side === 'conflict')
   for (const choice of ['local', 'incoming'] as const) {
-    const selected = compareProjects(base, a, b, { [index]: choice }).project
+    const selected = compareProjects({
+      base,
+      local: a,
+      incoming: b,
+      picks: { [index]: choice },
+    }).project
     assert.ok(selected)
     assert.equal(selected.pages[0].name, choice === 'local' ? '版一' : '版二')
     assert.deepEqual(selected.pages[0].chapter, { title: '开场' })
@@ -536,7 +559,7 @@ test('删除不同的最后两页无法通过校验，保留整份选择而不�
   const b = structuredClone(base)
   a.pages.shift()
   b.pages.pop()
-  assert.match(compareProjects(base, a, b).blocked ?? '', /没有可用的页面/)
+  assert.match(compareProjects({ base, local: a, incoming: b }).blocked ?? '', /没有可用的页面/)
 })
 
 test('对比先显示分歧和作者改动，分组或筛选不会错选原行', () => {
@@ -574,6 +597,6 @@ test('先于监控保存时，切页或修成相同内容不弹出对比', async
   const hash = update('再次修订', old)
   assert.ok(await s.sync.saveWithReview(path, ask))
   assert.equal(sha256(readFileSync(path)), hash)
-  assert.equal(s.dirty, false)
+  assert.equal(s.isDirty, false)
   assert.equal(s.sync.issue, undefined)
 })

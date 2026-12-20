@@ -4,10 +4,11 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { createRequire } from 'node:module'
-import { ProjectStore } from '../src/main/project-store'
-import { fontFamily, fontWeight, mangaFonts } from '../src/shared/manga-fonts'
-import { makeLayer } from '../src/shared/model'
-import { textUnits, layoutText } from '../src/shared/text-layout'
+
+import { ProjectStore } from '@/main/module/project'
+import { fontFamily, fontWeight, mangaFonts } from '@/shared/manga-fonts'
+import { makeLayer } from '@/shared/model'
+import { textUnits, layoutText } from '@/shared/text-layout'
 
 test('竖排双字单元、纵中横及禁则只作用于字形与分栏', () => {
   const text = '甲乙「丙」，——……！？!!???!'
@@ -22,7 +23,7 @@ test('竖排双字单元、纵中横及禁则只作用于字形与分栏', () =>
     tateChuYoko: true,
     text,
   })
-  const layout = layoutText(l)
+  const layout = layoutText({ layer: l })
   const lines = layout.lines.map((line) => line.map((u) => u.text).join(''))
   assert.equal(lines.join(''), text)
   assert.equal(l.text, text)
@@ -44,9 +45,9 @@ test('竖排双字单元、纵中横及禁则只作用于字形与分栏', () =>
       .map((u) => u.text),
     ['！？', '!!', '??', '?!'],
   )
-  assert.equal(textUnits('！？', true, false).length, 2)
+  assert.equal(textUnits({ text: '！？', isVertical: true, isCombined: false }).length, 2)
   assert.equal(
-    textUnits('「」『』（）', true, false)
+    textUnits({ text: '「」『』（）', isVertical: true, isCombined: false })
       .map((u) => u.display)
       .join(''),
     '﹁﹂﹃﹄︵︶',
@@ -65,7 +66,7 @@ test('同一字体在独立目录中从 chiyo 重开后字节一致；导入与�
   const page = store.project.pages[0]
   const layer = makeLayer('balloon')
   page.layers.push(layer)
-  // A real sfnt from the project's existing browser-test dependency.
+  // 从项目已有的浏览器测试依赖取真实的 sfnt 字体。
   const require = createRequire(import.meta.url)
   const fontDir = join(
     dirname(require.resolve('playwright-core/package.json')),
@@ -75,7 +76,7 @@ test('同一字体在独立目录中从 chiyo 重开后字节一致；导入与�
     fontDir,
     readdirSync(fontDir).find((s) => s.endsWith('.ttf'))!,
   )
-  store.importFont(path, page.id, layer.id, 0)
+  store.importFont({ path, pageId: page.id, layerId: layer.id, revision: 0 })
   const font = store.project.fonts![0]
   assert.equal(store.project.pages[0].layers[0].fontFamily, font.id)
   const archive = join(dir, 'book.chiyo')
@@ -84,7 +85,11 @@ test('同一字体在独立目录中从 chiyo 重开后字节一致；导入与�
   reopened.open(archive)
   assert.deepEqual(reopened.project.fonts, [font])
   assert.deepEqual(readFileSync(join(reopened.directory, font.path)), readFileSync(path))
-  store.execute({ type: 'history.undo' }, store.project.revision, crypto.randomUUID())
+  store.execute({
+    input: { type: 'history.undo' },
+    expectedRevision: store.project.revision,
+    operationId: crypto.randomUUID(),
+  })
   assert.equal(store.project.fonts, undefined)
   assert.equal(store.project.pages[0].layers[0].fontFamily, undefined)
 })

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict'
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { techniqueArt } from '../src/shared/technique-art'
+
+import { techniqueArt } from '@/shared/technique-art'
 import {
   findTechniques,
   storyboardTechniques,
   techniqueById,
   techniqueSources,
-} from '../src/shared/storyboard-techniques'
+} from '@/shared/storyboard-techniques'
 
 const catalogueIds = `
   emphasis four-beat inset-detail diagonal-impact vertical-drop
@@ -122,6 +123,6 @@ test('每张整页与分步 WebP 都能解码且只引用一次，保留定稿�
       }
     }
   }
-  // Vite copies the entire public directory, including any unreferenced trial folders.
+  // Vite 会复制整个 public 目录，未引用的试画目录也会被打包。
   assert.deepEqual(readdirSync(root).sort(), ['CREDITS.txt', 'guides', ...referenced].sort())
 })

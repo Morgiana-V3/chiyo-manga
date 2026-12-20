@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { naiV5RecipeSchema, nextShotRecipe } from '../src/shared/board'
-import { preparePayload } from '../src/main/nai-v5'
+
+import { naiV5RecipeSchema, nextShotRecipe } from '@/shared/board'
+import { naiV5Service } from '@/main/module/generation'
 import {
   standingProjection,
   groundPlaneSchema,
   standAt,
   standingLayer,
   stagedSubjects,
-} from '../src/shared/standing-guide'
-import { stagePair } from '../src/renderer/src/board/shot-review'
+} from '@/shared/standing-guide'
+import { stagePair } from '@/renderer/src/service/shot-review'
 
 const plane = { horizon: 0.4, eyeCm: 150 }
 const near = { footY: 0.9, heightCm: 150 }
@@ -35,13 +36,15 @@ test('落地以角色可见区域为准，透明留白不计入身高，画格�
   const panel = { x: 88, y: 379, width: 1024, height: 500 }
   const source = { width: 768, height: 1344 }
   const ink = { x: 250, y: 37, width: 284, height: 1280 }
-  const box = standingLayer(panel, source, ink, 0.75, near, plane)
+  const box = standingLayer({ frame: panel, source, ink, x: 0.75, feet: near, plane })
   const factor = box.width / source.width
   assert.equal(factor, box.height / source.height)
   assert.equal(box.y + (ink.y + ink.height) * factor, panel.y + near.footY * panel.height)
   assert.equal(box.x + (ink.x + ink.width / 2) * factor, panel.x + panel.width * 0.75)
   assert.equal(factor * ink.height, panel.height * 0.5)
-  assert.throws(() => standingLayer(panel, source, { ...ink, height: 1555 }, 0, near, plane))
+  assert.throws(() =>
+    standingLayer({ frame: panel, source, ink: { ...ink, height: 1555 }, x: 0, feet: near, plane }),
+  )
 })
 test('V5 请求使用重算的中心与身高提示，未站立的角色、台词和原设定不变', async () => {
   const recipe = naiV5RecipeSchema.parse({
@@ -52,7 +55,7 @@ test('V5 请求使用重算的中心与身高提示，未站立的角色、台�
     ],
   })
   const before = structuredClone(recipe)
-  const response = await preparePayload(recipe, { references: [] })
+  const response = await naiV5Service.preparePayload({ recipe, sources: { references: [] } })
   const p = response.parameters.v4_prompt
   const caps = p.caption.char_captions
   assert.equal(p.use_coords, true)
@@ -66,15 +69,16 @@ test('V5 请求使用重算的中心与身高提示，未站立的角色、台�
   assert.deepEqual(recipe, before)
   const mirrored = stagePair(recipe.subjects, 'reverse')
   assert.deepEqual(stagedSubjects(mirrored, plane)[0].center, [0.2, 0.65])
-  assert.equal(nextShotRecipe(recipe).plane, undefined)
-  assert.equal(nextShotRecipe(recipe).subjects[0].footing, undefined)
-  assert.deepEqual(nextShotRecipe(recipe, true).plane, plane)
+  assert.equal(nextShotRecipe({ source: recipe }).plane, undefined)
+  assert.equal(nextShotRecipe({ source: recipe }).subjects[0].footing, undefined)
+  assert.deepEqual(nextShotRecipe({ source: recipe, isPositionPreserved: true }).plane, plane)
   const auto = naiV5RecipeSchema.parse({ subjects: [{ prompt: 'test' }] })
   assert.equal(
-    (await preparePayload(auto, { references: [] })).parameters.v4_prompt.use_coords,
+    (await naiV5Service.preparePayload({ recipe: auto, sources: { references: [] } })).parameters
+      .v4_prompt.use_coords,
     false,
   )
-  const actor = standAt(auto.subjects[0], plane, 0.85, far)
+  const actor = standAt({ actor: auto.subjects[0], plane, x: 0.85, feet: far })
   assert.deepEqual(actor.center, [0.85, 0.525])
   assert(!auto.subjects[0].center)
 })

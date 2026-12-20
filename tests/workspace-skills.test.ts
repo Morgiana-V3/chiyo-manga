@@ -3,14 +3,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import {
-  deleteWorkspaceSkill,
-  listWorkspaceSkills,
-  saveWorkspaceSkill,
-} from '../src/main/workspace-skills'
-import { builtinWorkspaceSkills, parseImportedSkillDocument } from '../src/shared/workspace-skills'
 
-function fixture(t: TestContext): string {
+import { skillService } from '@/main/module/workspace'
+import { builtinWorkspaceSkills, parseImportedSkillDocument } from '@/shared/workspace-skills'
+
+const fixture = (t: TestContext): string => {
   const directory = mkdtempSync(join(tmpdir(), 'chiyo-workspace-skills-'))
   t.after(() => rmSync(directory, { force: true, recursive: true }))
   return directory
@@ -18,7 +15,7 @@ function fixture(t: TestContext): string {
 
 test('技能列表始终包含六个官方技能，且官方技能不可覆盖或删除', (t) => {
   const directory = fixture(t)
-  const skills = listWorkspaceSkills(directory)
+  const skills = skillService.getSkills(directory)
   assert.deepEqual(
     skills.map(({ id }) => id),
     [
@@ -35,7 +32,7 @@ test('技能列表始终包含六个官方技能，且官方技能不可覆盖�
   for (const { id } of skills) {
     assert.throws(
       () =>
-        saveWorkspaceSkill(directory, {
+        skillService.saveSkill(directory, {
           id,
           name: '覆盖官方',
           description: '',
@@ -43,23 +40,23 @@ test('技能列表始终包含六个官方技能，且官方技能不可覆盖�
         }),
       /官方技能不可修改/,
     )
-    assert.throws(() => deleteWorkspaceSkill(directory, id), /官方技能不可删除/)
+    assert.throws(() => skillService.deleteSkill(directory, id), /官方技能不可删除/)
   }
 })
 
 test('自定义技能可保存、更新和删除，并能从磁盘重新读取', (t) => {
   const directory = fixture(t)
   const input = { name: '节奏检查', description: '检查最后两格', prompt: '记下页面末尾的转折' }
-  const saved = saveWorkspaceSkill(directory, input)
+  const saved = skillService.saveSkill(directory, input)
   assert.ok(saved.updatedAt)
-  assert.deepEqual(listWorkspaceSkills(directory).at(-1), saved)
-  const updated = saveWorkspaceSkill(directory, { ...input, id: saved.id, name: '最后一格' })
-  assert.deepEqual(listWorkspaceSkills(directory), [...builtinWorkspaceSkills, updated])
+  assert.deepEqual(skillService.getSkills(directory).at(-1), saved)
+  const updated = skillService.saveSkill(directory, { ...input, id: saved.id, name: '最后一格' })
+  assert.deepEqual(skillService.getSkills(directory), [...builtinWorkspaceSkills, updated])
   assert.deepEqual(JSON.parse(readFileSync(join(directory, 'workspace-skills.json'), 'utf8')), [
     updated,
   ])
-  assert.deepEqual(deleteWorkspaceSkill(directory, updated.id), builtinWorkspaceSkills)
-  assert.deepEqual(listWorkspaceSkills(directory), builtinWorkspaceSkills)
+  assert.deepEqual(skillService.deleteSkill(directory, updated.id), builtinWorkspaceSkills)
+  assert.deepEqual(skillService.getSkills(directory), builtinWorkspaceSkills)
 })
 
 test('读取 YAML frontmatter、Markdown 标题以及纯文本文件名', () => {

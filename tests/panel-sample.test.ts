@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeLayer } from '../src/shared/model'
-import { artworkLayers } from '../src/shared/layers'
+
+import { makeLayer } from '@/shared/model'
+import { artworkLayers } from '@/shared/layers'
+
 test('画格取样保留多个墨稿层和已采用贴片，草稿和字层能分别排除', () => {
   const panel = makeLayer('panel')
   const ink = makeLayer('image', { parentId: panel.id })

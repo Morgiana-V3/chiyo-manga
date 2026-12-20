@@ -1,16 +1,31 @@
-import { makeLayer, type Asset, type Page } from './model'
-import { validRegion } from './regions'
-import type { Point } from './panel-geometry'
+/** 根据参考图选区与中心位置生成带蒙版的设计细节图层。 */
+import type { Asset, Page } from '@/shared/schema/project'
+import { validRegion } from '@/shared/schema/region'
 
-export function designCutout(
-  asset: Asset,
-  page: Page,
-  points: Point[],
-  focus: Point,
-  width: number,
-  grayscale: boolean,
-  id: string,
-) {
+import type { Point } from './polygon'
+import { makeLayer } from './model'
+
+/**
+ * 按轮廓、落点和目标宽度生成剪贴图层。
+ * @example const cutout = designCutout(options)
+ */
+export const designCutout = ({
+  asset,
+  page,
+  points,
+  focus,
+  width,
+  isGrayscale,
+  id,
+}: {
+  asset: Asset
+  page: Page
+  points: Point[]
+  focus: Point
+  width: number
+  isGrayscale: boolean
+  id: string
+}) => {
   if (
     points.length > 512 ||
     !validRegion(points) ||
@@ -38,7 +53,7 @@ export function designCutout(
     referenceIds: [asset.id],
     sourceCrop: [left, top, right, bottom],
     imageMask: { points },
-    grayscale,
+    grayscale: isGrayscale,
     strokeWidth: 0,
   })
 }

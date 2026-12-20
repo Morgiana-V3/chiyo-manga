@@ -1,13 +1,16 @@
-import { libraryOutput } from './library-output'
+/** 按资料库索引输出示例图审阅页，便于核对原图、裁片和说明。 */
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import sharp from 'sharp'
 import { z } from 'zod'
-import { guideById, guideFile } from '../src/shared/comic-guides'
-import { featuredTechniques, guideStages } from '../src/shared/library-curation'
-import { techniqueById } from '../src/shared/storyboard-techniques'
-import { techniqueArt } from '../src/shared/technique-art'
+
+import { guideById, guideFile } from '@/shared/comic-guides'
+import { featuredTechniques, guideStages } from '@/shared/library-curation'
+import { techniqueById } from '@/shared/storyboard-techniques'
+import { techniqueArt } from '@/shared/technique-art'
+
+import { libraryOutput } from './library-output'
 
 const entry = z.object({
   n: z.number().int().positive(),
@@ -42,41 +45,46 @@ const data = (input: string | Buffer) =>
 const included = join('src', 'renderer', 'public', 'reference')
 const levels = ['独立入库', '并入已有', '仅留图册', '精选', '按场景查', '专项参考']
 
-async function makeCard(atlas: string, r: Entry, columns: string[]) {
+const makeCard = async (atlas: string, r: Entry, columns: string[]) => {
   const [serial, title, level, where, reason] = columns
   const isNew = r.n > 111
-  const selected = techniqueById.has(r.id)
+  const isSelected = techniqueById.has(r.id)
   if (
     title !== r.term ||
     !levels.includes(level) ||
-    selected !== (!isNew || level === '独立入库') ||
+    isSelected !== (!isNew || level === '独立入库') ||
     featuredTechniques.includes(r.id) !== ['独立入库', '精选'].includes(level)
   ) {
     throw new Error('图册、应用和取舍表不一致，请核对第 ' + serial + ' 例')
   }
-  // Embedded catalogue is provided as data. No document JS or remote links are executed.
+  // 嵌入目录只作为数据读取，禁止执行文档脚本或打开外部链接。
   let source = join(included, 'v5-' + r.id + '.webp')
-  if (!selected) {
+  if (!isSelected) {
     source = realpathSync(join(atlas, r.src))
     const child = relative(atlas, source)
-    if (isAbsolute(child) || child.startsWith('..')) throw new Error('图片必须位于图册内')
+    if (isAbsolute(child) || child.startsWith('..')) {
+      throw new Error('图片必须位于图册内')
+    }
   }
   const renderer = sharp(source)
   const { width, height } = await renderer.metadata()
-  if (!width || !height) throw new Error(source)
+  if (!width || !height) {
+    throw new Error(source)
+  }
   const comparison = r.comparison
-  // Do not rescale comparison crops. Use the original atlas pixel coordinates.
+  // 对照图的裁切坐标依据原图像素，缩放整图会让选区错位。
   const src =
-    comparison && selected
+    comparison && isSelected
       ? data(source)
       : data(await renderer.removeAlpha().greyscale().webp({ quality: 88, effort: 4 }).toBuffer())
-  const example = selected ? techniqueArt[r.id].compare : comparison
+  const example = isSelected ? techniqueArt[r.id].compare : comparison
   const prompt = example?.question ?? r.scenes.slice(0, 2).join(' · ')
   const variants = (example?.variants ?? [])
     .map((v) => {
       const [l, t, x, y] = v.rect
-      if (l < 0 || t < 0 || x > width || y > height || x <= l || y <= t)
+      if (l < 0 || t < 0 || x > width || y > height || x <= l || y <= t) {
         throw new Error('裁区越界 ' + serial)
+      }
       return (
         '<button type="button" data-bounds="' +
         v.rect.join(',') +
@@ -102,13 +110,15 @@ async function makeCard(atlas: string, r: Entry, columns: string[]) {
   </article>`
 }
 
-function practice() {
+const practice = () => {
   return Object.entries(guideStages)
     .map(([stage, ids]) =>
       ids
         .map((id) => {
           const g = guideById.get(id)
-          if (!g) throw new Error(id)
+          if (!g) {
+            throw new Error(id)
+          }
           const images = (['before', 'after'] as const)
             .map(
               (version) =>
@@ -135,14 +145,18 @@ function practice() {
     .join('\n')
 }
 
-async function main() {
-  if (!process.argv[2]) throw new Error('请提供《漫画分镜技巧》目录')
+const main = async () => {
+  if (!process.argv[2]) {
+    throw new Error('请提供《漫画分镜技巧》目录')
+  }
   const atlas = realpathSync(process.argv[2])
   const original = readFileSync(join(atlas, 'index.html'), 'utf8')
   const raw = original.match(
     /<script type="application\/json" id="catalog">([\s\S]+?)<\/script>/u,
   )?.[1]
-  if (!raw) throw new Error('原图册缺少案例索引')
+  if (!raw) {
+    throw new Error('原图册缺少案例索引')
+  }
   const list = entry.array().parse(JSON.parse(raw))
   const notes = readFileSync('docs/reference-curation.md', 'utf8')
     .split(/\r?\n/u)
@@ -156,17 +170,22 @@ async function main() {
   if (
     notes.length !== list.length ||
     new Set(notes.map((row) => Number(row[0]))).size !== list.length
-  )
+  ) {
     throw new Error('请先审阅新案例并更新取舍表')
-  const cards = []
+  }
+  const cards: string[] = []
   for (const row of notes) {
     const record = list.find((r) => r.n === Number(row[0]))
-    if (!record) throw new Error(row[0])
+    if (!record) {
+      throw new Error(row[0])
+    }
     cards.push(await makeCard(atlas, record, row))
   }
   const template = readFileSync('scripts/reference-review.html', 'utf8').replaceAll('\r\n', '\n')
   const source = template.match(/<script>([\s\S]+?)<\/script>/u)?.[1]
-  if (!source) throw new Error('缺少图册查看脚本')
+  if (!source) {
+    throw new Error('缺少图册查看脚本')
+  }
   const result = template
     .replace('PROGRAM_HASH', createHash('sha256').update(source).digest('base64'))
     .replace('<!--cards-->', () => cards.join('\n') + practice())

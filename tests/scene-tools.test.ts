@@ -5,14 +5,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import sharp from 'sharp'
-import { startMcp } from '../src/main/mcp'
-import { createProject, makeLayer } from '../src/shared/model'
-import { ProjectStore } from '../src/main/project-store'
-import { findCanvasBoard, isGenerationCard, cameraScene } from '../src/shared/board'
-import { renderStudio } from '../src/shared/camera-render'
-import { analyzeCamera } from '../src/shared/camera-analysis'
-import { cameraSetup, initialLens, shoulderShot } from '../src/shared/camera-stage'
-import { packStage, placeStage } from '../src/shared/stage-model'
+
+import { startMcp } from '@/main/module/mcp'
+import { createProject, makeLayer } from '@/shared/model'
+import { ProjectStore } from '@/main/module/project'
+import { findCanvasBoard, isGenerationCard, cameraScene } from '@/shared/board'
+import { renderStudio } from '@/shared/camera-render'
+import { analyzeCamera } from '@/shared/camera-analysis'
+import { cameraSetup, initialLens, shoulderShot } from '@/shared/camera-stage'
+import { packStage, placeStage } from '@/shared/stage-model'
 
 const actors = [
   { slot: 1, name: '夏', x: 0.3, y: 0.5, face: 2 },
@@ -20,7 +21,7 @@ const actors = [
 ]
 const table = { id: 1, kind: 'table', x: 0.4, y: 0.46, width: 0.2, height: 0.12 }
 
-async function host(t: TestContext, renderPage?: (id?: string) => Promise<string>) {
+const host = async (t: TestContext, renderPage?: (id?: string) => Promise<string>) => {
   const root = await mkdtemp(join(tmpdir(), 'chiyo-scene-rpc-'))
   const runtime = { root, dataDirectory: root, mode: 'test' as const, mcpConfig: '' }
   const store = new ProjectStore(root, runtime)
@@ -28,24 +29,24 @@ async function host(t: TestContext, renderPage?: (id?: string) => Promise<string
     throw new Error('不应调用工作区截图、关闭或页面导出')
   }
   let shown = 0
-  const close = await startMcp(
+  const close = await startMcp({
     store,
-    forbidden,
-    () => {
+    screenshot: forbidden,
+    show: () => {
       shown++
     },
-    renderPage ?? forbidden,
-    forbidden,
-    forbidden,
-    forbidden,
-    root,
-  )
+    renderPage: renderPage ?? forbidden,
+    setView: forbidden,
+    closeWindow: forbidden,
+    dragCanvas: forbidden,
+    referenceDirectory: root,
+  })
   t.after(async () => {
     close()
     await rm(root, { recursive: true, force: true })
   })
   const { port, token } = JSON.parse(await readFile(join(root, 'bridge.json'), 'utf8'))
-  async function rpc(name?: string, params?: unknown) {
+  const rpc = async (name?: string, params?: unknown) => {
     const response = await fetch('http://127.0.0.1:' + port + '/rpc', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token },
@@ -60,14 +61,19 @@ async function host(t: TestContext, renderPage?: (id?: string) => Promise<string
     assert.ok(!data.error, data.error?.message)
     return data.result
   }
-  async function call(name: string, params: unknown) {
+  const call = async (name: string, params: unknown) => {
     const result = await rpc(name, params)
     assert.ok(!result.isError, result.content[0].text)
     return JSON.parse(result.content[0].text)
   }
   const meta = () => ({ expected_revision: store.project.revision, operation_id: randomUUID() })
   const write = (name: string, params: object = {}) => call(name, { ...meta(), ...params })
-  const execute = (action: unknown) => store.execute(action, store.project.revision, randomUUID())
+  const execute = (action: unknown) =>
+    store.execute({
+      input: action,
+      expectedRevision: store.project.revision,
+      operationId: randomUUID(),
+    })
   return { store, call, meta, write, execute, rpc, shown: () => shown, root, runtime }
 }
 
@@ -171,11 +177,14 @@ test('MCP 验收单支持按书稿逐版取图、幂等写入、保护人工意�
     '改成右手接票',
   )
   assert.equal(restored.reviews[0].progress.pass, 1)
-  store.updateCurrent((draftProject) => {
-    const changed = draftProject.pages.find((p) => p.id === draft.id)!
-    changed.layers.push(makeLayer('panel'))
-    return true
-  }, true)
+  store.updateCurrent({
+    mutate: (draftProject) => {
+      const changed = draftProject.pages.find((p) => p.id === draft.id)!
+      changed.layers.push(makeLayer('panel'))
+      return true
+    },
+    isHistoryEnabled: true,
+  })
   const changed = await call('review_inspect', { board_id, id })
   assert.equal(changed.reviews[0].progress.pass, 0)
   assert.equal(changed.reviews[0].progress.reject, 1)
@@ -200,10 +209,10 @@ test('MCP 发现七个独立工具，读操作不要求写入凭据，生成图�
   ]) {
     const info = tools.find((tool: { name: string }) => tool.name === 'chiyo_' + key)
     assert.ok(info?.description)
-    const read = key === 'camera_preview' || key === 'camera_analyze'
-    assert.equal(info.annotations.readOnlyHint, read)
-    assert.equal(info.inputSchema.required.includes('expected_revision'), !read)
-    assert.equal(info.inputSchema.required.includes('operation_id'), !read)
+    const isRead = key === 'camera_preview' || key === 'camera_analyze'
+    assert.equal(info.annotations.readOnlyHint, isRead)
+    assert.equal(info.inputSchema.required.includes('expected_revision'), !isRead)
+    assert.equal(info.inputSchema.required.includes('operation_id'), !isRead)
     assert.equal(info.inputSchema.additionalProperties, false)
   }
   const plan = await write('blocking_create', { actors, obstacles: [table] })
@@ -490,7 +499,7 @@ test('拒绝越界、新增数据不全、无效朝向或对焦、锁定、旧�
   ]) {
     assert.ok((await rpc('camera_create', { ...meta(), ...params })).isError)
   }
-  for (const flag of ['busy', 'editing'] as const) {
+  for (const flag of ['isBusy', 'isEditing'] as const) {
     store[flag] = true
     assert.ok((await rpc('blocking_create', meta())).isError)
     assert.ok(!(await rpc('camera_analyze', { id })).isError)
@@ -518,8 +527,8 @@ test('越轴与人物换位分别判断，顶拍、压线和缺少对照不强�
   assert.equal(swap.axis.crossed, null)
   assert.equal(analyzeCamera(scene).axis.status, 'no_reference')
   assert.throws(() => analyzeCamera(scene, scene, [1, 1]), /不同人物/)
-  const first = shoulderShot(scene, false)!
-  const second = shoulderShot(scene, true)!
+  const first = shoulderShot({ scene, isReversed: false })!
+  const second = shoulderShot({ scene, isReversed: true })!
   assert.equal(
     analyzeCamera({ ...scene, lens: second }, { ...scene, lens: first }).axis.crossed,
     false,

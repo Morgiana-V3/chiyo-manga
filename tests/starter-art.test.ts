@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import sharp from 'sharp'
-import { boardChat } from '../src/renderer/src/board/board-chat'
+
+import { boardChat } from '@/renderer/src/store/board-chat'
 import {
   canvasStrips,
   drawStrip,
@@ -11,9 +12,9 @@ import {
   starterGroups,
   starterQuestion,
   type Frame,
-} from '../src/renderer/src/board/starter-art'
-import { techniqueArt } from '../src/shared/technique-art'
-import { libraryReferenceName } from '../src/shared/technique-reference'
+} from '@/renderer/src/service/starter-art'
+import { techniqueArt } from '@/shared/technique-art'
+import { libraryReferenceName } from '@/shared/technique-reference'
 
 test('两种侧栏覆盖全部分镜示例，卡片均可引用，三种取景不超出原稿', async () => {
   const cards = starterGroups.flat()
@@ -23,7 +24,9 @@ test('两种侧栏覆盖全部分镜示例，卡片均可引用，三种取景�
     assert.ok(libraryReferenceName(technique) && prompt && detail, card.id)
     assert.equal(frameFile(listFrame(card)), frameFile(card))
   }
-  for (const strip of canvasStrips) assert.equal(strip.length, 3)
+  for (const strip of canvasStrips) {
+    assert.equal(strip.length, 3)
+  }
   for (const frame of [...cards, ...cards.map(listFrame), ...canvasStrips.flat()]) {
     const file = frameFile(frame)
     const { width, height } = await sharp(join('src/renderer/public/reference', file)).metadata()
@@ -32,10 +35,12 @@ test('两种侧栏覆盖全部分镜示例，卡片均可引用，三种取景�
   }
 })
 
-function distinct(before: Frame[], after: Frame[]) {
+const distinct = (before: Frame[], after: Frame[]) => {
   const previous = new Set(before.map(({ id }) => id))
   assert.equal(after.length, 3)
-  for (const frame of after) assert.ok(!previous.has(frame.id), frame.id)
+  for (const frame of after) {
+    assert.ok(!previous.has(frame.id), frame.id)
+  }
 }
 
 test('换一组与新建对话避开当前示例，来回切换画布保留图组及草稿', () => {

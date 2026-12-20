@@ -1,25 +1,32 @@
+/** 将画布图片卡片转换为页面中的画稿图层，并按目标格关系插入。 */
+import type { Project, Layer, Asset, Page, ReferenceView } from '@/shared/schema/project'
+
+import { UserIssue } from './outcome'
 import { findCanvasBoard, isGenerationCard } from './board'
 import { insertPanelArtwork, isLayerLocked, moveLayer } from './layers'
 import { isReference } from './draft-studio'
-import {
-  makeLayer,
-  type Project,
-  type Layer,
-  type Asset,
-  type Page,
-  type ReferenceView,
-  type Action,
-} from './model'
+import { makeLayer, type Action } from './model'
 import { visibleLocalBounds, layerPaperPoint } from './panel-geometry'
 
-export function imageLayer(
-  asset: Asset,
-  destination?: Layer | null,
-  view?: ReferenceView,
-  grayscale?: boolean,
-  drop?: { x: number; y: number },
-  reference = false,
-) {
+/**
+ * 根据目标位置、取景和灰度设置创建图片图层。
+ * @example const layer = imageLayer(options)
+ */
+export const imageLayer = ({
+  asset,
+  destination,
+  view,
+  isGrayscale,
+  drop,
+  isReference: isReferenceImage = false,
+}: {
+  asset: Asset
+  destination?: Layer | null
+  view?: ReferenceView
+  isGrayscale?: boolean
+  drop?: { x: number; y: number }
+  isReference?: boolean
+}) => {
   const panel = destination?.kind === 'panel' ? destination : undefined
   const bounds = panel && visibleLocalBounds(panel)
   const ratio = (view?.width ?? asset.width) / (view?.height ?? asset.height)
@@ -42,9 +49,9 @@ export function imageLayer(
     rotation: panel?.rotation ?? 0,
     parentId: panel?.id,
     folderId: destination?.kind === 'group' ? destination.id : destination?.folderId,
-    referenceIds: reference && asset.kind !== 'artwork' ? [asset.id] : [],
+    referenceIds: isReferenceImage && asset.kind !== 'artwork' ? [asset.id] : [],
     strokeWidth: 0,
-    grayscale: grayscale ?? (panel ? true : undefined),
+    grayscale: isGrayscale ?? (panel ? true : undefined),
     ...(view
       ? {
           sourceCrop: [
@@ -58,15 +65,20 @@ export function imageLayer(
   })
 }
 
-export function insertCardLayer(
+/**
+ * 将画布卡片内容按指定目标插入页面图层。
+ * @example insertCardLayer(project, page, action)
+ */
+export const insertCardLayer = (
   project: Project,
   page: Page,
   action: Extract<Action, { type: 'layer.insert-card' }>,
-) {
+) => {
   const board = findCanvasBoard(project, action.boardId)
   const card = board?.items.find((i) => i.id === action.pageItemId)
-  if (card?.kind !== 'page' || card.pageId !== page.id || card.locked)
-    throw new Error('目标漫画页不存在或已锁定')
+  if (card?.kind !== 'page' || card.pageId !== page.id || card.locked) {
+    throw new UserIssue('目标漫画页不存在或已锁定')
+  }
   const source = board?.items.find((i) => i.id === action.sourceId)
   const asset = project.assets.find((a) => a.id === action.assetId)
   if (
@@ -77,29 +89,42 @@ export function insertCardLayer(
       (isGenerationCard(source) &&
         (source.displayedAssetId === asset.id || source.runAssetIds.includes(asset.id)))
     )
-  )
-    throw new Error('来源图片已移除')
+  ) {
+    throw new UserIssue('来源图片已移除')
+  }
   const target = page.layers.find((l) => l.id === action.targetId)
-  if (action.targetId && (!target || isLayerLocked(page.layers, target)))
-    throw new Error('目标图层不存在或已锁定')
-  const inside = action.placement === 'inside'
-  if (inside && target && target.kind !== 'panel' && target.kind !== 'group')
-    throw new Error('请选择漫画格或文件夹')
+  if (action.targetId && (!target || isLayerLocked(page.layers, target))) {
+    throw new UserIssue('目标图层不存在或已锁定')
+  }
+  const isInside = action.placement === 'inside'
+  if (isInside && target && target.kind !== 'panel' && target.kind !== 'group') {
+    throw new UserIssue('请选择漫画格或文件夹')
+  }
   const view = asset.referenceViews?.find((v) => v.id === action.viewId)
-  if (action.viewId && !view) throw new Error('来源取景已移除')
-  const layer = imageLayer(
+  if (action.viewId && !view) {
+    throw new UserIssue('来源取景已移除')
+  }
+  const layer = imageLayer({
     asset,
-    inside ? target : undefined,
+    destination: isInside ? target : undefined,
     view,
-    undefined,
-    undefined,
-    isReference(project, asset),
-  )
-  layer.parentId = inside && target?.kind === 'panel' ? target.id : null
-  if (inside && target?.kind === 'panel') insertPanelArtwork(page.layers, target, layer)
-  else {
+    isGrayscale: undefined,
+    drop: undefined,
+    isReference: isReference(project, asset),
+  })
+  layer.parentId = isInside && target?.kind === 'panel' ? target.id : null
+  if (isInside && target?.kind === 'panel') {
+    insertPanelArtwork(page.layers, target, layer)
+  } else {
     page.layers.push(layer)
-    if (!inside) page.layers = moveLayer(page.layers, layer.id, action.targetId, action.placement)
+    if (!isInside) {
+      page.layers = moveLayer({
+        layers: page.layers,
+        id: layer.id,
+        targetId: action.targetId,
+        placement: action.placement,
+      })
+    }
   }
   project.activePageId = page.id
   project.selectedId = layer.id

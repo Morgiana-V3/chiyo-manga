@@ -1,29 +1,30 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+
 import {
   naiV5RecipeSchema,
   nextShotRecipe,
   shotPrompt,
   needsPanelDescription,
   panelInkStyle,
-} from '../src/shared/board'
-import { cameraInstruction, cameraName, continueAction } from '../src/shared/shot-camera'
-import { assetSchema, createProject, makeLayer, publicationPages } from '../src/shared/model'
-import { readingWindow, readingPanels } from '../src/shared/panel-order'
-import { techniqueById } from '../src/shared/storyboard-techniques'
-import { buildTechniqueLayers } from '../src/shared/storyboard-application'
-import { techniqueArt } from '../src/shared/technique-art'
-import { letteringHalo } from '../src/shared/manga-fonts'
-import { readerOutlines, siblingOutlines, adjacentLettering } from '../src/shared/reader-frames'
+} from '@/shared/board'
+import { cameraInstruction, cameraName, continueAction } from '@/shared/shot-camera'
+import { assetSchema, createProject, makeLayer, publicationPages } from '@/shared/model'
+import { readingWindow, readingPanels } from '@/shared/panel-order'
+import { techniqueById } from '@/shared/storyboard-techniques'
+import { buildTechniqueLayers } from '@/shared/storyboard-application'
+import { techniqueArt } from '@/shared/technique-art'
+import { letteringHalo } from '@/shared/manga-fonts'
+import { readerOutlines, siblingOutlines, adjacentLettering } from '@/shared/reader-frames'
 import {
   stagePair,
   shotNeighbors,
   shotFraming,
   continuityNote,
   shotInFrame,
-} from '../src/renderer/src/board/shot-review'
+} from '@/renderer/src/service/shot-review'
 
-function staged() {
+const staged = () => {
   return naiV5RecipeSchema.parse({
     prompt: 'waiting for the bell',
     camera: { framing: 'wide', view: 'high' },
@@ -52,10 +53,10 @@ test('镜头参数进入实际画面提示，不污染全篇风格或角色描�
       naiV5RecipeSchema.parse({ seriesPrompt: panelInkStyle, prompt: '', camera: recipe.camera }),
     ),
   )
-  const next = nextShotRecipe(recipe)
+  const next = nextShotRecipe({ source: recipe })
   assert.equal(next.camera, undefined)
   assert(!next.subjects.some((s) => s.center))
-  const match = nextShotRecipe(recipe, true)
+  const match = nextShotRecipe({ source: recipe, isPositionPreserved: true })
   assert.deepEqual(match.camera, recipe.camera)
   assert.deepEqual(match.subjects, recipe.subjects)
   assert.equal(match.prompt, '')
@@ -123,25 +124,40 @@ test('试读和配方共用采纳顺序，整页插画占一站，跨页后标�
   const final = { ...page, id: crypto.randomUUID(), layers: [makeLayer('panel')] }
   project.pages.push(variant, spread, final)
   const pages = publicationPages(project)
-  const row = readingWindow(pages, page.id, left.id, 'rtl')!
+  const row = readingWindow({ pages, pageId: page.id, frameId: left.id, direction: 'rtl' })!
   assert.equal(row.previous?.panel?.id, right.id)
   assert.equal(row.next?.page.id, spread.id)
   assert.equal(row.next?.panel, undefined)
   assert.equal(row.next?.end, 3)
-  const ltr = readingWindow(pages, page.id, left.id, 'ltr')!
+  const ltr = readingWindow({ pages, pageId: page.id, frameId: left.id, direction: 'ltr' })!
   assert.equal(ltr.previous, undefined)
   assert.equal(ltr.next?.panel?.id, right.id)
-  assert.equal(readingWindow(pages, variant.id, undefined, 'rtl'), undefined)
-  assert.equal(readingWindow(pages, page.id, variant.layers[0].id, 'rtl'), undefined)
-  const across = readingWindow(pages, spread.id, undefined, 'rtl')!
+  assert.equal(
+    readingWindow({ pages, pageId: variant.id, frameId: undefined, direction: 'rtl' }),
+    undefined,
+  )
+  assert.equal(
+    readingWindow({ pages, pageId: page.id, frameId: variant.layers[0].id, direction: 'rtl' }),
+    undefined,
+  )
+  const across = readingWindow({ pages, pageId: spread.id, frameId: undefined, direction: 'rtl' })!
   assert.equal(across.previous?.panel?.id, left.id)
   assert.equal(across.next?.start, 4)
-  assert.equal(shotNeighbors(project, final, final.layers[0])!.previous?.position, 'P2–3 · 整页')
-  assert.match(shotNeighbors(project, final, final.layers[0])!.current.position, /P4/)
-  assert.equal(shotNeighbors(project, variant, variant.layers[0])!.next, undefined)
-  assert.equal(shotNeighbors(project, variant, variant.layers[0])!.previous, undefined)
+  assert.equal(
+    shotNeighbors({ project, page: final, panel: final.layers[0] })!.previous?.position,
+    'P2–3 · 整页',
+  )
+  assert.match(
+    shotNeighbors({ project, page: final, panel: final.layers[0] })!.current.position,
+    /P4/,
+  )
+  assert.equal(shotNeighbors({ project, page: variant, panel: variant.layers[0] })!.next, undefined)
+  assert.equal(
+    shotNeighbors({ project, page: variant, panel: variant.layers[0] })!.previous,
+    undefined,
+  )
   right.visible = false
-  assert.equal(shotNeighbors(project, page, right), undefined)
+  assert.equal(shotNeighbors({ project, page, panel: right }), undefined)
 })
 test('入格对照只在副本合成候选，正文气泡仍在上方，缺图时维持原页', () => {
   const p = createProject('候选')
@@ -161,14 +177,14 @@ test('入格对照只在副本合成候选，正文气泡仍在上方，缺图�
     createdAt: '',
   })
   p.assets.push(asset)
-  const preview = shotInFrame(p, page, panel, asset.id)
+  const preview = shotInFrame({ project: p, page, panel, candidate: asset.id })
   assert.deepEqual(
     preview.layers.map((l) => l.kind),
     ['panel', 'image', 'balloon'],
   )
   assert.equal(preview.layers[1].assetId, asset.id)
   assert.equal(preview.layers[1].parentId, panel.id)
-  assert.equal(shotInFrame(p, page, panel, 'missing'), page)
+  assert.equal(shotInFrame({ project: p, page, panel, candidate: 'missing' }), page)
   assert.equal(page.layers.length, 2)
 })
 test('斜格取景保留自己的破框对白，隐藏邻格的越线对白，无字取景只留画稿', () => {
@@ -205,8 +221,8 @@ test('斜格取景保留自己的破框对白，隐藏邻格的越线对白，�
     breakout: true,
   })
   page.layers = [panel, below, own, other]
-  const art = readerOutlines(page, panel, true)
-  const ink = readerOutlines(page, panel)
+  const art = readerOutlines({ page, frame: panel, isArtOnly: true })
+  const ink = readerOutlines({ page, frame: panel })
   assert.equal(art.length, 1)
   assert.deepEqual(art[0].points[2], [600, 325])
   assert(ink.length > art.length)
@@ -224,7 +240,9 @@ test('斜格取景保留自己的破框对白，隐藏邻格的越线对白，�
 
 test('案例裁区在原图之内，五格三版强弱位置和两种读向一致，四格试排保留原始步号', () => {
   for (const art of Object.values(techniqueArt)) {
-    if (!art.compare) continue
+    if (!art.compare) {
+      continue
+    }
     const { width, height, variants } = art.compare
     for (const v of variants) {
       const [l, t, r, b] = v.rect
@@ -240,15 +258,17 @@ test('案例裁区在原图之内，五格三版强弱位置和两种读向一�
       const trial = opt.trial!
       const beats = trial.steps?.map((n) => entry.beats[n - 1]) ?? entry.beats
       const pick = { ...entry, layout: trial.layout, beats, sourceSteps: trial.steps }
-      const ltr = buildTechniqueLayers(page, pick, 'ltr', beats)
-      const rtl = buildTechniqueLayers(page, pick, 'rtl', beats)
+      const ltr = buildTechniqueLayers({ page, technique: pick, direction: 'ltr', beats })
+      const rtl = buildTechniqueLayers({ page, technique: pick, direction: 'rtl', beats })
       if (id === 'wide-panel-placement') {
         assert.equal(rtl.length, 5)
         assert.equal(
           rtl.findIndex((l) => l.width === page.width - 2 * page.margin),
           2 * i,
         )
-      } else assert.equal(rtl.length, i === 0 ? 4 : 6)
+      } else {
+        assert.equal(rtl.length, i === 0 ? 4 : 6)
+      }
       assert.deepEqual(
         readingPanels({ ...page, layers: rtl }, 'rtl').map((l) => l.name),
         beats.map((b) => b.title),
@@ -270,8 +290,8 @@ test('动作分解保留读者看到的方向，建议可以跳过，不改原�
   assert.equal(continueAction({ beat: 'result', travel: 'left' })?.travel, undefined)
   assert.match(shotPrompt(move), /decisive moving pose.*right to left/)
   assert.match(shotPrompt({ ...move, camera: contact }), /point of contact/)
-  assert.doesNotMatch(shotPrompt(nextShotRecipe(move)), /right to left/)
-  assert.deepEqual(nextShotRecipe(move, true).camera, move.camera)
+  assert.doesNotMatch(shotPrompt(nextShotRecipe({ source: move })), /right to left/)
+  assert.deepEqual(nextShotRecipe({ source: move, isPositionPreserved: true }).camera, move.camera)
   assert.deepEqual(move, before)
   assert.throws(() => naiV5RecipeSchema.parse({ camera: { beat: 'auto' } }))
   assert.equal(
@@ -291,7 +311,8 @@ test('相邻格换向或重复接触才提醒，重新交代位置、反应镜�
   assert.match(continuityNote(a, b), /上格到本格.*向右.*向左/)
   assert.match(continuityNote(undefined, a, b), /本格到下格/)
   assert.match(continuityNote(b, b), /连续两格/)
-  for (const beat of ['reaction', 'setup'] as const)
+  for (const beat of ['reaction', 'setup'] as const) {
     assert.equal(continuityNote(a, { ...b, camera: { beat, travel: 'left' } }), '')
+  }
   assert.equal(continuityNote(a, { ...b, camera: continueAction(a.camera) }), '')
 })

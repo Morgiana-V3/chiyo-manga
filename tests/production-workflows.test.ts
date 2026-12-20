@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { guideById } from '../src/shared/comic-guides'
-import { segmentRequest } from '../src/renderer/src/board/agent-segments'
+
+import { guideById } from '@/shared/comic-guides'
+import { segmentRequest } from '@/renderer/src/service/agent-segments'
 import {
   findWorkflows,
   productionWorkflows,
   workflowReference,
-} from '../src/shared/production-workflows'
-import { libraryReferenceName } from '../src/shared/technique-reference'
-import { reviewCriteria } from '../src/shared/page-review'
+} from '@/shared/production-workflows'
+import { libraryReferenceName } from '@/shared/technique-reference'
+import { reviewCriteria } from '@/shared/page-review'
 
 test('制作流程和单步的稳定编号可检索、可引用，练习与制作指令分开', () => {
   const ids = new Set<string>()
@@ -23,7 +24,9 @@ test('制作流程和单步的稳定编号可检索、可引用，练习与制�
       assert.ok(!ids.has(id))
       ids.add(id)
       assert.equal(libraryReferenceName(id), step.name)
-      if (step.guide) assert.ok(guideById.has(step.guide))
+      if (step.guide) {
+        assert.ok(guideById.has(step.guide))
+      }
       assert.ok(step.check && step.action && step.practice && step.prompt && step.tool)
       assert.equal(workflowReference(id)?.step?.action, step.action)
       assert.ok(!JSON.stringify(route).includes(step.practice))

@@ -3,22 +3,23 @@ import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ProjectStore } from '../src/main/project-store'
-import { foregroundService } from '../src/main/foreground'
-import { whitePaperMatte } from '../src/shared/foreground'
 import sharp from 'sharp'
-import { createServer } from 'vite'
-import vue from '@vitejs/plugin-vue'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
-import { createProject, makeLayer, assetSchema, type Asset } from '../src/shared/model'
+
+import { ProjectStore } from '@/main/module/project'
+import { foregroundService } from '@/main/module/asset'
+import { whitePaperMatte } from '@/shared/foreground'
+import { createProject, makeLayer, assetSchema, type Asset } from '@/shared/model'
 import {
   breakoutPolygons,
   panelExportPolygons,
   protectedPanels,
   reframedMask,
-} from '../src/shared/breakout'
-import { layerPaperPoint } from '../src/shared/panel-geometry'
+} from '@/shared/breakout'
+import { layerPaperPoint } from '@/shared/panel-geometry'
+
+import { createViewServer } from './view-server'
 
 test('白底自动提取只预览可用前景，拒绝手绘修补点，保留原稿并可一步撤销', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'chiyo-auto-paper-'))
@@ -40,11 +41,11 @@ test('白底自动提取只预览可用前景，拒绝手绘修补点，保留�
   const white = await sample('white')
   const black = await sample('black')
   await assert.rejects(
-    run(whitePaperMatte(white), store.project.revision, false),
+    run({ input: whitePaperMatte(white), revision: store.project.revision, isSaving: false }),
     /没有提取到可见前景/,
   )
   await assert.rejects(
-    run(whitePaperMatte(black), store.project.revision, false),
+    run({ input: whitePaperMatte(black), revision: store.project.revision, isSaving: false }),
     /没有可分离的白底/,
   )
   const source = await store.importImage(
@@ -65,10 +66,15 @@ test('白底自动提取只预览可用前景，拒绝手绘修补点，保留�
   const revision = store.project.revision
   const target = { pageId: page.id, layerId: layer.id }
   await assert.rejects(
-    run({ ...m, marks: [{ mode: 'erase', x: 0.5, y: 0.4, radius: 0.05 }] }, revision, true, target),
+    run({
+      input: { ...m, marks: [{ mode: 'erase', x: 0.5, y: 0.4, radius: 0.05 }] },
+      revision,
+      isSaving: true,
+      target,
+    }),
     /自动去白底/,
   )
-  const { url } = await run(m, revision, false)
+  const { url } = await run({ input: m, revision, isSaving: false })
   assert.ok(url)
   const raw = await sharp(Buffer.from(url.split(',')[1], 'base64'))
     .ensureAlpha()
@@ -79,7 +85,7 @@ test('白底自动提取只预览可用前景，拒绝手绘修补点，保留�
   assert.equal(store.project.revision, revision)
   assert.equal(store.project.pages[0].layers.length, 2)
   assert.equal(store.project.assets.length, 3)
-  const { assetId } = await run(m, revision, true, target)
+  const { assetId } = await run({ input: m, revision, isSaving: true, target })
   assert.ok(assetId)
   const layers = store.project.pages[0].layers
   assert.equal(layers.length, 3)
@@ -87,7 +93,11 @@ test('白底自动提取只预览可用前景，拒绝手绘修补点，保留�
   assert.equal(layers[2].assetId, assetId)
   assert.equal(layers[1].assetId, source.id)
   assert.deepEqual(store.project.assets.find((a) => a.id === assetId)?.matte?.marks, [])
-  store.execute({ type: 'history.undo' }, store.project.revision, crypto.randomUUID())
+  store.execute({
+    input: { type: 'history.undo' },
+    expectedRevision: store.project.revision,
+    operationId: crypto.randomUUID(),
+  })
   assert.deepEqual(store.project.pages[0].layers, [panel, layer])
   assert.equal(store.project.assets.length, 3)
 })
@@ -125,12 +135,18 @@ test('局部白底提取与素材入库共用一个撤销步骤，重开后仍�
   })
   const page = store.project.pages[0]
   page.layers = [panel, source]
-  const result = await foregroundService(store)(
-    { sourceId: original.id, sourceHash: original.sha256, threshold: 242, gap: 1, marks: [] },
-    store.project.revision,
-    true,
-    { pageId: page.id, layerId: source.id, partial: true },
-  )
+  const result = await foregroundService(store)({
+    input: {
+      sourceId: original.id,
+      sourceHash: original.sha256,
+      threshold: 242,
+      gap: 1,
+      marks: [],
+    },
+    revision: store.project.revision,
+    isSaving: true,
+    target: { pageId: page.id, layerId: source.id, partial: true },
+  })
   const layer = store.project.pages[0].layers[1]
   assert.equal(store.project.pages[0].layers.length, 2)
   assert.equal(layer.assetId, original.id)
@@ -138,7 +154,11 @@ test('局部白底提取与素材入库共用一个撤销步骤，重开后仍�
   assert.equal(layer.breakoutMask?.matteAssetId, result.assetId)
   const archive = join(dir, 'matte.chiyo')
   store.save(archive)
-  store.execute({ type: 'history.undo' }, store.project.revision, crypto.randomUUID())
+  store.execute({
+    input: { type: 'history.undo' },
+    expectedRevision: store.project.revision,
+    operationId: crypto.randomUUID(),
+  })
   assert.deepEqual(store.project.pages[0].layers[1], source)
   assert.deepEqual(
     store.project.assets.map((a) => a.id),
@@ -196,24 +216,23 @@ test('图层归一化圈选随旋转和取景移动；关闭指定边后格外�
   assert.ok(pts.some(([x, y]) => x === 0 && y === 0))
 })
 test('图4合成：互补前后景、透明透线、相邻斜格授权、床底图裁切及对白置顶', async (t) => {
-  const server = await createServer({
-    configFile: false,
-    plugins: [vue()],
-    optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false },
-    appType: 'custom',
-  })
-  t.after(() => server.close())
-  const print = (await server.ssrLoadModule('/src/renderer/src/components/PrintPage.vue')).default
-  const { state } = await server.ssrLoadModule('/src/renderer/src/editor.ts')
+  const server = await createViewServer(t)
+  const print = (await server.ssrLoadModule('/src/renderer/src/view/PrintPage.vue')).default
+  const { editorSession } = await server.ssrLoadModule('/src/renderer/src/service/editor/index.ts')
   const project = createProject()
   const page = project.pages[0]
   page.width = 256
   page.height = 256
   const assets = new Map<string, string>()
-  async function asset(color: string, transparentStrip = false) {
+  const asset = async ({
+    color,
+    isTransparentStrip = false,
+  }: {
+    color: string
+    isTransparentStrip?: boolean
+  }) => {
     const id = crypto.randomUUID()
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="${transparentStrip ? 75 : 100}" height="100" fill="${color}"/></svg>`
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="${isTransparentStrip ? 75 : 100}" height="100" fill="${color}"/></svg>`
     const png = await sharp(Buffer.from(svg)).png().toBuffer()
     assets.set('chiyo://asset/' + id, 'data:image/png;base64,' + png.toString('base64'))
     project.assets.push(
@@ -255,7 +274,7 @@ test('图4合成：互补前后景、透明透线、相邻斜格授权、床底�
     width: 180,
     height: 140,
     parentId: middle.id,
-    assetId: await asset('#00ff00'),
+    assetId: await asset({ color: '#00ff00' }),
   })
   const person = makeLayer('image', {
     x: 50,
@@ -263,7 +282,7 @@ test('图4合成：互补前后景、透明透线、相邻斜格授权、床底�
     width: 100,
     height: 100,
     parentId: middle.id,
-    assetId: await asset('#ff0000'),
+    assetId: await asset({ color: '#ff0000' }),
     opacity: 0.5,
     breakoutMask: {
       polygons: [
@@ -274,7 +293,7 @@ test('图4合成：互补前后景、透明透线、相邻斜格授权、床底�
           [0.2, 1],
         ],
       ],
-      matteAssetId: await asset('#0000ff', true),
+      matteAssetId: await asset({ color: '#0000ff', isTransparentStrip: true }),
       abovePanelIds: [bottom.id],
     },
   })
@@ -288,19 +307,23 @@ test('图4合成：互补前后景、透明透线、相邻斜格授权、床底�
     strokeWidth: 0,
   })
   page.layers = [middle, bed, speech, bottom, person]
-  state.value = { project }
-  async function render() {
+  editorSession.receive({ project })
+  const render = async () => {
     let svg = await renderToString(createSSRApp(print, { page, view: 'final' }))
-    // Vue SSR produces HTML. Restore SVG attribute casing as the browser HTML parser does.
+    // Vue 服务端输出 HTML。补齐作用域标记的空值并恢复 SVG 大小写，与浏览器的 XMLSerializer 一致。
+    svg = svg.replace(/ (data-v-[\da-f]+)(?=\s|\/?>)/g, ' $1=""')
     for (const attr of [
       'maskUnits',
       'filterUnits',
       'tableValues',
       'viewBox',
       'preserveAspectRatio',
-    ])
+    ]) {
       svg = svg.replaceAll(' ' + attr.toLowerCase() + '=', ' ' + attr + '=')
-    for (const [url, data] of assets) svg = svg.replaceAll(url, data)
+    }
+    for (const [url, data] of assets) {
+      svg = svg.replaceAll(url, data)
+    }
     const { data, info } = await sharp(Buffer.from(svg))
       .removeAlpha()
       .raw()
@@ -313,11 +336,11 @@ test('图4合成：互补前后景、透明透线、相邻斜格授权、床底�
   }
   const { svg, pixel } = await render()
   assert.match(svg, /data-pass="foreground"/)
-  assert.deepEqual(pixel(80, 65), [0, 127, 128]) // blue at 50% on bed, no second red image underneath
-  assert.deepEqual(pixel(80, 110), [0, 0, 128]) // figure interrupts black frame
-  assert.deepEqual(pixel(140, 110), [0, 0, 0]) // transparent matte reveals the same frame
-  assert.deepEqual(pixel(103, 111), [255, 255, 0]) // lettering body on top
-  assert.deepEqual(pixel(25, 105), [255, 255, 255]) // bed never leaks into gutter
+  assert.deepEqual(pixel(80, 65), [0, 127, 128]) // 蓝色以半透明覆盖底图，下面不能再叠一层红色。
+  assert.deepEqual(pixel(80, 110), [0, 0, 128]) // 人物越过黑色格框。
+  assert.deepEqual(pixel(140, 110), [0, 0, 0]) // 蒙版透明处仍要露出格框。
+  assert.deepEqual(pixel(103, 111), [255, 255, 0]) // 对白主体压在最上层。
+  assert.deepEqual(pixel(25, 105), [255, 255, 255]) // 底图不能越过格框进入格间留白。
   person.breakoutMask!.abovePanelIds = []
   assert.deepEqual(protectedPanels(person, [middle, bottom]), [bottom])
   assert.deepEqual((await render()).pixel(80, 110), [0, 0, 0])

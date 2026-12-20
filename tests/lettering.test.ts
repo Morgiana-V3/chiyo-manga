@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createProject, makeLayer } from '../src/shared/model'
-import { applyAction } from '../src/shared/actions'
-import { pageLettering, auditDialogue } from '../src/shared/lettering'
-import { parseStory, scriptPages } from '../src/shared/story-layout'
+
+import { createProject, makeLayer } from '@/shared/model'
+import { applyAction } from '@/shared/actions'
+import { pageLettering, auditDialogue } from '@/shared/lettering'
+import { parseStory, scriptPages } from '@/shared/story-layout'
 
 test('成页对白按格和气泡顺序，排除隐藏字与旁白，连体及断行可与引文核对', () => {
   const p = createProject().pages[0]
@@ -40,7 +41,14 @@ test('修改另一页的连体台词保留几何与选页；陈旧文本及锁�
   const project = createProject()
   const shots = parseStory('“你好。”')
   shots[0].lines[0].speaker = '瑞穗'
-  const [p] = scriptPages(shots, project.pages[0], '夜间', 1, 'grid', true)
+  const [p] = scriptPages({
+    shots,
+    paper: project.pages[0],
+    title: '夜间',
+    perPage: 1,
+    layout: 'grid',
+    isRtl: true,
+  })
   project.pages.push(p)
   const l = p.layers.find((l) => l.kind === 'balloon')!
   assert.equal(l.speaker, '瑞穗')
@@ -52,11 +60,11 @@ test('修改另一页的连体台词保留几何与选页；陈旧文本及锁�
     before: { parts: ['你好。', '进来。'], speaker: '瑞穗', order: 1 },
     after: { parts: ['你好。', '进来吧。'], speaker: '满月', order: 2 },
   }
-  const next = applyAction(project, a)
+  const next = applyAction({ input: project, action: a })
   assert.equal(next.activePageId, project.activePageId)
   assert.deepEqual(next.pages[1].layers[1].lobes, [{ ...l.lobes[0], text: '进来吧。' }])
   assert.equal(next.pages[1].layers[1].speaker, '满月')
-  assert.throws(() => applyAction(next, a), /已修改/)
+  assert.throws(() => applyAction({ input: next, action: a }), /已修改/)
   l.locked = true
-  assert.throws(() => applyAction(project, a), /解锁/)
+  assert.throws(() => applyAction({ input: project, action: a }), /解锁/)
 })

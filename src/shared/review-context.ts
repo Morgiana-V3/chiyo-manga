@@ -1,12 +1,22 @@
+/** 提取验收所依赖的页面与邻页内容，判断修改后哪些结论需要重新检查。 */
+import type { Page, Project } from '@/shared/schema/project'
+import { reviewKeys, type ReviewKey } from '@/shared/schema/review'
+
+import { UserIssue } from './outcome'
 import { allBoardItems, storyboardView } from './board'
 import { visiblePrintLayers, orderedLayers } from './layers'
-import { publicationPages, type Page, type Project } from './model'
+import { publicationPages } from './model'
 import { pageSlot } from './page-workspaces'
-import { reviewKeys, type ReviewKey } from './page-review'
 
-export function reviewContext(project: Project, pageId: string) {
+/**
+ * 读取当前页及相关信息供验收使用，页面不存在时给出提示。
+ * @example reviewContext(project, pageId)
+ */
+export const reviewContext = (project: Project, pageId: string) => {
   const page = project.pages.find((p) => p.id === pageId)
-  if (!page) throw new Error('验收构图已不存在')
+  if (!page) {
+    throw new UserIssue('验收构图已不存在')
+  }
   const pages = publicationPages(project)
   const slot = pageSlot(project, pageId)
   const i = pages.findIndex((entry) => entry.page.id === slot?.id)
@@ -18,9 +28,8 @@ export function reviewContext(project: Project, pageId: string) {
   }
 }
 
-// Compare what the reader sees. Moving a board card, editing a prompt, locking
-// a layer, or checking a panel off must not itself invalidate an approval.
-function visual(project: Project, page: Page) {
+// 以读者实际看到的画面判断。移动卡片、更新提示词、锁定图层或勾选检查项本身不会让验收失效。
+const visual = (project: Project, page: Page) => {
   const art: string[] = []
   const dialogue: string[] = []
   for (const layer of orderedLayers(visiblePrintLayers(page))) {
@@ -50,9 +59,9 @@ function visual(project: Project, page: Page) {
   }
 }
 
-function affectedChecks(before: Project, after: Project, edited?: ReadonlySet<string>) {
+const affectedChecks = (before: Project, after: Project, edited?: ReadonlySet<string>) => {
   const cache = new Map<string, { art: boolean; dialogue: boolean }>()
-  function change(a?: Page, b?: Page) {
+  const change = (a?: Page, b?: Page) => {
     if (a?.id !== b?.id) return { art: true, dialogue: true }
     if (!a || !b || (edited && !edited.has(a.id))) return { art: false, dialogue: false }
     const saved = cache.get(a.id)
@@ -76,8 +85,14 @@ function affectedChecks(before: Project, after: Project, edited?: ReadonlySet<st
     const b = reviewContext(after, pageId)
     const current = change(a.current, b.current)
     const neighbors = [change(a.previous, b.previous), change(a.next, b.next)]
-    if (current.art || (before.binding?.direction ?? 'rtl') !== (after.binding?.direction ?? 'rtl'))
-      for (const key of reviewKeys) pending.add(key)
+    if (
+      current.art ||
+      (before.binding?.direction ?? 'rtl') !== (after.binding?.direction ?? 'rtl')
+    ) {
+      for (const key of reviewKeys) {
+        pending.add(key)
+      }
+    }
     if (current.dialogue) {
       pending.add('story')
       pending.add('expression')
@@ -86,24 +101,45 @@ function affectedChecks(before: Project, after: Project, edited?: ReadonlySet<st
       pending.add('space')
       pending.add('character')
     }
-    if (neighbors.some((n) => n.art || n.dialogue)) pending.add('action')
+    if (neighbors.some((n) => n.art || n.dialogue)) {
+      pending.add('action')
+    }
     return pending
   }
 }
 
-export function refreshPageReviews(before: Project, after: Project, edited?: ReadonlySet<string>) {
+/**
+ * 根据编辑前后的工程变化更新相关页面的验收状态。
+ * @example refreshPageReviews(before, after, edited)
+ */
+export const refreshPageReviews = (
+  before: Project,
+  after: Project,
+  edited?: ReadonlySet<string>,
+) => {
   const affected = affectedChecks(before, after, edited)
   for (const item of allBoardItems(after)) {
-    if (item.kind !== 'review') continue
+    if (item.kind !== 'review') {
+      continue
+    }
     const { pageId, checks } = item.review
-    if (!pageId || !checks) continue
-    for (const key of affected(pageId)) if (checks[key]?.status === 'pass') delete checks[key]
+    if (!pageId || !checks) {
+      continue
+    }
+    for (const key of affected(pageId)) {
+      if (checks[key]?.status === 'pass') {
+        delete checks[key]
+      }
+    }
   }
 }
 
-// A merge can combine one person's verdict with someone else's redrawn
-// panel. Keep an approval only if the same reviewer saw the resulting content.
-export function reconcileReviews(local: Project, incoming: Project, merged: Project) {
+// 合并可能把一个人的通过结论与另一个人的重绘组合起来。只有原审阅人看过合并后的实际内容时才保留通过状态。
+/**
+ * 合并本地和磁盘修改后重新核对验收记录。
+ * @example reconcileReviews(local, incoming, merged)
+ */
+export const reconcileReviews = (local: Project, incoming: Project, merged: Project) => {
   const sources = [local, incoming].map((p) => ({
     changed: affectedChecks(p, merged),
     cards: new Map(
@@ -113,13 +149,19 @@ export function reconcileReviews(local: Project, incoming: Project, merged: Proj
     ),
   }))
   for (const item of allBoardItems(merged)) {
-    if (item.kind !== 'review') continue
+    if (item.kind !== 'review') {
+      continue
+    }
     const { pageId, checks } = item.review
-    if (!pageId || !checks) continue
+    if (!pageId || !checks) {
+      continue
+    }
     for (const key of reviewKeys) {
       const vote = checks[key]
-      if (vote?.status !== 'pass') continue
-      const valid = sources.some(({ cards, changed }) => {
+      if (vote?.status !== 'pass') {
+        continue
+      }
+      const isValid = sources.some(({ cards, changed }) => {
         const original = cards.get(item.id)
         const row = original?.checks?.[key]
         return (
@@ -129,7 +171,9 @@ export function reconcileReviews(local: Project, incoming: Project, merged: Proj
           !changed(pageId).has(key)
         )
       })
-      if (!valid) delete checks[key]
+      if (!isValid) {
+        delete checks[key]
+      }
     }
   }
 }

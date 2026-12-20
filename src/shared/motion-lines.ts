@@ -1,25 +1,30 @@
-import type { Layer } from './model'
-import { z } from 'zod'
-const point = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])
-export const motionSchema = z
-  .object({
-    mode: z.enum(['tap', 'slide']),
-    contact: point,
-    end: point,
-    count: z.number().int().min(2).max(16),
-    spread: z.number().min(0.1).max(1.5),
-    gap: z.number().min(0).max(0.75),
-  })
-  .refine(
-    (s) => Math.hypot(s.end[0] - s.contact[0], s.end[1] - s.contact[1]) >= 0.005,
-    '请拉开落点与线尾',
-  )
-export type MotionLines = z.infer<typeof motionSchema>
-export function defaultMotion(): MotionLines {
+/** 根据运动方向和效果参数生成速度线、集中线等漫画特效路径。 */
+import type { MotionLines } from '@/shared/schema/layer-effects'
+import type { Layer } from '@/shared/schema/project'
+
+/**
+ * 生成新建动感线使用的默认参数。
+ * @example defaultMotion()
+ */
+export const defaultMotion = (): MotionLines => {
   return { mode: 'tap', contact: [0.5, 0.55], end: [0.38, 0.33], count: 4, spread: 0.85, gap: 0.22 }
 }
-// Distances and angles are calculated after conversion to page pixels so a wide panel retains the correct fan angle.
-export function motionPath(s: MotionLines, width: number, height: number, weight: number): string {
+// 先换算到纸面像素再计算距离和角度，避免宽画格内的扇形张角失真。
+/**
+ * 根据尺寸、线条粗细与动感线设置生成绘制路径。
+ * @example motionPath({ settings, width, height, weight })
+ */
+export const motionPath = ({
+  settings: s,
+  width,
+  height,
+  weight,
+}: {
+  settings: MotionLines
+  width: number
+  height: number
+  weight: number
+}): string => {
   const x = s.contact[0] * width
   const y = s.contact[1] * height
   const dx = s.end[0] * width - x
@@ -47,13 +52,17 @@ export function motionPath(s: MotionLines, width: number, height: number, weight
   }).join(' ')
 }
 
-// Fixed samples keep redraws, layer previews and print output identical.
-function sample(index: number) {
+// 固定采样位置使重绘、图层预览和印刷效果一致。
+const sample = (index: number) => {
   const value = Math.sin((index + 1) * 127.1) * 43758.5453
   return value - Math.floor(value)
 }
 
-export function lineSettings(layer: Layer) {
+/**
+ * 取得效果线图层实际生效的参数。
+ * @example lineSettings(layer)
+ */
+export const lineSettings = (layer: Layer) => {
   return {
     angle: layer.angle ?? 0,
     density: layer.density ?? (layer.effect === 'focus' ? 50 : 25),
@@ -65,8 +74,8 @@ export function lineSettings(layer: Layer) {
   }
 }
 
-// Intersect an infinite parallel line with each slab of the layer rectangle.
-function lineInterval(origin: number, direction: number, extent: number) {
+// 沿矩形每个坐标区间裁切无限延长的平行线。
+const lineInterval = (origin: number, direction: number, extent: number) => {
   if (Math.abs(direction) < 1e-10) {
     return origin >= 0 && origin <= extent ? [-Infinity, Infinity] : [Infinity, -Infinity]
   }
@@ -75,27 +84,31 @@ function lineInterval(origin: number, direction: number, extent: number) {
   return [Math.min(first, last), Math.max(first, last)]
 }
 
-export function effectLinePath(layer: Layer): string {
+/**
+ * 为效果线图层生成可绘制的路径。
+ * @example effectLinePath(layer)
+ */
+export const effectLinePath = (layer: Layer): string => {
   if (layer.strokeWidth <= 0 || !['speed', 'focus'].includes(layer.effect)) {
     return ''
   }
   const settings = lineSettings(layer)
-  const focus = layer.effect === 'focus'
+  const isFocus = layer.effect === 'focus'
   const paths = []
   for (let index = 0; index < settings.density; index++) {
     const jitter = (sample(index * 3) - 0.5) * settings.variance
     const fraction = (index + 0.5 + jitter * 0.8) / settings.density
-    const angle = focus ? fraction * 2 * Math.PI : (settings.angle * Math.PI) / 180
+    const angle = isFocus ? fraction * 2 * Math.PI : (settings.angle * Math.PI) / 180
     const dx = Math.cos(angle)
     const dy = Math.sin(angle)
     const span = Math.abs(dy) * layer.width + Math.abs(dx) * layer.height
     const offset = (fraction - 0.5) * span
-    const x = focus ? settings.centerX * layer.width : layer.width / 2 - dy * offset
-    const y = focus ? settings.centerY * layer.height : layer.height / 2 + dx * offset
+    const x = isFocus ? settings.centerX * layer.width : layer.width / 2 - dy * offset
+    const y = isFocus ? settings.centerY * layer.height : layer.height / 2 + dx * offset
     const horizontal = lineInterval(x, dx, layer.width)
     const vertical = lineInterval(y, dy, layer.height)
     const far = Math.min(horizontal[1], vertical[1])
-    const inside = focus
+    const inside = isFocus
       ? settings.innerRadius / Math.hypot(dx / layer.width, dy / layer.height)
       : Math.max(horizontal[0], vertical[0])
     const near = inside + (far - inside) * settings.variance * sample(index * 3 + 1) * 0.32
@@ -104,11 +117,11 @@ export function effectLinePath(layer: Layer): string {
     }
     const half = (layer.strokeWidth * (1 + jitter)) / 2
     const tip = half * (1 - settings.taper)
-    const shoulder = (far - near) * settings.taper * (focus ? 0.8 : 0.22)
+    const shoulder = (far - near) * settings.taper * (isFocus ? 0.8 : 0.22)
     const point = (along: number, across: number) =>
       (x + along * dx - across * dy).toFixed(3) + ' ' + (y + along * dy + across * dx).toFixed(3)
-    const endWidth = focus ? half : tip
-    const outerShoulder = focus ? far : far - shoulder
+    const endWidth = isFocus ? half : tip
+    const outerShoulder = isFocus ? far : far - shoulder
     paths.push(
       'M' +
         [
@@ -127,7 +140,11 @@ export function effectLinePath(layer: Layer): string {
   return paths.join(' ')
 }
 
-export function toneTile(layer: Layer) {
+/**
+ * 根据网点形状、半径和间距计算重复单元。
+ * @example toneTile(layer)
+ */
+export const toneTile = (layer: Layer) => {
   const spacing = layer.toneSpacing ?? 10
   const radius =
     layer.toneDensity == null
@@ -135,9 +152,9 @@ export function toneTile(layer: Layer) {
       : spacing * Math.sqrt(layer.toneDensity / Math.PI)
   const center = layer.toneDensity == null ? spacing * 0.3 : spacing / 2
   const density = Math.min(1, Math.PI * (radius / spacing) ** 2)
-  const sand = layer.pattern === 'sand'
-  const size = spacing * (sand ? 4 : 1)
-  const grains = sand
+  const isSand = layer.pattern === 'sand'
+  const size = spacing * (isSand ? 4 : 1)
+  const grains = isSand
     ? Array.from({ length: 64 }, (_, index) => {
         const cell = spacing / 2
         const r = cell * Math.sqrt(density / Math.PI) * (0.72 + 0.5 * sample(index * 3))
@@ -152,7 +169,11 @@ export function toneTile(layer: Layer) {
   return { size, center, radius, lineWidth: spacing * density, grains }
 }
 
-export function toneGradient(layer: Layer) {
+/**
+ * 根据网点图层的角度和渐变设置计算渐变方向。
+ * @example toneGradient(layer)
+ */
+export const toneGradient = (layer: Layer) => {
   const angle = ((layer.gradientAngle ?? 0) * Math.PI) / 180
   const dx = Math.cos(angle)
   const dy = Math.sin(angle)
@@ -166,3 +187,5 @@ export function toneGradient(layer: Layer) {
     end: layer.gradientEnd ?? 0,
   }
 }
+
+export { motionSchema } from '@/shared/schema/layer-effects'

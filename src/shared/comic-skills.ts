@@ -1,3 +1,5 @@
+/** 将漫画知识整理为可引用的技能条目，支持分类、关联阅读、检索和文本导出。 */
+import { UserIssue } from './outcome'
 import { guideById, guideFile } from './comic-guides'
 import notes from './comic-notes.generated.json'
 import { comicTopics, type ComicCategory } from './comic-topics'
@@ -6,15 +8,25 @@ import { techniqueById, techniqueSources } from './storyboard-techniques'
 import { techniqueArt } from './technique-art'
 
 export type ComicSkill = {
+  /** 漫画技能的唯一标识。 */
   id: string
+  /** 资料库内展示的技能名称。 */
   name: string
+  /** 技能所属分类。 */
   category: ComicCategory
+  /** 与制作问题对应的主题。 */
   topic: string
+  /** 区分笔记、对比和示例等资料类型。 */
   kind: 'note' | 'comparison' | 'example'
+  /** 列表中的内容摘要。 */
   summary: string
+  /** 技能阅读正文。 */
   body: string
+  /** 按词检索时使用的补充信息。 */
   keywords: string
+  /** 预览图地址，未配置时不展示图片。 */
   thumbnail?: string
+  /** 关联条目的标识，空数组表示无关联。 */
   related: readonly string[]
 }
 
@@ -93,7 +105,7 @@ const readingLinks: Record<string, [string, ...string[]]> = {
   ],
 }
 
-function buildSkill(id: string, category: ComicCategory, topic: string): ComicSkill {
+const buildSkill = (id: string, category: ComicCategory, topic: string): ComicSkill => {
   const base = { id, category, topic }
   const guide = guideById.get(id)
   if (guide) {
@@ -139,7 +151,9 @@ function buildSkill(id: string, category: ComicCategory, topic: string): ComicSk
   }
 
   const source = notes[id as keyof typeof notes]
-  if (!source) throw new Error('漫画技巧目录中没有对应资料 ' + id)
+  if (!source) {
+    throw new UserIssue('漫画技巧目录中没有对应资料 ' + id)
+  }
   const [heading, summary, ...sections] = source.split('\n\n')
   const [keywords = '', ...related] = readingLinks[id] ?? []
   return {
@@ -164,8 +178,12 @@ export const comicCategories = comicTopics.map(({ name, description, topics }) =
   topics: topics.map((topic) => topic.name),
 }))
 
-// Keep one canonical placement even if an example illustrates several lessons.
-export function relatedSkills(item: ComicSkill) {
+// 一个案例可用于讲解多项技法，但只保留一个主归类。
+/**
+ * 查找与当前资料关联的漫画技能。
+ * @example relatedSkills(item)
+ */
+export const relatedSkills = (item: ComicSkill) => {
   const ids = new Set([
     ...item.related,
     ...comicSkills.filter((entry) => entry.related.includes(item.id)).map((entry) => entry.id),
@@ -173,7 +191,11 @@ export function relatedSkills(item: ComicSkill) {
   return [...ids].flatMap((id) => skillById.get(id) ?? [])
 }
 
-export function skillKeywords(entry: ComicSkill) {
+/**
+ * 整理技能的可搜索关键词。
+ * @example skillKeywords(entry)
+ */
+export const skillKeywords = (entry: ComicSkill) => {
   const synonyms = entry.topic === '拟声与音量' ? '拟声词 拟声字 音效字' : ''
   return [entry.id, entry.category, entry.topic, synonyms, entry.summary, entry.keywords].join(' ')
 }
@@ -185,31 +207,46 @@ const searchIndex = comicSkills.map((entry) => ({
   body: entry.body.toLowerCase(),
 }))
 
-export function findComicSkills(query = '', category = '', topic = '') {
+/**
+ * 根据检索词、分类和主题筛选漫画技能。
+ * @example findComicSkills(query, category, topic)
+ */
+export const findComicSkills = (query = '', category = '', topic = '') => {
   const text = query.toLowerCase().trim()
   const terms = text.split(/\s+/u).filter(Boolean)
-  const exactId = skillById.has(text)
+  const isExactId = skillById.has(text)
   const hits: { entry: ComicSkill; score: number }[] = []
   for (const { entry, name, terms: metadata, body } of searchIndex) {
-    if ((category && entry.category !== category) || (topic && entry.topic !== topic)) continue
-    if (exactId && entry.id !== text) continue
+    if ((category && entry.category !== category) || (topic && entry.topic !== topic)) {
+      continue
+    }
+    if (isExactId && entry.id !== text) {
+      continue
+    }
     let score = name === text ? 10 : 0
     for (const word of terms) {
-      if (name.includes(word)) score += 4
-      else if (metadata.includes(word)) score += 2
-      else if (!body.includes(word)) {
+      if (name.includes(word)) {
+        score += 4
+      } else if (metadata.includes(word)) {
+        score += 2
+      } else if (!body.includes(word)) {
         score = -1
         break
       }
     }
-    if (score >= 0) hits.push({ entry, score })
+    if (score >= 0) {
+      hits.push({ entry, score })
+    }
   }
   return hits.sort((a, b) => b.score - a.score).map(({ entry }) => entry)
 }
 
-// Images stay interactive in the reader. Their text equivalents travel with a
-// copied article or a read-only AI query, even on hosts without the artwork.
-export function skillMarkdown(entry: ComicSkill) {
+// 阅读器中的插图支持交互。复制文章或提供给只读助手时一起附上文字说明，方便没有原图的环境使用。
+/**
+ * 将漫画技能条目转换为 Markdown 阅读内容。
+ * @example skillMarkdown(entry)
+ */
+export const skillMarkdown = (entry: ComicSkill) => {
   const parts = ['# ' + entry.name, entry.summary, entry.body]
   const guide = guideById.get(entry.id)
   if (guide) {
@@ -224,10 +261,13 @@ export function skillMarkdown(entry: ComicSkill) {
   const technique = techniqueById.get(entry.id)
   if (technique) {
     const art = techniqueArt[entry.id]
-    if (art) parts.push('## 图例', art.caption)
-    for (const variant of art?.compare?.variants ?? [])
+    if (art) {
+      parts.push('## 图例', art.caption)
+    }
+    for (const variant of art?.compare?.variants ?? []) {
       parts.push('**' + variant.label + '**　' + variant.note)
-    if (technique.sources.length)
+    }
+    if (technique.sources.length) {
       parts.push(
         '## 参考来源',
         technique.sources
@@ -237,6 +277,7 @@ export function skillMarkdown(entry: ComicSkill) {
           })
           .join('\n'),
       )
+    }
   }
   return parts.join('\n\n')
 }

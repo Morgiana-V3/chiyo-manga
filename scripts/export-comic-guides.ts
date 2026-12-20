@@ -1,18 +1,21 @@
-import { libraryOutput } from './library-output'
+/** 把资料库的漫画教程和例图打包成可离线阅读的独立文档。 */
 import { createHash } from 'node:crypto'
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { comicGuides, guideFile, guideGroups, type ComicGuide } from '../src/shared/comic-guides'
 
-import { commonGuides, guideStages } from '../src/shared/library-curation'
+import { comicGuides, guideFile, guideGroups, type ComicGuide } from '@/shared/comic-guides'
+import { commonGuides, guideStages } from '@/shared/library-curation'
 
-// Use the same records and image files as the library. The exported file travels
-// on its own. It never reads the user's current manuscript or contacts the AI.
+import { libraryOutput } from './library-output'
+
+// 独立文件只打包资料库记录和示例图，避免读取作者的当前工程或调用 AI 服务。
 const output = libraryOutput
 const destination = join(output, '漫画制作指南.html')
 const template = readFileSync(join('scripts', 'comic-guides.html'), 'utf8').replaceAll('\r\n', '\n')
 const program = template.match(/<script>([\s\S]+?)<\/script>/u)?.[1]
-if (!program) throw new Error('找不到离线指南脚本')
+if (!program) {
+  throw new Error('找不到离线指南脚本')
+}
 const html = (text: string) =>
   text
     .replaceAll('&', '&amp;')
@@ -20,8 +23,10 @@ const html = (text: string) =>
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
 const entries = guideGroups.flatMap((g) => comicGuides.filter((c) => c.group === g))
-if (entries.length !== comicGuides.length) throw new Error('存在未分类的制作指南')
-function picture(guide: ComicGuide, stage: 'before' | 'after') {
+if (entries.length !== comicGuides.length) {
+  throw new Error('存在未分类的制作指南')
+}
+const picture = (guide: ComicGuide, stage: 'before' | 'after') => {
   const label = stage === 'before' ? '修改前' : '修改后'
   const data = readFileSync(
     join('src', 'renderer', 'public', 'reference', guideFile(guide, stage)),
@@ -29,9 +34,11 @@ function picture(guide: ComicGuide, stage: 'before' | 'after') {
   return `<figure><button type="button" class="zoom" aria-label="${html(guide.name)}，放大${label}"><img loading="lazy" width="1040" height="676" alt="${html(guide[stage])}" src="data:image/webp;base64,${data}"></button>
  <figcaption><b>${label}</b>${html(guide[stage])}</figcaption></figure>`
 }
-function article(g: ComicGuide, i: number) {
+const article = (g: ComicGuide, i: number) => {
   const stage = Object.keys(guideStages).find((key) => guideStages[key].includes(g.id))
-  if (!stage) throw new Error('指南缺少检查环节 ' + g.id)
+  if (!stage) {
+    throw new Error('指南缺少检查环节 ' + g.id)
+  }
   const tags = [g.id, g.keywords, stage].join(' ')
   const audit = g.review + ' 先说明能从原稿看到什么，给出页码和格位。看不清的地方请标明。'
   return `<article id="${html(g.id)}" data-group="${html(g.group)}" data-stage-name="${html(stage)}" data-tags="${html(tags)}">

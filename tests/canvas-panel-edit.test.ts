@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { applyAction } from '../src/shared/actions'
-import { canvasPanelSource } from '../src/shared/canvas-panel'
-import type { PanelEdit } from '../src/shared/draft-schema'
-import {
-  assetSchema,
-  createProject,
-  makeLayer,
-  type Layer,
-  type Project,
-} from '../src/shared/model'
 
-function candidate(project: Project, panel: Layer, sourceHash = 'a'.repeat(64)) {
+import { applyAction } from '@/shared/actions'
+import { canvasPanelSource } from '@/shared/canvas-panel'
+import type { PanelEdit } from '@/shared/draft-schema'
+import { assetSchema, createProject, makeLayer, type Layer, type Project } from '@/shared/model'
+
+const candidate = (project: Project, panel: Layer, sourceHash = 'a'.repeat(64)) => {
   const page = project.pages[0]
   const request: PanelEdit = {
     source: 'canvas',
@@ -69,7 +64,7 @@ test('手绘墨稿可含草稿笔画；裁切保留旋转斜格，排除邻格�
   const { action } = candidate(p, frame)
   text.text = '重新排字'
   other.name = '另一个画格'
-  const adopted = applyAction(p, action)
+  const adopted = applyAction({ input: p, action })
   const layers = adopted.pages[0].layers
   const overlay = layers.find((l) => l.assetId === action.assetId)!
   assert.deepEqual(
@@ -81,9 +76,9 @@ test('手绘墨稿可含草稿笔画；裁切保留旋转斜格，排除邻格�
     page.layers,
   )
   assert.ok(layers.indexOf(overlay) < layers.findIndex((l) => l.id === text.id))
-  assert.throws(() => applyAction(adopted, action), /已改变/)
+  assert.throws(() => applyAction({ input: adopted, action }), /已改变/)
   sketch.points.push([10, 10])
-  assert.throws(() => applyAction(p, action), /已改变/)
+  assert.throws(() => applyAction({ input: p, action }), /已改变/)
 })
 
 test('外部扫描稿上框选时保留锁定原稿和已有文字，拒绝不安全层序及失效框线', () => {
@@ -108,16 +103,16 @@ test('外部扫描稿上框选时保留锁定原稿和已有文字，拒绝不�
   const panel = makeLayer('panel', { opacity: 0, strokeWidth: 0, width: 240, height: 380 })
   page.layers = [scan, lettering, panel]
   const { action } = candidate(p, panel)
-  const result = applyAction(p, action)
+  const result = applyAction({ input: p, action })
   const [original, overlay, text, frame] = result.pages[0].layers
   assert.deepEqual([original, text, frame], page.layers)
   assert.equal(overlay.parentId, panel.id)
   assert.equal(overlay.assetId, action.assetId)
   panel.x++
-  assert.throws(() => applyAction(p, action), /已改变/)
+  assert.throws(() => applyAction({ input: p, action }), /已改变/)
   panel.x--
   panel.locked = true
-  assert.throws(() => applyAction(p, action), /锁定/)
+  assert.throws(() => applyAction({ input: p, action }), /锁定/)
   panel.locked = false
   page.layers.push(makeLayer('stroke', { parentId: panel.id }))
   assert.throws(() => canvasPanelSource(page, panel), /墨稿上方/)

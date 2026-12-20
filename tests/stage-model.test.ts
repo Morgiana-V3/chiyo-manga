@@ -5,22 +5,23 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import sharp from 'sharp'
-import { preparePayload } from '../src/main/nai-v5'
-import { projectArchiveSource, readProjectArchive } from '../src/main/project-archive'
-import { adjustLens } from '../src/main/scene-operations'
-import { applyAction } from '../src/shared/actions'
-import { allBoardItems, naiV5RecipeSchema, resolveBlocking } from '../src/shared/board'
-import { cameraComposition } from '../src/shared/camera-composition'
-import { renderStudio, studioLabels } from '../src/shared/camera-render'
+
+import { naiV5Service } from '@/main/module/generation'
+import { projectArchiveSource, readProjectArchive } from '@/main/module/project'
+import { sceneService } from '@/main/module/canvas'
+import { applyAction } from '@/shared/actions'
+import { allBoardItems, naiV5RecipeSchema, resolveBlocking } from '@/shared/board'
+import { cameraComposition } from '@/shared/camera-composition'
+import { renderStudio, studioLabels } from '@/shared/camera-render'
 import {
   cameraSetup,
   cameraView,
   initialLens,
   toggleFixedLens,
   type CameraScene,
-} from '../src/shared/camera-stage'
-import { createProject, actionSchema } from '../src/shared/model'
-import { importStageGlb } from '../src/shared/stage-glb'
+} from '@/shared/camera-stage'
+import { createProject, actionSchema } from '@/shared/model'
+import { importStageGlb } from '@/shared/stage-glb'
 import {
   bindStage,
   packStage,
@@ -28,12 +29,11 @@ import {
   resolvedModel,
   stageSurface,
   unpackStage,
-} from '../src/shared/stage-model'
-import { sectionHeight, stageFootprint, stageShots, stageStart } from '../src/shared/stage-shots'
+} from '@/shared/stage-model'
+import { sectionHeight, stageFootprint, stageShots, stageStart } from '@/shared/stage-shots'
 
-// A strided triangle instanced below a translated parent. The second scene
-// is deliberately not part of the default export.
-function triangle(overrides: Record<string, unknown> = {}) {
+// 带步长的三角形实例挂在已平移的父节点下。第二个场景特意排除在默认导出之外。
+const triangle = (overrides: Record<string, unknown> = {}) => {
   const bin = Buffer.alloc(52)
   ;[0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0].forEach((n, i) => bin.writeFloatLE(n, i * 4))
   bin.set([0, 1, 2], 48)
@@ -102,7 +102,7 @@ const model = packStage(
   [-1, 0, 1, 1, 0, 1, 1, 2.4, 1, -1, 2.4, 1],
   [0, 1, 2, 0, 2, 3],
 )
-function wall(): CameraScene {
+const wall = (): CameraScene => {
   return bindStage(
     {
       ...cameraSetup('single'),
@@ -162,17 +162,17 @@ test('站位图上的取景截面与实际透视投影一致，支持偏移、�
         const x = i / 20
         const y = j / 20
         const projected = view.project([(x - 0.5) * 10, sectionHeight, (y - 0.5) * 10])
-        const inFrame =
+        const isInFrame =
           !!projected &&
           projected.x >= 0 &&
           projected.x <= 1 &&
           projected.y >= 0 &&
           projected.y <= 1
-        const inPolygon = points.every(([u, v], index) => {
+        const isInPolygon = points.every(([u, v], index) => {
           const [s, t] = points[(index + 1) % points.length]
           return (s - u) * (y - v) - (t - v) * (x - u) >= -1e-9
         })
-        assert.equal(inPolygon, inFrame)
+        assert.equal(isInPolygon, isInFrame)
       }
     }
   }
@@ -187,7 +187,7 @@ test('锁定采用绝对方位，解除锁定后站位方向仍正确', () => {
   const locked = { ...scene, lens: toggleFixedLens(scene) }
   assert.deepEqual(cameraView(scene).eye, cameraView(locked).eye)
   assert.equal(cameraView(scene).yaw, cameraView(locked).yaw)
-  const changed = adjustLens(locked, { lens: { fixed: null } })
+  const changed = sceneService.adjustLens(locked, { lens: { fixed: null } })
   assert.equal(changed.fixed, undefined)
   assert.equal(changed.yaw, 8)
 })
@@ -195,7 +195,7 @@ test('锁定采用绝对方位，解除锁定后站位方向仍正确', () => {
 test('跨画布复用后机位和站位独立，删除来源后固定镜头，归档仅保留一份模型', async (t) => {
   let project = createProject('灰模试拍')
   const apply = (a: unknown) => {
-    project = applyAction(project, actionSchema.parse(a))
+    project = applyAction({ input: project, action: actionSchema.parse(a) })
   }
   apply({ type: 'board.scene.add', model })
   assert.throws(() => apply({ type: 'board.scene.add', model }), /已经/)
@@ -272,21 +272,39 @@ test('V5 默认不附灰模底图，显式启用后等比适配，拒绝错幅�
   const options = { strength: 0.64 }
   const sources = { references: [] }
   const recipe = naiV5RecipeSchema.parse({ width: 1344, height: 768 })
-  const normal = await preparePayload(recipe, sources, scene)
+  const normal = await naiV5Service.preparePayload({ recipe, sources, blocking: scene })
   assert.equal(normal.action, 'generate')
   assert.equal(normal.parameters.image, undefined)
-  const guided = await preparePayload(recipe, sources, scene, options)
+  const guided = await naiV5Service.preparePayload({
+    recipe,
+    sources,
+    blocking: scene,
+    sceneGuide: options,
+  })
   assert.equal(guided.action, 'img2img')
   assert.equal(guided.parameters.strength, options.strength)
   const meta = await sharp(Buffer.from(guided.parameters.image!, 'base64')).metadata()
   assert.deepEqual([meta.format, meta.width, meta.height], ['png', 1344, 768])
   await assert.rejects(
-    preparePayload({ ...recipe, width: 768, height: 1344 }, sources, scene, options),
+    naiV5Service.preparePayload({
+      recipe: { ...recipe, width: 768, height: 1344 },
+      sources,
+      blocking: scene,
+      sceneGuide: options,
+    }),
     /画幅/,
   )
   await assert.rejects(
-    preparePayload(recipe, { ...sources, base: { path: Buffer.alloc(0) } }, scene, options),
+    naiV5Service.preparePayload({
+      recipe,
+      sources: { ...sources, base: { path: Buffer.alloc(0) } },
+      blocking: scene,
+      sceneGuide: options,
+    }),
     /底图/,
   )
-  await assert.rejects(preparePayload(recipe, sources, undefined, options), /连接/)
+  await assert.rejects(
+    naiV5Service.preparePayload({ recipe, sources, blocking: undefined, sceneGuide: options }),
+    /连接/,
+  )
 })

@@ -1,25 +1,26 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createProject, makeLayer, publicationPages } from '../src/shared/model'
-import { blankBookPage, manuscriptRange } from '../src/shared/book-spreads'
-import { checkManuscript } from '../src/shared/book-checks'
-import { defaultPrintSettings, pressGeometry } from '../src/shared/print-edition'
-import { glyphFootprint } from '../src/shared/preflight'
-import { lineSnapshot, storyAnchor } from '../src/shared/story-links'
-import { layoutText } from '../src/shared/text-layout'
+
+import { createProject, makeLayer, publicationPages } from '@/shared/model'
+import { blankBookPage, manuscriptRange } from '@/shared/book-spreads'
+import { checkManuscript } from '@/shared/book-checks'
+import { defaultPrintSettings, pressGeometry } from '@/shared/print-edition'
+import { glyphFootprint } from '@/shared/preflight'
+import { lineSnapshot, storyAnchor } from '@/shared/story-links'
+import { layoutText } from '@/shared/text-layout'
 
 test('出稿页码按实际书页换算，范围两端落在跨页中均保留完整原稿', () => {
   const project = createProject()
   const p = project.pages[0]
   project.pages.push(
-    { ...blankBookPage(p, 2, false), adopted: false },
-    blankBookPage(p, 2, true),
-    blankBookPage(p, 4, false),
-    blankBookPage(p, 5, true),
+    { ...blankBookPage({ paper: p, start: 2, isSpread: false }), adopted: false },
+    blankBookPage({ paper: p, start: 2, isSpread: true }),
+    blankBookPage({ paper: p, start: 4, isSpread: false }),
+    blankBookPage({ paper: p, start: 5, isSpread: true }),
   )
   const list = publicationPages(project)
   assert.equal(list.length, 4)
-  for (const [first, last, a, b, label, expanded] of [
+  for (const [first, last, a, b, label, isExpanded] of [
     [1, 6, 1, 4, 'P1–P6', false],
     [3, 3, 2, 2, 'P2–P3', true],
     [4, 4, 3, 3, 'P4', false],
@@ -29,7 +30,7 @@ test('出稿页码按实际书页换算，范围两端落在跨页中均保留�
     const range = manuscriptRange(list, first, last)!
     assert.deepEqual(
       [range.first, range.last, range.label, range.expanded],
-      [a, b, label, expanded],
+      [a, b, label, isExpanded],
     )
     assert.deepEqual(range.sheets, list.slice(a - 1, b))
   }
@@ -39,15 +40,18 @@ test('出稿页码按实际书页换算，范围两端落在跨页中均保留�
     [2.5, 3],
     [4, 2],
     [NaN, 6],
-  ])
+  ]) {
     assert.equal(manuscriptRange(list, first, last), undefined)
-  project.pages = Array.from({ length: 100 }, (_, i) => blankBookPage(p, 2 * i + 1, true))
+  }
+  project.pages = Array.from({ length: 100 }, (_, i) =>
+    blankBookPage({ paper: p, start: 2 * i + 1, isSpread: true }),
+  )
   assert.equal(manuscriptRange(publicationPages(project), 200, 200)?.first, 100)
 })
 
 test('统一净裁仅在跨页加倍选项开启时扩宽，出血与裁切标记保持真实尺寸', () => {
   const base = createProject().pages[0]
-  const wide = { ...blankBookPage(base, 1, true), ink: null }
+  const wide = { ...blankBookPage({ paper: base, start: 1, isSpread: true }), ink: null }
   const options = {
     ...defaultPrintSettings,
     paper: 'uniform' as const,
@@ -68,9 +72,12 @@ test('统一净裁仅在跨页加倍选项开启时扩宽，出血与裁切标�
 test('预检区分格框遮字、纸边、净裁、空白段及隐藏图层，按所选书页返回实际页码', () => {
   const project = createProject()
   const first = project.pages[0]
-  const spread = blankBookPage(first, 2, true)
-  const page = blankBookPage(first, 4, false)
-  project.pages.push(spread, page, { ...blankBookPage(first, 5, false), adopted: false })
+  const spread = blankBookPage({ paper: first, start: 2, isSpread: true })
+  const page = blankBookPage({ paper: first, start: 4, isSpread: false })
+  project.pages.push(spread, page, {
+    ...blankBookPage({ paper: first, start: 5, isSpread: false }),
+    adopted: false,
+  })
   const panel = makeLayer('panel', { x: 100, y: 100, width: 400, height: 300 })
   const clipped = makeLayer('text', {
     text: '裁字',
@@ -88,7 +95,12 @@ test('预检区分格框遮字、纸边、净裁、空白段及隐藏图层，�
   page.layers = [panel, clipped, outside, trim, empty, hidden, correct]
   const selected = new Set([page.id])
   const geometry = pressGeometry({ ...page, ink: null }, { ...defaultPrintSettings, bleed: 3 })
-  const alerts = checkManuscript(project, layoutText, selected, new Map([[page.id, geometry]]))
+  const alerts = checkManuscript({
+    project,
+    layout: layoutText,
+    included: selected,
+    press: new Map([[page.id, geometry]]),
+  })
   assert.ok(alerts.every((entry) => entry.folio === 'P4' && entry.pageId === page.id))
   const warnings = alerts.filter(({ group }) => group === '文字')
   assert.deepEqual(
@@ -101,11 +113,11 @@ test('预检区分格框遮字、纸边、净裁、空白段及隐藏图层，�
   assert.match(warnings[3].label, /填写/u)
   clipped.breakout = true
   assert.ok(
-    !checkManuscript(project).some(
+    !checkManuscript({ project }).some(
       (i) => i.group === '文字' && [trim.id, clipped.id].includes(i.layerId ?? ''),
     ),
   )
-  assert.ok(checkManuscript(project).some((i) => i.group === '出稿' && i.folio === 'P2–P3'))
+  assert.ok(checkManuscript({ project }).some((i) => i.group === '出稿' && i.folio === 'P2–P3'))
 })
 
 test('竖排文字裁切预检使用编辑器的居中基线而非固定顶边', () => {
@@ -119,7 +131,7 @@ test('竖排文字裁切预检使用编辑器的居中基线而非固定顶边',
     balloonStyle: 'borderless',
     text: '晚安',
   })
-  const top = layoutText(layer).columnTop
+  const top = layoutText({ layer }).columnTop
   assert.ok(top > 80)
   const [first] = glyphFootprint(layer, layoutText)
   const start = Math.min(...first[0].map(([, y]) => y))
@@ -129,14 +141,14 @@ test('竖排文字裁切预检使用编辑器的居中基线而非固定顶边',
 test('分批上页遗漏的剧本只提示一次，手工排字按正稿中的实际出现次数抵扣', () => {
   const project = createProject()
   const page = project.pages[0]
-  const spread = blankBookPage(page, 2, true)
+  const spread = blankBookPage({ paper: page, start: 2, isSpread: true })
   project.pages.push(spread)
   spread.story = '悠：等一下。\n千代：回来吧。\n千代：回来吧。'
   const first = makeLayer('balloon', { text: '等一下。', speaker: '悠' })
   const other = makeLayer('text', { text: '回来\n吧。', visible: false })
   spread.layers = [first, other]
   const alerts = (included?: Set<string>) =>
-    checkManuscript(project, layoutText, included).filter((i) => i.group === '剧本')
+    checkManuscript({ project, layout: layoutText, included }).filter((i) => i.group === '剧本')
   assert.deepEqual(alerts(), [])
   spread.storyLinks = [
     {

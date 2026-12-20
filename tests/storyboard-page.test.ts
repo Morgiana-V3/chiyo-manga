@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createProject, makeLayer, pageSchema } from '../src/shared/model'
-import { newStoryboardPage, withoutStoryboardText } from '../src/shared/storyboard-page'
+
+import { createProject, makeLayer, pageSchema } from '@/shared/model'
+import { newStoryboardPage, withoutStoryboardText } from '@/shared/storyboard-page'
 
 test('复制格框为分镜稿保留异形和读序，排除原稿、已隐藏格和锁定状态', () => {
   const source = createProject().pages[0]

@@ -1,12 +1,16 @@
-import type { GenerationSubject } from './model'
+/** 根据各角色的参考锚点和位置描述组装图像生成使用的独立角色提示。 */
+import type { GenerationSubject } from '@/shared/schema/project'
 
-// The V5 coordinate switch applies to the whole shot. Once any actor is placed,
-// every other actor also needs a center, even if the user left them on Auto.
-export function subjectCenter(
+// V5 坐标开关作用于整张画面。只要有人物指定位置，其余自动定位的角色也要提供中心点。
+/**
+ * 取得角色中心位置，未指定时根据角色序号和总数排布。
+ * @example subjectCenter(subject, index, count)
+ */
+export const subjectCenter = (
   subject: Pick<GenerationSubject, 'center' | 'position'>,
   index: number,
   count: number,
-): [number, number] {
+): [number, number] => {
   if (subject.center) return subject.center
   if (subject.position) {
     const [column, row] = subject.position
@@ -16,16 +20,20 @@ export function subjectCenter(
   return [(col * 2 + 1) / 10, 0.5]
 }
 
-export function subjectCaptions(subjects: GenerationSubject[] = []) {
-  const useCoords = subjects.some((subject) => !!subject.position || !!subject.center)
+/**
+ * 将多位角色的描述整理为分角色提示词。
+ * @example subjectCaptions(subjects)
+ */
+export const subjectCaptions = (subjects: GenerationSubject[] = []) => {
+  const hasCoordinates = subjects.some((subject) => !!subject.position || !!subject.center)
   const centers = subjects.map((subject, index) => {
     const [x, y] = subjectCenter(subject, index, subjects.length)
     return { x, y }
   })
-  function positive(subject: GenerationSubject) {
+  const positive = (subject: GenerationSubject) => {
     const action = subject.action?.trim()
     if (!action) return subject.prompt
-    // A trailing Text: block belongs to the speaker and must stay at the end.
+    // 末尾的 Text 文本块属于对应说话人，必须保留在最后。
     const marker = /(?:^|[,|.!?。！？\n])\s*(?=Text:(?!:))/i.exec(subject.prompt)
     if (!marker) return [subject.prompt, action].join(', ')
     const at = marker.index + marker[0].length
@@ -37,5 +45,5 @@ export function subjectCaptions(subjects: GenerationSubject[] = []) {
       char_caption: field === 'prompt' ? positive(subject) : subject.negative,
       centers: [centers[index]],
     }))
-  return { useCoords, positive: captions('prompt'), negative: captions('negative') }
+  return { useCoords: hasCoordinates, positive: captions('prompt'), negative: captions('negative') }
 }

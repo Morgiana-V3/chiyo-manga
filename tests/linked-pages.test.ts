@@ -2,18 +2,21 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import sharp from 'sharp'
-import { linkedPageSequences } from '../src/shared/linked-pages'
-import type { Portal } from '../src/shared/board-portals'
-import { createProject, type Page, type Project, validateProject } from '../src/shared/model'
-import { duplicateVariant } from '../src/shared/page-variants'
-import { reviewImages } from '../src/main/review-inspection'
 
-function example() {
+import { linkedPageSequences } from '@/shared/linked-pages'
+import type { Portal } from '@/shared/board-portals'
+import { createProject, type Page, type Project, validateProject } from '@/shared/model'
+import { duplicateVariant } from '@/shared/page-variants'
+import { reviewImages } from '@/main/module/canvas'
+
+const example = () => {
   const book = createProject()
   const originals = [book.pages[0], createProject().pages[0], createProject().pages[0]]
   originals[0].spread = true
   book.pages = [...originals]
-  const versions = originals.map((page) => duplicateVariant(book, page, randomUUID()))
+  const versions = originals.map((page) =>
+    duplicateVariant({ project: book, source: page, newPageId: randomUUID() }),
+  )
   const size = { x: 16, y: 52, width: 220, height: 330, z: 1 }
   const card = (page: Page) => ({
     ...size,
@@ -103,12 +106,19 @@ test('验收默认看相邻正稿，指定连读才看相邻备选。联动失�
     .png()
     .toBuffer()
   const render = async () => 'data:image/png;base64,' + png.toString('base64')
-  const regular = await reviewImages(book, center, undefined, render)
+  const regular = await reviewImages({ project: book, item: center, boardId: undefined, render })
   assert.deepEqual(
     regular.map((r) => r.meta.pageId),
     ids([originals[0], versions[1], originals[2]]),
   )
-  const linked = await reviewImages(book, sheet, undefined, render, 500, true)
+  const linked = await reviewImages({
+    project: book,
+    item: sheet,
+    boardId: undefined,
+    render,
+    edge: 500,
+    isLinked: true,
+  })
   assert.deepEqual(
     linked.map((r) => r.meta.pageId),
     ids(versions),
@@ -119,5 +129,15 @@ test('验收默认看相邻正稿，指定连读才看相邻备选。联动失�
   )
   assert.deepEqual(book, before)
   previous.link.target = {}
-  await assert.rejects(reviewImages(book, sheet, undefined, render, 500, true), /无法确定连读版本/)
+  await assert.rejects(
+    reviewImages({
+      project: book,
+      item: sheet,
+      boardId: undefined,
+      render,
+      edge: 500,
+      isLinked: true,
+    }),
+    /无法确定连读版本/,
+  )
 })

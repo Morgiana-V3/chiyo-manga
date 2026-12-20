@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applyAction } from '../src/shared/actions'
-import { actionSchema, createProject, makeLayer, publicationPages } from '../src/shared/model'
-import { layoutText } from '../src/shared/text-layout'
+
+import { applyAction } from '@/shared/actions'
+import { actionSchema, createProject, makeLayer, publicationPages } from '@/shared/model'
+import { layoutText } from '@/shared/text-layout'
 import {
   proofEdit,
   proofFit,
@@ -10,15 +11,10 @@ import {
   proofRows,
   replacementEdit,
   reviewConflicts,
-} from '../src/renderer/src/lettering-review'
-import {
-  letteringDrafts,
-  resetReview,
-  review,
-  updateReview,
-} from '../src/renderer/src/lettering-session'
+} from '@/renderer/src/service/lettering-review'
+import { letteringSession, letteringDrafts, review } from '@/renderer/src/store/lettering-session'
 
-function manuscript() {
+const manuscript = () => {
   const project = createProject()
   const first = project.pages[0]
   const balloon = makeLayer('balloon', {
@@ -70,7 +66,7 @@ test('校对页码遵循正式跨页，识别重复读序和空行，预览与�
   assert.equal(preview.lobes?.[1].text, '先说')
   assert.equal(preview.text, '再说')
   assert.equal(preview.lobes?.[0].text, '第三句')
-  const after = applyAction(project, edit)
+  const after = applyAction({ input: project, action: edit })
   assert.deepEqual(after.pages[0].layers[0], preview)
   const long = proofLayer(balloon, { ...edit.after, parts: ['多'.repeat(2000), '再说', '第三句'] })
   assert.equal(proofFit(long, layoutText).overflow, true)
@@ -81,20 +77,23 @@ test('替换只处理可编辑正文，保留草稿中的说话人及读序，�
   const edit = proofEdit(rows[0])
   edit.after.speaker = '说话人夜车'
   edit.after.order = 3
-  const result = replacementEdit(rows[0], '夜车', '列车', edit)
+  const result = replacementEdit({ row: rows[0], term: '夜车', value: '列车', draft: edit })
   assert.ok(result && !result.invalid)
   assert.equal(result.count, 3)
   assert.equal(result.edit.after.speaker, '说话人夜车')
   assert.deepEqual(result.edit.after.parts, ['看！', '列车，列车。', '还有列车吗？'])
   assert.deepEqual(edit.after.parts, rows[0].parts)
-  assert.equal(replacementEdit(rows[2], '夜车', '列车'), undefined)
-  assert.equal(replacementEdit(rows[0], '夜车', '字'.repeat(7000))?.invalid, true)
-  assert.equal(replacementEdit(rows[0], '夜车', '夜车'), undefined)
-  assert.equal(replacementEdit(rows[0], '', '车'), undefined)
-  const next = applyAction(
-    project,
-    actionSchema.parse({ type: 'lettering.batch', edits: [result.edit] }),
+  assert.equal(replacementEdit({ row: rows[2], term: '夜车', value: '列车' }), undefined)
+  assert.equal(
+    replacementEdit({ row: rows[0], term: '夜车', value: '字'.repeat(7000) })?.invalid,
+    true,
   )
+  assert.equal(replacementEdit({ row: rows[0], term: '夜车', value: '夜车' }), undefined)
+  assert.equal(replacementEdit({ row: rows[0], term: '', value: '车' }), undefined)
+  const next = applyAction({
+    input: project,
+    action: actionSchema.parse({ type: 'lettering.batch', edits: [result.edit] }),
+  })
   assert.equal(next.pages[0].layers[0].readingOrder, 3)
   assert.equal(next.pages[2].layers[0].text, '夜车')
   assert.equal(next.pages[3].layers[0].text, '夜车进站。')
@@ -105,13 +104,13 @@ test('退回原值自动清除草稿，锁定、撤稿、顺序无效和再编�
   try {
     const edit = proofEdit(rows[0])
     const check = () => reviewConflicts(project.pages, letteringDrafts.values()).get(rows[0].key)
-    updateReview(edit)
+    letteringSession.updateReview(edit)
     assert.equal(letteringDrafts.size, 0)
     edit.after.order = 0
-    updateReview(edit)
+    letteringSession.updateReview(edit)
     assert.match(check()!, /读序/)
     edit.after.order = 2
-    updateReview(edit)
+    letteringSession.updateReview(edit)
     assert.equal(check(), undefined)
     balloon.text = '原稿后来改了一次'
     assert.match(check()!, /原稿已修改/)
@@ -120,12 +119,12 @@ test('退回原值自动清除草稿，锁定、撤稿、顺序无效和再编�
     first.adopted = false
     assert.match(check()!, /正稿/)
     assert.deepEqual(letteringDrafts.get(rows[0].key)?.after.parts, rows[0].parts)
-    review.current = rows[0].key
-    updateReview(proofEdit(rows[0]))
+    letteringSession.updateView({ current: rows[0].key })
+    letteringSession.updateReview(proofEdit(rows[0]))
     assert.equal(letteringDrafts.size, 0)
-    updateReview(edit)
+    letteringSession.updateReview(edit)
   } finally {
-    resetReview()
+    letteringSession.resetReview()
   }
   assert.equal(review.current, '')
   assert.equal(letteringDrafts.size, 0)
@@ -134,7 +133,7 @@ test('退回原值自动清除草稿，锁定、撤稿、顺序无效和再编�
 test('跨页校对可以预览大段留白，跳过锁定、手绘、连体和溢出，单条收紧不改剧本和其他页', () => {
   const { project, first, balloon } = manuscript()
   const page = project.pages[3]
-  function make(extra = {}) {
+  const make = (extra = {}) => {
     return makeLayer('balloon', {
       text: '两句\n话',
       speaker: '甲',
@@ -167,7 +166,7 @@ test('跨页校对可以预览大段留白，跳过锁定、手绘、连体和�
     id: note.id,
     patch: suggestions[0].spacing,
   })
-  const fixed = applyAction(project, action)
+  const fixed = applyAction({ input: project, action })
   const changed = fixed.pages[3].layers[0]
   assert(changed.height < note.height && changed.width <= note.width)
   assert.equal(changed.text, note.text)
@@ -182,4 +181,83 @@ test('跨页校对可以预览大段留白，跳过锁定、手绘、连体和�
       .filter((r) => r.spacing).length,
     0,
   )
+})
+
+test('提交校对时继续改同一句，回执只确认已提交的文字', async (context) => {
+  const { editorSession, documentService } = await import('@/renderer/src/service/editor')
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const { project, rows } = manuscript()
+  const submitted = proofEdit(rows[0])
+  submitted.after.parts[0] = '第一稿'
+  const later = proofEdit(rows[0])
+  later.after.parts[0] = '第二稿'
+  const saved = applyAction({
+    input: project,
+    action: { type: 'lettering.batch', edits: [submitted] },
+  })
+  const received = { project: saved, documentSession: 30 } as import('@/shared/model').HostState
+  let finish!: () => void
+  let start!: () => void
+  const ready = new Promise<void>((resolve) => {
+    start = resolve
+  })
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      chiyo: {
+        execute: async () => {
+          start()
+          await pending
+          return received
+        },
+      },
+    },
+  })
+  context.after(() => {
+    editorSession.clear()
+    if (previous) {
+      Object.defineProperty(globalThis, 'window', previous)
+    } else {
+      Reflect.deleteProperty(globalThis, 'window')
+    }
+  })
+  editorSession.receive({ ...received, project })
+  letteringSession.updateReview(submitted)
+  const applying = documentService.applyLettering([submitted])
+  await ready
+  letteringSession.updateReview(later)
+  finish()
+  assert.equal(await applying, true)
+  const draft = letteringDrafts.get(rows[0].key)
+  assert.equal(draft?.after.parts[0], '第二稿')
+  assert.equal(draft?.before.parts[0], '第一稿')
+  assert.equal(reviewConflicts(saved.pages, letteringDrafts.values()).size, 0)
+})
+
+test('提交期间撤回文字、提交失败与旧工程回执不会覆盖当前草稿', (context) => {
+  context.after(letteringSession.resetReview)
+  const { rows } = manuscript()
+  const original = proofEdit(rows[0])
+  const sent = proofEdit(rows[0])
+  sent.after.parts[0] = '准备提交'
+  letteringSession.updateReview(sent)
+  const applied = letteringSession.beginApply({ lettering: [sent], scripts: [] })!
+  letteringSession.updateReview(original)
+  letteringSession.finishApply(applied, 'applied')
+  assert.deepEqual(letteringDrafts.get(rows[0].key)?.after, original.after)
+  assert.equal(letteringDrafts.get(rows[0].key)?.before.parts[0], '准备提交')
+  letteringSession.resetReview()
+  letteringSession.updateReview(sent)
+  const rejected = letteringSession.beginApply({ lettering: [sent], scripts: [] })!
+  letteringSession.updateReview(original)
+  letteringSession.finishApply(rejected, 'rejected')
+  assert.equal(letteringDrafts.size, 0)
+  const stale = letteringSession.beginApply({ lettering: [sent], scripts: [] })!
+  letteringSession.resetReview()
+  letteringSession.updateReview(sent)
+  letteringSession.finishApply(stale, 'applied')
+  assert.deepEqual(letteringDrafts.get(rows[0].key)?.after, sent.after)
 })

@@ -1,4 +1,7 @@
-import type { Asset, Layer, Page } from './model'
+/** 组合对白气泡的字框、轮廓和多段形状，计算纸面排字与裁切所需的路径。 */
+import type { Asset, Layer, Page } from '@/shared/schema/project'
+
+import type { Point } from './polygon'
 import { artworkLayers, isLayerVisible, orderedLayers } from './layers'
 import {
   outlineNodes,
@@ -7,7 +10,7 @@ import {
   balloonPolygons,
   balloonPath,
 } from './balloon-geometry'
-import { layerPaperPoint, type Point } from './panel-geometry'
+import { layerPaperPoint } from './panel-geometry'
 import { readingPanels, type Direction } from './panel-order'
 import { storyQuotations } from './story-layout'
 
@@ -19,7 +22,11 @@ export const dialogueStyles = {
   borderless: '无框光晕',
 } as const
 
-export function profiledBalloon(layer: Layer) {
+/**
+ * 判断气泡是否需要按样式轮廓调整排字。
+ * @example profiledBalloon(layer)
+ */
+export const profiledBalloon = (layer: Layer) => {
   if (layer.balloonInk) return false
   return (
     layer.balloonStyle === 'burst' ||
@@ -28,8 +35,12 @@ export function profiledBalloon(layer: Layer) {
   )
 }
 
-// Sample the editable eight-node spline, so its profile follows node edits and resizing.
-export function dialogueContour(layer: Layer): Point[] {
+// 沿八节点可编辑曲线取样，使轮廓跟随节点变化和尺寸调整。
+/**
+ * 计算文字排版所用的气泡内部轮廓。
+ * @example dialogueContour(layer)
+ */
+export const dialogueContour = (layer: Layer): Point[] => {
   const body = balloonBody(layer)
   if (!profiledBalloon(layer)) {
     return body
@@ -45,7 +56,7 @@ export function dialogueContour(layer: Layer): Point[] {
         if (phase === 5) {
           scale = 0.83
         }
-        // Straight runs separated by short lightning-shaped steps.
+        // 用短促的闪电状折线分隔直线段。
         if (![0, 4, 5, 6, 11].includes(phase)) {
           return undefined
         }
@@ -57,7 +68,7 @@ export function dialogueContour(layer: Layer): Point[] {
     .filter((point): point is Point => point !== undefined)
 }
 
-function dialogueGeometry(layer: Layer): Layer {
+const dialogueGeometry = (layer: Layer): Layer => {
   if (layer.balloonStyle === 'borderless') {
     return { ...layer, tails: [] }
   }
@@ -65,8 +76,7 @@ function dialogueGeometry(layer: Layer): Layer {
     return layer
   }
   const contour = dialogueContour(layer)
-  // Feed the profiled body through the existing contour union alongside tails and lobes.
-  // Its small internal core anchors the tail and is entirely inside the visible contour.
+  // 带轮廓的主体与尾巴和连体气泡一起合并。内部核心完全位于可见轮廓内，供尾巴锚定。
   return {
     ...layer,
     outline: outlineNodes(layer).map(([x, y]) => [0.5 + (x - 0.5) * 0.1, 0.5 + (y - 0.5) * 0.1]),
@@ -77,18 +87,36 @@ function dialogueGeometry(layer: Layer): Layer {
   }
 }
 
-export function dialoguePolygons(layer: Layer, includeTails = true) {
-  return balloonPolygons(dialogueGeometry(layer), includeTails)
+/**
+ * 计算对白气泡的多边形区域，可按需纳入尾巴。
+ * @example dialoguePolygons({ layer, hasTails })
+ */
+export const dialoguePolygons = ({
+  layer,
+  hasTails = true,
+}: {
+  layer: Layer
+  hasTails?: boolean
+}) => {
+  return balloonPolygons({ layer: dialogueGeometry(layer), hasTails: hasTails })
 }
 
-export function dialoguePath(layer: Layer, includeTails = true) {
-  return balloonPath(dialogueGeometry(layer), includeTails)
+/**
+ * 按气泡样式生成主体和可选尾巴的绘制路径。
+ * @example dialoguePath({ layer, hasTails })
+ */
+export const dialoguePath = ({ layer, hasTails = true }: { layer: Layer; hasTails?: boolean }) => {
+  return balloonPath({ layer: dialogueGeometry(layer), hasTails: hasTails })
 }
 
-export function letteringOutline(layer: Layer): Point[] {
+/**
+ * 取得排字时需要避让的轮廓。
+ * @example letteringOutline(layer)
+ */
+export const letteringOutline = (layer: Layer): Point[] => {
   const points: Point[] =
     layer.kind === 'balloon'
-      ? dialoguePolygons(layer).flat(2)
+      ? dialoguePolygons({ layer }).flat(2)
       : [
           [0, 0],
           [1, 0],
@@ -98,10 +126,19 @@ export function letteringOutline(layer: Layer): Point[] {
   return points.map(([x, y]) => layerPaperPoint(layer, [x * layer.width, y * layer.height]))
 }
 
-export function speakerName(layer: Layer) {
+/**
+ * 取得说话人名称，兼容按对白图层名标记的角色。
+ * @example speakerName(layer)
+ */
+export const speakerName = (layer: Layer) => {
   return layer.speaker ?? layer.name.match(/^(.+?)\s*·\s*对白$/u)?.[1].trim() ?? ''
 }
-export function speakerDesign(layer: Layer, assets: Asset[]) {
+
+/**
+ * 优先读取明确指定的角色设定，否则根据素材推断。
+ * @example speakerDesign(layer, assets)
+ */
+export const speakerDesign = (layer: Layer, assets: Asset[]) => {
   if (layer.speakerDesignId !== undefined) return layer.speakerDesignId
   const name = speakerName(layer)
   const found = assets.filter(
@@ -112,14 +149,29 @@ export function speakerDesign(layer: Layer, assets: Asset[]) {
   )
   return found.length === 1 ? found[0].id : null
 }
-export function letteringBlocks(layer: Layer) {
+
+/**
+ * 根据气泡各瓣与主体的先后关系排列文字块。
+ * @example letteringBlocks(layer)
+ */
+export const letteringBlocks = (layer: Layer) => {
   const lobes = layer.lobes ?? []
   return [...lobes.filter((l) => l.beforeBody), layer, ...lobes.filter((l) => !l.beforeBody)]
 }
-export function letteringParts(layer: Layer): string[] {
+
+/**
+ * 按阅读顺序取出每个排字块的文字。
+ * @example letteringParts(layer)
+ */
+export const letteringParts = (layer: Layer): string[] => {
   return letteringBlocks(layer).map((block) => block.text)
 }
-export function letteringValues(layer: Layer) {
+
+/**
+ * 汇总排字文字、说话人和阅读顺序，未指定顺序时记为 null。
+ * @example const before = letteringValues(layer)
+ */
+export const letteringValues = (layer: Layer) => {
   return {
     parts: letteringParts(layer),
     speaker: speakerName(layer),
@@ -127,10 +179,14 @@ export function letteringValues(layer: Layer) {
   }
 }
 
-export function pageLettering(page: Page, direction?: Direction) {
+/**
+ * 按页面阅读方向整理对白和说明文字。
+ * @example pageLettering(page, 'rtl')
+ */
+export const pageLettering = (page: Page, direction?: Direction) => {
   const layers = artworkLayers(page.layers, 'final')
   const byId = new Map(layers.map((l) => [l.id, l]))
-  function printed(l: Layer) {
+  const printed = (l: Layer) => {
     if (!isLayerVisible(layers, l)) return false
     let ancestor: Layer | undefined = l
     while (ancestor) {
@@ -158,17 +214,22 @@ export function pageLettering(page: Page, direction?: Direction) {
           (rank.get(b.panel?.id ?? '') ?? panels.length) || byOrder(a.layer, b.layer),
     )
 }
-function letteringKind(l: Layer) {
+const letteringKind = (l: Layer) => {
   if (l.soundCurve) return '拟声字'
   if (l.balloonStyle === 'caption') return '旁白'
   if (l.kind === 'balloon' || speakerName(l)) return '对白'
   return '文字'
 }
 type Entry = ReturnType<typeof pageLettering>[number]
-function normalize(s: string) {
+const normalize = (s: string) => {
   return s.replace(/[\r\n]/gu, '').trim()
 }
-export function auditDialogue(story: string, entries: Entry[]) {
+
+/**
+ * 比较脚本引语和已排对白，找出需要校对的差异。
+ * @example auditDialogue(story, entries)
+ */
+export const auditDialogue = (story: string, entries: Entry[]) => {
   const quotes = storyQuotations(story)
     .map((q) => q.text)
     .filter(Boolean)
@@ -201,9 +262,13 @@ export function auditDialogue(story: string, entries: Entry[]) {
       let combined = ''
       for (let j = i; j < speech.length && !used.has(j); j++) {
         combined += speech[j].text
-        if (!target.startsWith(combined)) break
+        if (!target.startsWith(combined)) {
+          break
+        }
         if (combined === target) {
-          for (let k = i; k <= j; k++) used.add(k)
+          for (let k = i; k <= j; k++) {
+            used.add(k)
+          }
           return { start: i, end: j }
         }
       }
@@ -213,10 +278,12 @@ export function auditDialogue(story: string, entries: Entry[]) {
   return quotes.map((text, i) => {
     const found = matches[i]
     if (!found) return { text, status: '未逐字对应', layerId: undefined, layerIds: [] }
-    const reversed = matches.some((other, j) => other && (other.start - found.start) * (j - i) < 0)
+    const isReversed = matches.some(
+      (other, j) => other && (other.start - found.start) * (j - i) < 0,
+    )
     return {
       text,
-      status: reversed ? '顺序有变' : '顺序相符',
+      status: isReversed ? '顺序有变' : '顺序相符',
       layerId: speech[found.start].id,
       layerIds: speech.slice(found.start, found.end + 1).map((e) => e.id),
     }

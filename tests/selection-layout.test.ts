@@ -1,20 +1,22 @@
 import assert from 'node:assert/strict'
 import { reactive } from 'vue'
 import { test } from 'node:test'
-import { createProject, makeLayer, type HostState } from '../src/shared/model'
-import { boardItemSchema } from '../src/shared/board'
+
+import { createProject, makeLayer, type HostState } from '@/shared/model'
+import { boardItemSchema } from '@/shared/board'
 import {
   selectionLayout,
   type LayoutAxis,
   type LayoutMode,
-} from '../src/renderer/src/board/selection-layout'
-import { useBoardItems } from '../src/renderer/src/board/board-items'
+} from '@/renderer/src/service/selection-layout'
+import { useBoardItems } from '@/renderer/src/hook/board-items'
 import {
+  editorFeedback,
   cloneEditorSnapshot,
   confirmation,
-  state,
-  workAssetCleanupItem,
-} from '../src/renderer/src/editor'
+  editorSession,
+  assetService,
+} from '@/renderer/src/service/editor'
 
 const boxes = [
   { id: 'left', x: -20, y: 30, width: 30, height: 20 },
@@ -22,7 +24,7 @@ const boxes = [
   { id: 'right', x: 90, y: 0, width: 40, height: 25 },
 ]
 
-function positions(axis: LayoutAxis, mode: LayoutMode) {
+const positions = (axis: LayoutAxis, mode: LayoutMode) => {
   const patches = new Map(selectionLayout(boxes, axis, mode).map(({ id, patch }) => [id, patch]))
   return boxes.map((box) => patches.get(box.id)?.[axis] ?? box[axis])
 }
@@ -51,7 +53,7 @@ test('locked elements anchor distribution and alignment never emits updates for 
   assert.equal(boxes[2].x, 90)
 })
 
-function host(): HostState {
+const host = (): HostState => {
   return {
     project: createProject(),
     activities: [],
@@ -83,20 +85,20 @@ test('both generator kinds survive navigator projection even when cards have cus
       }),
     ),
   }
-  state.value = next
+  editorSession.receive(next)
   try {
     assert.deepEqual(
       useBoardItems().elementList.value.map(({ kind, name }) => [kind, name]),
       kinds.map((kind) => [kind, '草图']),
     )
   } finally {
-    state.value = undefined
+    editorSession.clear()
   }
 })
 
 test('opening the cleanup menu and requesting confirmation do not read the project tree', () => {
   const next = host()
-  state.value = next
+  editorSession.receive(next)
   const project = next.project
   Object.defineProperty(project, 'generations', {
     get() {
@@ -104,13 +106,13 @@ test('opening the cleanup menu and requesting confirmation do not read the proje
     },
   })
   try {
-    const item = workAssetCleanupItem()
+    const item = assetService.getCleanupItem()
     assert.equal(Boolean(confirmation.value), false)
     item.run()
     assert.equal(confirmation.value?.title, '清理未引用工作图')
   } finally {
-    confirmation.value = undefined
-    state.value = undefined
+    editorFeedback.dismissConfirmation()
+    editorSession.clear()
   }
 })
 

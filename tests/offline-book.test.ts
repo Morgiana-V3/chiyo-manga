@@ -5,19 +5,20 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { writeOfflineBook, readingManifest } from '../src/main/offline/book'
+
+import { writeOfflineBook, readingManifest } from '@/main/module/export'
 import {
   defaultPrintSettings,
   manuscriptExportSettings,
   editionFilename,
-} from '../src/shared/print-edition'
-import { createProject, makeLayer } from '../src/shared/model'
+} from '@/shared/print-edition'
+import { createProject, makeLayer } from '@/shared/model'
 
 const template = async () => ({
   html: await readFile('src/main/offline/reader.html', 'utf8'),
   program: await readFile('src/main/offline/reader.js', 'utf8'),
 })
-function edition(option: Record<string, unknown> = {}) {
+const edition = (option: Record<string, unknown> = {}) => {
   return manuscriptExportSettings.parse({
     format: 'html',
     name: '试读',
@@ -28,7 +29,7 @@ function edition(option: Record<string, unknown> = {}) {
     ...option,
   })
 }
-function makeBook() {
+const makeBook = () => {
   const project = createProject('未公开的工程名')
   const first = project.pages[0]
   const panel = makeLayer('panel', {
@@ -58,7 +59,7 @@ function makeBook() {
   )
   return project
 }
-function ink(background = '#fff') {
+const ink = (background = '#fff') => {
   return sharp({ create: { width: 384, height: 512, channels: 3, background } })
     .png()
     .toBuffer()
@@ -160,16 +161,16 @@ test('离线稿为单文件，脚本哈希与实际内容相符，书名与说�
   const calls: [string, boolean][] = []
   const a = await ink('#f00')
   const b = await ink()
-  await writeOfflineBook(
-    file,
-    book,
-    edition({ name, includeNotes: true, includeArt: true, last: 2 }),
-    async (id, bare) => {
+  await writeOfflineBook({
+    destination: file,
+    project: book,
+    options: edition({ name, includeNotes: true, includeArt: true, last: 2 }),
+    render: async (id, bare) => {
       calls.push([id, bare])
       return !bare && id === book.pages[0].id ? a : b
     },
-    { ...tpl, program: tpl.program.replace(/\r?\n/g, '\r\n') },
-  )
+    template: { ...tpl, program: tpl.program.replace(/\r?\n/g, '\r\n') },
+  })
   assert.deepEqual(
     calls,
     [0, 2].flatMap((n) => [
@@ -211,31 +212,33 @@ test('渲染失败保留原稿并清理临时文件，纯画稿只调用无字�
   const tpl = await template()
   await writeFile(file, '原稿')
   await assert.rejects(
-    writeOfflineBook(
-      file,
-      book,
-      edition({ includeArt: true }),
-      async (_, bare) => {
-        if (bare) throw Error('无字页失败')
+    writeOfflineBook({
+      destination: file,
+      project: book,
+      options: edition({ includeArt: true }),
+      render: async (_, bare) => {
+        if (bare) {
+          throw Error('无字页失败')
+        }
         return ink()
       },
-      tpl,
-    ),
+      template: tpl,
+    }),
     /无字页失败/,
   )
   assert.deepEqual(await readdir(work), ['示例.html'])
   assert.equal(await readFile(file, 'utf8'), '原稿')
   const calls: boolean[] = []
-  await writeOfflineBook(
-    file,
-    book,
-    edition({ artOnly: true, includeArt: true }),
-    async (_, bare) => {
+  await writeOfflineBook({
+    destination: file,
+    project: book,
+    options: edition({ artOnly: true, includeArt: true }),
+    render: async (_, bare) => {
       calls.push(bare)
       return ink()
     },
-    tpl,
-  )
+    template: tpl,
+  })
   assert.deepEqual(calls, [true])
   assert.doesNotMatch(await readFile(file, 'utf8'), /私有分镜说明|id="a0"/)
 })

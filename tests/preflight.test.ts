@@ -3,10 +3,12 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ProjectStore } from '../src/main/project-store'
-import { makeLayer, createProject } from '../src/shared/model'
-import { pageAnnotationSchema } from '../src/shared/annotations'
-import { panelProgress, preflight } from '../src/shared/preflight'
+
+import { ProjectStore } from '@/main/module/project'
+import { makeLayer, createProject } from '@/shared/model'
+import { pageAnnotationSchema } from '@/shared/annotations'
+import { panelProgress, preflight } from '@/shared/preflight'
+
 test('预检只检查正式可印内容，识别四类问题并返回问题位置', () => {
   const project = createProject()
   const page = project.pages[0]
@@ -99,7 +101,11 @@ test('格定稿与整话角色样式分别单步回退，跳过文件夹锁和�
   ]
   store.project.pages.push(other)
   const run = (action: unknown) =>
-    store.execute(action, store.project.revision, crypto.randomUUID())
+    store.execute({
+      input: action,
+      expectedRevision: store.project.revision,
+      operationId: crypto.randomUUID(),
+    })
   run({
     type: 'layer.update',
     id: panel.id,

@@ -1,71 +1,36 @@
-import { emptyBalloonSchema, emptyBalloonInstruction } from './empty-balloon'
-import { footingSchema, groundPlaneSchema } from './standing-guide'
-import { cameraInstruction, cameraSchema } from './shot-camera'
-import { pageReviewSchema, reviewPatchSchema } from './page-review'
+/** 组织画布节点与配方的公共规则，推导参考、生成状态、节点尺寸和镜头关联。 */
+import type { BlockingLayout, BlockingLink } from '@/shared/schema/blocking'
 import {
-  blockingLayoutSchema,
-  blockingLinkSchema,
-  type BlockingLayout,
-  type BlockingLink,
-} from './scene-blocking'
-import { cameraSetup, cameraSetupSchema, lensSchema, type CameraScene } from './camera-stage'
+  type NaiV5Recipe,
+  naiV5RecipeSchema,
+  type BoardElement,
+  type GenerationCard,
+  type GptImageCard,
+  type Board,
+  type CameraCard,
+  type BlockingCard,
+  type NaiV5Card,
+} from '@/shared/schema/board'
+import type { Layer, Page, Project } from '@/shared/schema/project'
+
+import { UserIssue } from './outcome'
+import { emptyBalloonInstruction } from './empty-balloon'
+import { cameraInstruction } from './shot-camera'
+import { cameraSetup, type CameraScene } from './camera-stage'
 import { bindStage, unpackStage } from './stage-model'
-import { pageAnnotationSchema } from './annotations'
-import { z } from 'zod'
-import type { Layer, Page, Project } from './model'
 
-const id = z.string().uuid()
-const unit = z.number().min(0).max(1)
-const resolution = z.number().int().min(64).max(2048).multipleOf(64)
-export const naiV5ReferenceSchema = z.object({
-  assetId: id,
-  sourceCardId: id.optional(),
-  viewId: id.optional(),
-  role: z.enum(['character', 'outfit', 'style']),
-  strength: z.number().min(0.01).max(5).default(1),
-  preferSameOutfit: z.boolean().optional(),
-})
-export const naiV5SubjectSchema = z.object({
-  prompt: z.string().trim().min(1).max(3000),
-  negative: z.string().max(2000).default(''),
-  center: z.tuple([unit, unit]).optional(),
-  footing: footingSchema.optional(),
-})
-export const naiV5RecipeSchema = z.object({
-  model: z
-    .enum(['nai-diffusion-5-full', 'nai-diffusion-5-curated'])
-    .default('nai-diffusion-5-full'),
-  seriesPrompt: z.string().max(10000).optional(),
-  camera: cameraSchema.optional(),
-  plane: groundPlaneSchema.optional(),
-  emptyBalloon: emptyBalloonSchema.optional(),
-  prompt: z
-    .string()
-    .max(10000)
-    .default('monochrome, greyscale, manga, clean lineart, screentone, '),
-  negative: z.string().max(10000).default(''),
-  width: resolution.default(832),
-  height: resolution.default(1216),
-  steps: z.number().int().min(1).max(50).default(28),
-  scale: z.number().min(0).max(10).default(5),
-  seed: z.number().int().min(0).max(4294967295).optional(),
-  img2img: z
-    .object({
-      assetId: id,
-      sourceCardId: id.optional(),
-      viewId: id.optional(),
-      strength: z.number().min(0.01).max(0.99).default(0.7),
-      noise: z.number().min(0).max(0.99).default(0),
-    })
-    .optional(),
-  references: z.array(naiV5ReferenceSchema).max(6).default([]),
-  subjects: z.array(naiV5SubjectSchema).max(22).default([]),
-})
-export type NaiV5Recipe = z.infer<typeof naiV5RecipeSchema>
-export type NaiV5Reference = z.infer<typeof naiV5ReferenceSchema>
-
-// Keep cast and style. Holding the actors' positions is opt-in for a matching shot.
-export function nextShotRecipe(source: NaiV5Recipe, keepPositions = false) {
+// 下一镜沿用人物和画风，只有匹配镜头明确要求时才保留人物位置。
+/**
+ * 从上一格生成下一格的配方，可选择保留角色位置。
+ * @example nextShotRecipe({ source, isPositionPreserved: true })
+ */
+export const nextShotRecipe = ({
+  source,
+  isPositionPreserved = false,
+}: {
+  source: NaiV5Recipe
+  isPositionPreserved?: boolean
+}) => {
   const { model, negative, seriesPrompt, width, height, steps, scale, references, subjects } =
     source
   return naiV5RecipeSchema.parse({
@@ -77,11 +42,11 @@ export function nextShotRecipe(source: NaiV5Recipe, keepPositions = false) {
     steps,
     scale,
     references,
-    subjects: keepPositions
+    subjects: isPositionPreserved
       ? subjects
       : subjects.map(({ prompt, negative }) => ({ prompt, negative })),
-    ...(keepPositions && source.plane ? { plane: source.plane } : {}),
-    ...(keepPositions && source.camera ? { camera: source.camera } : {}),
+    ...(isPositionPreserved && source.plane ? { plane: source.plane } : {}),
+    ...(isPositionPreserved && source.camera ? { camera: source.camera } : {}),
     prompt: '',
   })
 }
@@ -89,9 +54,12 @@ export function nextShotRecipe(source: NaiV5Recipe, keepPositions = false) {
 export const panelInkStyle =
   'monochrome, greyscale, manga, clean ink lineart, solid blacks, white paper, sparse screentone, single scene'
 
-// Prepared panels intentionally start with only a style. Choosing Generate on
-// an empty one should open its editor instead of submitting a paid request.
-export function needsPanelDescription(recipe: NaiV5Recipe) {
+// 预建画格只有画风。缺少内容时点击生成应先打开编辑器，避免误发付费请求。
+/**
+ * 判断当前配方是否仍缺少本格画面描述。
+ * @example needsPanelDescription(recipe)
+ */
+export const needsPanelDescription = (recipe: NaiV5Recipe) => {
   return (
     recipe.seriesPrompt?.trim() === panelInkStyle &&
     !recipe.prompt.trim() &&
@@ -100,154 +68,43 @@ export function needsPanelDescription(recipe: NaiV5Recipe) {
   )
 }
 
-export function shotPrompt({ seriesPrompt, prompt, camera, emptyBalloon }: NaiV5Recipe) {
+/**
+ * 组合系列提示、镜头方向、本格内容和空白气泡要求。
+ * @example const prompt = shotPrompt(card.recipe)
+ */
+export const shotPrompt = ({ seriesPrompt, prompt, camera, emptyBalloon }: NaiV5Recipe) => {
   const direction = cameraInstruction(camera)
   if (!seriesPrompt?.trim() && !direction && !emptyBalloon) return prompt
   return [seriesPrompt, direction, prompt, emptyBalloonInstruction(emptyBalloon)]
     .filter((text) => text?.trim())
     .join('\n\n')
 }
-export type NaiV5Subject = z.infer<typeof naiV5SubjectSchema>
 
-export const gptImageReferenceSchema = z.object({
-  assetId: id,
-  viewId: id.optional(),
-  sourceCardId: id.optional(),
-})
-const gptRecipeFields = {
-  model: z.string().trim().min(1).max(120),
-  prompt: z.string().max(10000),
-  size: z.enum(['auto', '1024x1024', '1024x1536', '1536x1024']),
-  references: z.array(gptImageReferenceSchema).max(16),
+/**
+ * 将节点尺寸取整并限制在 80 到 8000 之间。
+ * @example limitSize(value)
+ */
+export const limitSize = (value: number): number => {
+  return Math.max(80, Math.min(8000, Math.round(value)))
 }
-export const gptImageRecipeSchema = z.object({
-  model: gptRecipeFields.model.default('image2.6'),
-  prompt: gptRecipeFields.prompt.default(''),
-  size: gptRecipeFields.size.default('auto'),
-  references: gptRecipeFields.references.default([]),
-})
-export type GptImageRecipe = z.infer<typeof gptImageRecipeSchema>
-export type GptImageReference = z.infer<typeof gptImageReferenceSchema>
+
+/**
+ * 根据画面原始宽高计算构图节点的显示尺寸。
+ * @example compositionSize(width, height)
+ */
+export const compositionSize = (width: number, height: number) => {
+  const scale = Math.min(440 / width, 530 / height)
+  return { width: limitSize(width * scale), height: limitSize(height * scale) }
+}
 
 export const lensSize = { width: 384, height: 264 }
 export const blockingSize = { width: 360, height: 360 }
-export const boardCoordinate = z.number().min(-50000).max(50000)
-const size = z.number().min(80).max(8000)
-const editable = {
-  locked: z.boolean().optional(),
-  x: boardCoordinate,
-  y: boardCoordinate,
-  width: size,
-  height: size,
-  z: z.number().int().min(0).max(100000),
-  title: z.string().max(200),
-}
-const common = { ...editable, id, z: editable.z.default(0), title: editable.title.optional() }
-const boardText = z.string().max(4000)
-// Notes retain a text body for selection, editing, undo and archival. Anchor by
-// version and layer ID so changing the winning version never moves feedback.
-export const boardNoteSchema = z.strictObject({
-  done: z.boolean().default(false),
-  target: z.strictObject({ pageId: id, panelId: id.optional() }).optional(),
-})
-export type BoardNote = z.infer<typeof boardNoteSchema>
-export const boardPlacementSchema = z.object({ ...common, boardId: id.optional() })
-const annotations = z.array(pageAnnotationSchema).max(200).optional()
-const targetPanel = z.object({ pageId: id, panelId: id })
-const runFields = {
-  blocking: blockingLinkSchema.optional(),
-  targetPanel: targetPanel.optional(),
-  annotations,
-  runAssetIds: z.array(id).max(50).default([]),
-  displayedAssetId: id.optional(),
-  status: z.enum(['idle', 'queued', 'running', 'failed']).default('idle'),
-  errorMessage: z.string().max(1000).optional(),
-}
-const portalTarget = z.object({ boardId: id.optional(), itemId: id.optional() })
-export const boardItemSchema = z.discriminatedUnion('kind', [
-  z.object({
-    ...common,
-    kind: z.literal('camera'),
-    setup: cameraSetupSchema,
-    lens: lensSchema,
-    blocking: blockingLinkSchema.optional(),
-  }),
-  z.object({
-    ...common,
-    kind: z.literal('blocking'),
-    layout: blockingLayoutSchema,
-    previous: blockingLinkSchema.optional(),
-  }),
-  z.object({ ...common, kind: z.literal('review'), review: pageReviewSchema }),
-  z.object({ ...common, kind: z.literal('portal'), target: portalTarget }),
-  z.object({ ...common, kind: z.literal('page'), pageId: id }),
-  z.object({
-    ...common,
-    kind: z.literal('image'),
-    annotations,
-    assetId: id.optional(),
-    viewId: id.optional(),
-  }),
-  z.object({
-    ...common,
-    kind: z.literal('text'),
-    text: boardText,
-    note: boardNoteSchema.optional(),
-  }),
-  z.object({
-    ...common,
-    kind: z.literal('nai-v5'),
-    recipe: naiV5RecipeSchema,
-    ...runFields,
-  }),
-  z.object({ ...common, kind: z.literal('gpt-image'), recipe: gptImageRecipeSchema, ...runFields }),
-])
-export const boardItemPatchSchema = z
-  .strictObject({
-    ...editable,
-    target: portalTarget,
-    setup: cameraSetupSchema,
-    lens: lensSchema,
-    layout: blockingLayoutSchema,
-    previous: blockingLinkSchema.nullable(),
-    blocking: blockingLinkSchema.nullable(),
-    recipe: naiV5RecipeSchema,
-    gptRecipe: z.strictObject(gptRecipeFields).partial(),
-    targetPanel,
-    displayedAssetId: id,
-    assetId: id,
-    viewId: id,
-    text: boardText,
-    note: boardNoteSchema,
-    review: reviewPatchSchema,
-  })
-  .partial()
-export const boardNameSchema = z.string().trim().min(1).max(100)
-export const maxProjectBoards = 200
-export const maxBoardItems = 300
-export const groupBoundsSchema = z.object({
-  x: z.number().min(-60000).max(60000),
-  y: z.number().min(-60000).max(60000),
-  width: z.number().min(80).max(120000),
-  height: z.number().min(80).max(120000),
-})
-export const boardGroupSchema = groupBoundsSchema.extend({
-  id,
-  title: boardNameSchema,
-  memberIds: z.array(id).max(maxBoardItems),
-})
-export type BoardGroup = z.infer<typeof boardGroupSchema>
-export const boardSchema = z.object({
-  homePageId: id.optional(),
-  groups: z.array(boardGroupSchema).max(maxBoardItems).optional(),
-  name: boardNameSchema.optional(),
-  group: z.string().trim().min(1).max(60).optional(),
-  items: z.array(boardItemSchema).max(maxBoardItems).default([]),
-})
-export const namedBoardSchema = boardSchema.extend({ id, name: boardNameSchema })
-export type Board = z.infer<typeof boardSchema>
-export type BoardElement = z.infer<typeof boardItemSchema>
-export function boardRemovalPlan(items: BoardElement[], ids: string[]) {
+
+/**
+ * 检查所选节点的可删除性，区分允许移除和受限制的项目。
+ * @example boardRemovalPlan(items, ids)
+ */
+export const boardRemovalPlan = (items: BoardElement[], ids: string[]) => {
   const selected = new Set(ids)
   const cards = items.filter((item) => selected.has(item.id))
   return {
@@ -268,74 +125,122 @@ const groupNames = {
   review: '验收单',
 } as const
 
-export function groupBoardElements<T extends { kind: BoardElement['kind']; pageIndex?: number }>(
+/**
+ * 按节点类别整理画布列表。
+ * @example groupBoardElements(items)
+ */
+export const groupBoardElements = <T extends { kind: BoardElement['kind']; pageIndex?: number }>(
   items: T[],
-) {
+) => {
   return (Object.keys(groupNames) as (keyof typeof groupNames)[]).map((kind) => {
     const rows = items.filter((item) => item.kind === kind)
-    if (kind === 'page') rows.sort((a, b) => (a.pageIndex ?? Infinity) - (b.pageIndex ?? Infinity))
+    if (kind === 'page') {
+      rows.sort((a, b) => (a.pageIndex ?? Infinity) - (b.pageIndex ?? Infinity))
+    }
     return { kind, label: groupNames[kind], rows }
   })
 }
-export type NaiV5Card = Extract<BoardElement, { kind: 'nai-v5' }>
-export type BlockingCard = Extract<BoardElement, { kind: 'blocking' }>
-export type CameraCard = Extract<BoardElement, { kind: 'camera' }>
 
-export type GptImageCard = Extract<BoardElement, { kind: 'gpt-image' }>
-export type GenerationCard = NaiV5Card | GptImageCard
-export function isGenerationCard(item: BoardElement): item is GenerationCard {
+/**
+ * 判断节点是否为支持生图的卡片，并收窄类型。
+ * @example isGenerationCard(item)
+ */
+export const isGenerationCard = (item: BoardElement): item is GenerationCard => {
   return item.kind === 'nai-v5' || item.kind === 'gpt-image'
 }
-export function isAnnotationCard(
+
+/**
+ * 判断节点是否可以承载批注，并收窄类型。
+ * @example isAnnotationCard(item)
+ */
+export const isAnnotationCard = (
   item: BoardElement,
-): item is Extract<BoardElement, { kind: 'image' | 'nai-v5' | 'gpt-image' }> {
+): item is Extract<BoardElement, { kind: 'image' | 'nai-v5' | 'gpt-image' }> => {
   return item.kind === 'image' || isGenerationCard(item)
 }
-export function outputAsset(item: BoardElement) {
+
+/**
+ * 读取输出素材，生图卡未指定展示图时回退到最近一次生成图，无结果时返回 undefined。
+ * @example const assetId = outputAsset(generationCard)
+ */
+export const outputAsset = (item: BoardElement) => {
   return isGenerationCard(item)
     ? (item.displayedAssetId ?? item.runAssetIds.at(-1))
     : cardImageId(item)
 }
-export function findTargetPanel(project: Project, target?: GenerationCard['targetPanel']) {
+
+/**
+ * 查找生图卡关联的页面和画格，关联不完整时返回 undefined。
+ * @example findTargetPanel(project, target)
+ */
+export const findTargetPanel = (project: Project, target?: GenerationCard['targetPanel']) => {
   if (!target) return
   const page = project.pages.find((entry) => entry.id === target.pageId)
   const panel = page?.layers.find((entry) => entry.id === target.panelId && entry.kind === 'panel')
   if (page && panel) return { page, panel }
 }
-export function cardImageId(item: BoardElement) {
+
+/**
+ * 读取当前显示图，未指定时返回 undefined，允许回退到最近生成图的调用可使用 outputAsset。
+ * @example const shown = cardImageId(generationCard)
+ */
+export const cardImageId = (item: BoardElement) => {
   if (item.kind === 'image') return item.assetId
   if (isGenerationCard(item)) return item.displayedAssetId
 }
-export function annotationOwners(project: Project) {
+
+/**
+ * 列出可以承载批注的页面和画布卡片。
+ * @example annotationOwners(project)
+ */
+export const annotationOwners = (project: Project) => {
   return [...project.pages, ...allBoardItems(project).filter(isAnnotationCard)]
 }
-export function ownerAnnotation(project: Project, ownerId: string, id: string) {
+
+/**
+ * 按归属对象和批注标识查找批注，未找到时返回 undefined。
+ * @example ownerAnnotation(project, ownerId, id)
+ */
+export const ownerAnnotation = (project: Project, ownerId: string, id: string) => {
   return annotationOwners(project)
     .find((o) => o.id === ownerId)
     ?.annotations?.find((a) => a.id === id)
 }
-export function findGptImageCard(project: Project, id: string) {
+
+/**
+ * 在工程所有画布中查找 GPT 生图卡片，找不到时返回 undefined。
+ * @example findGptImageCard(project, id)
+ */
+export const findGptImageCard = (project: Project, id: string) => {
   return allBoardItems(project).find(
     (item): item is GptImageCard => item.kind === 'gpt-image' && item.id === id,
   )
 }
-export function estimateNaiV5Anlas(recipe: NaiV5Recipe) {
+
+/**
+ * 估算 V5 参考图数量及其额外 Anlas 开销，结果只包含参考图费用。
+ * @example estimateNaiV5Anlas(recipe)
+ */
+export const estimateNaiV5Anlas = (recipe: NaiV5Recipe) => {
   const referenceCount = recipe.references.length
   return { referenceCost: referenceCount * 5, referenceCount }
 }
 
-export function findCanvasBoard(project: Project, boardId?: string): Board | undefined {
+/**
+ * 读取含全部节点的实际画布，省略标识时读默认画布，找不到时返回 undefined。
+ * @example const home = findCanvasBoard(project)
+ */
+export const findCanvasBoard = (project: Project, boardId?: string): Board | undefined => {
   return boardId ? project.boards?.find((board) => board.id === boardId) : project.board
 }
 
-// Preserve the original workspace-agent contract. Editing and persistence use
-// findCanvasBoard, which returns the live board with every supported node.
+// 保留助手读取画布的字段约定。编辑与保存通过 findCanvasBoard 获取包含全部节点的实时画布。
 export type BoardItem = Extract<BoardElement, { kind: 'page' | 'image' | 'text' | 'nai-v5' }>
 type LegacyItem =
   | Exclude<BoardItem, { kind: 'image' }>
   | (Extract<BoardItem, { kind: 'image' }> & { assetId: string })
 type LegacyBoard = Omit<Board, 'items'> & { items: LegacyItem[] }
-function isLegacyItem(item: BoardElement): item is LegacyItem {
+const isLegacyItem = (item: BoardElement): item is LegacyItem => {
   return (
     item.kind !== 'blocking' &&
     item.kind !== 'camera' &&
@@ -345,10 +250,15 @@ function isLegacyItem(item: BoardElement): item is LegacyItem {
     (item.kind !== 'image' || !!item.assetId)
   )
 }
-function supportsOriginalItems(board: Board): board is LegacyBoard {
+const supportsOriginalItems = (board: Board): board is LegacyBoard => {
   return board.items.every(isLegacyItem)
 }
-export function findBoard(project: Project, boardId?: string): LegacyBoard | undefined {
+
+/**
+ * 读取旧版助理支持的画布节点子集，编辑完整画布时使用 findCanvasBoard。
+ * @example findBoard(project, boardId)
+ */
+export const findBoard = (project: Project, boardId?: string): LegacyBoard | undefined => {
   const board = findCanvasBoard(project, boardId)
   if (!board || supportsOriginalItems(board)) {
     return board
@@ -359,19 +269,31 @@ export function findBoard(project: Project, boardId?: string): LegacyBoard | und
   }
 }
 
-export function allBoards(project: Project): Board[] {
+/**
+ * 汇集工程中的默认画布和其他画布。
+ * @example allBoards(project)
+ */
+export const allBoards = (project: Project): Board[] => {
   return [...(project.board ? [project.board] : []), ...(project.boards ?? [])]
 }
 
-export function allBoardItems(project: Project): BoardElement[] {
+/**
+ * 按画布顺序列出工程内全部节点。
+ * @example allBoardItems(project)
+ */
+export const allBoardItems = (project: Project): BoardElement[] => {
   return allBoards(project).flatMap((board) => board.items)
 }
 
-export function cameraScene(
+/**
+ * 解析镜头卡片所用的场景，可提供临时布局参与预览。
+ * @example cameraScene(project, card, preview)
+ */
+export const cameraScene = (
   project: Project,
   card: CameraCard,
   preview?: BlockingLayout,
-): CameraScene {
+): CameraScene => {
   const link = card.blocking
   let layout = preview
   if (!layout && link) {
@@ -387,7 +309,14 @@ export function cameraScene(
   return bindStage({ ...(layout ?? cameraSetup(card.setup)), lens: card.lens }, project)
 }
 
-export function resolveBlocking(project: Project, link?: BlockingLink): BlockingLayout | undefined {
+/**
+ * 解析站位引用或固定快照，补齐工程中的三维场景资料。
+ * @example const layout = resolveBlocking(project, card.blocking)
+ */
+export const resolveBlocking = (
+  project: Project,
+  link?: BlockingLink,
+): BlockingLayout | undefined => {
   if (!link) {
     return
   }
@@ -403,9 +332,12 @@ export function resolveBlocking(project: Project, link?: BlockingLink): Blocking
   }
 }
 
-// Compare the rendered camera setup, not the card position or the ID of an
-// equivalent camera. Stage geometry is already identified by its content hash.
-export function storyboardView(project: Project, page: Page, layer: Layer) {
+// 依据实际渲染配置判断机位是否相同，忽略卡片坐标与等效镜头编号。场景几何由内容摘要标识。
+/**
+ * 解析分镜格所连接的镜头和取景信息。
+ * @example const view = storyboardView(project, page, panel)
+ */
+export const storyboardView = (project: Project, page: Page, layer: Layer) => {
   const shot = layer.storyboardShot
   if (!page.storyboard || !shot) return
   return {
@@ -414,13 +346,16 @@ export function storyboardView(project: Project, page: Page, layer: Layer) {
   }
 }
 
-// Each plan owns its current layout. A link points back one shot and never
-// rewrites the destination, even when several continuations share a source.
-export function blockingCycle(
+// 每份站位图持有独立布局。多个延续镜头可指向同一前镜，关联时保留各自当前的布局。
+/**
+ * 判断新的站位引用是否会产生循环依赖。
+ * @example blockingCycle(plans, id, sourceId)
+ */
+export const blockingCycle = (
   plans: ReadonlyMap<string, BlockingCard>,
   id: string,
   sourceId: string,
-) {
+) => {
   const seen = new Set([id])
   let current: string | undefined = sourceId
   while (current) {
@@ -434,12 +369,16 @@ export function blockingCycle(
   return false
 }
 
-// Removing the floor plan must not silently change the next render of a shot.
-export function freezeRemovedBlocking(project: Project, removed: BoardElement[]) {
+// 删除平面站位图时需要保留镜头的绘制条件，避免下次渲染发生意外变化。
+/**
+ * 把仍在使用的已移除站位图转换为固定快照，保留原有镜头。
+ * @example freezeRemovedBlocking(project, removed)
+ */
+export const freezeRemovedBlocking = (project: Project, removed: BoardElement[]) => {
   const layouts = new Map<string, BlockingLayout>(
     removed.filter((item) => item.kind === 'blocking').map((item) => [item.id, item.layout]),
   )
-  // A board deletion can remove the camera and its input in a single action.
+  // 删除画布时可能在同一动作中同时移除机位和输入来源。
   for (const card of removed) {
     if (card.kind === 'camera') {
       const link = card.blocking
@@ -450,12 +389,12 @@ export function freezeRemovedBlocking(project: Project, removed: BoardElement[])
   if (!layouts.size) {
     return
   }
-  // A storyboard is a live camera binding. Removing the source leaves an
-  // empty panel with its original outline, ready to connect another shot.
+  // 分镜格实时引用镜头。移除来源后保留原格框并清空画面，方便重新连接。
   for (const page of project.pages) {
     for (const layer of page.layers) {
-      if (layer.storyboardShot && layouts.has(layer.storyboardShot.cameraId))
+      if (layer.storyboardShot && layouts.has(layer.storyboardShot.cameraId)) {
         delete layer.storyboardShot
+      }
     }
   }
   for (const item of allBoardItems(project)) {
@@ -482,13 +421,21 @@ export function freezeRemovedBlocking(project: Project, removed: BoardElement[])
   }
 }
 
-export function findNaiV5Card(project: Project, id: string) {
+/**
+ * 在工程所有画布中查找 V5 卡片，找不到时返回 undefined。
+ * @example findNaiV5Card(project, id)
+ */
+export const findNaiV5Card = (project: Project, id: string) => {
   return allBoardItems(project).find(
     (item): item is NaiV5Card => item.id === id && item.kind === 'nai-v5',
   )
 }
 
-export function boardAssetIds(project: Project, boardId?: string) {
+/**
+ * 收集指定画布所引用的素材标识。
+ * @example boardAssetIds(project, boardId)
+ */
+export const boardAssetIds = (project: Project, boardId?: string) => {
   const ids = new Set<string>()
   const add = (...values: (string | null | undefined)[]) => {
     for (const value of values) {
@@ -509,8 +456,8 @@ export function boardAssetIds(project: Project, boardId?: string) {
         ...item.recipe.references.map((ref) => ref.assetId),
       )
     }
-    if (isAnnotationCard(item))
-      for (const a of item.annotations ?? [])
+    if (isAnnotationCard(item)) {
+      for (const a of item.annotations ?? []) {
         add(
           a.cardSource?.assetId,
           a.sourceSnapshotAssetId,
@@ -518,6 +465,8 @@ export function boardAssetIds(project: Project, boardId?: string) {
           ...a.candidateAssetIds,
           ...a.references.map((r) => r.assetId),
         )
+      }
+    }
     if (item.kind === 'page') {
       const page = project.pages.find((page) => page.id === item.pageId)
       if (!page) {
@@ -557,29 +506,40 @@ export function boardAssetIds(project: Project, boardId?: string) {
   return ids
 }
 
-export function validateBoard(project: Project) {
+/**
+ * 校验场景、节点、素材与画布连接的完整性，遇到非法关系时给出提示。
+ * @example validateBoard(project)
+ */
+export const validateBoard = (project: Project) => {
   const models = new Set<string>()
   for (const model of project.stageModels ?? []) {
-    if (models.has(model.id)) throw new Error('工程中存在重复的 3D 场景')
+    if (models.has(model.id)) {
+      throw new UserIssue('工程中存在重复的 3D 场景')
+    }
     unpackStage(model)
     models.add(model.id)
   }
   for (const board of allBoards(project)) {
-    if (!board.groups?.length) continue
+    if (!board.groups?.length) {
+      continue
+    }
     const available = new Set(board.items.map((item) => item.id))
     const ids = new Set<string>()
     for (const group of board.groups) {
-      if (ids.has(group.id) || board.items.some((item) => item.id === group.id))
-        throw new Error('分组编号重复')
+      if (ids.has(group.id) || board.items.some((item) => item.id === group.id)) {
+        throw new UserIssue('分组编号重复')
+      }
       ids.add(group.id)
       for (const member of group.memberIds) {
-        if (!available.delete(member)) throw new Error('画布分组成员不存在或重复')
+        if (!available.delete(member)) {
+          throw new UserIssue('画布分组成员不存在或重复')
+        }
       }
     }
   }
   const boards = project.boards ?? []
   if (new Set(boards.map((board) => board.id)).size !== boards.length) {
-    throw new Error('画布编号重复')
+    throw new UserIssue('画布编号重复')
   }
   const items = allBoardItems(project)
   const plans = new Map(
@@ -588,35 +548,42 @@ export function validateBoard(project: Project) {
   const cameras = new Set(items.filter((item) => item.kind === 'camera').map((item) => item.id))
   for (const page of project.pages) {
     for (const layer of page.layers) {
-      if (!layer.storyboardShot) continue
-      if (layer.kind !== 'panel') throw new Error('只有画格可以绑定分镜镜头')
-      if (!cameras.has(layer.storyboardShot.cameraId)) throw new Error('画格绑定的 3D 镜头不存在')
+      if (!layer.storyboardShot) {
+        continue
+      }
+      if (layer.kind !== 'panel') {
+        throw new UserIssue('只有画格可以绑定分镜镜头')
+      }
+      if (!cameras.has(layer.storyboardShot.cameraId)) {
+        throw new UserIssue('画格绑定的 3D 镜头不存在')
+      }
     }
   }
   const ids = new Set<string>()
   const pageIds = new Set(project.pages.map((page) => page.id))
   const assets = new Map(project.assets.map((asset) => [asset.id, asset]))
-  function checkAsset(id: string, viewId?: string) {
+  const checkAsset = (id: string, viewId?: string) => {
     const asset = assets.get(id)
     if (!asset || (viewId && !asset.referenceViews?.some((view) => view.id === viewId))) {
-      throw new Error('工作板引用的素材或局部取景不存在')
+      throw new UserIssue('工作板引用的素材或局部取景不存在')
     }
   }
   for (const item of items) {
     if (ids.has(item.id)) {
-      throw new Error('工作板卡片编号重复')
+      throw new UserIssue('工作板卡片编号重复')
     }
     ids.add(item.id)
     const plan = item.kind === 'blocking' ? item.previous : undefined
     const link = 'blocking' in item ? item.blocking : plan
     const snapshot = link && 'snapshot' in link ? link.snapshot : undefined
     for (const placement of [item.kind === 'blocking' && item.layout.stage, snapshot?.stage]) {
-      if (placement && !models.has(placement.modelId))
-        throw new Error('站位图或固定快照仍在引用此 3D 场景')
+      if (placement && !models.has(placement.modelId)) {
+        throw new UserIssue('站位图或固定快照仍在引用此 3D 场景')
+      }
     }
     const input = item.kind === 'camera' ? item.blocking : plan
     if (input && 'snapshot' in input && input.snapshot.lens) {
-      throw new Error('站位图输入不能包含 3D 镜头')
+      throw new UserIssue('站位图输入不能包含 3D 镜头')
     }
     if (
       item.kind === 'camera' &&
@@ -624,39 +591,47 @@ export function validateBoard(project: Project) {
       'sourceCardId' in item.blocking &&
       !plans.has(item.blocking.sourceCardId)
     ) {
-      throw new Error('3D 镜头需要连接已有的站位图')
+      throw new UserIssue('3D 镜头需要连接已有的站位图')
     }
     if (item.kind === 'blocking' && item.previous && 'sourceCardId' in item.previous) {
       const source = item.previous.sourceCardId
       if (!plans.has(source)) {
-        throw new Error('上一格站位图不存在')
+        throw new UserIssue('上一格站位图不存在')
       }
       if (blockingCycle(plans, item.id, source)) {
-        throw new Error('站位图不能循环连接')
+        throw new UserIssue('站位图不能循环连接')
       }
     }
     if (isAnnotationCard(item) && item.annotations?.length) {
       if (
         pageIds.has(item.id) ||
         new Set(item.annotations.map((a) => a.id)).size !== item.annotations.length
-      )
-        throw new Error('批注目标编号重复')
+      ) {
+        throw new UserIssue('批注目标编号重复')
+      }
       for (const a of item.annotations) {
-        if (!a.cardSource || a.panelId) throw new Error('卡片批注缺少原图')
+        if (!a.cardSource || a.panelId) {
+          throw new UserIssue('卡片批注缺少原图')
+        }
         checkAsset(a.cardSource.assetId)
-        for (const r of a.references) checkAsset(r.assetId, r.viewId)
-        for (const id of [...a.candidateAssetIds, a.sourceSnapshotAssetId, a.adoptedAssetId])
-          if (id) checkAsset(id)
+        for (const r of a.references) {
+          checkAsset(r.assetId, r.viewId)
+        }
+        for (const id of [...a.candidateAssetIds, a.sourceSnapshotAssetId, a.adoptedAssetId]) {
+          if (id) {
+            checkAsset(id)
+          }
+        }
       }
     }
     if (item.kind === 'page' && !pageIds.has(item.pageId)) {
-      throw new Error('工作板引用的页面不存在')
+      throw new UserIssue('工作板引用的页面不存在')
     }
     if (item.kind === 'image') {
       if (item.assetId) {
         checkAsset(item.assetId, item.viewId)
       } else if (item.viewId) {
-        throw new Error('空图片容器不能引用局部取景')
+        throw new UserIssue('空图片容器不能引用局部取景')
       }
     }
     if (isGenerationCard(item)) {
@@ -666,7 +641,7 @@ export function validateBoard(project: Project) {
         !plans.has(item.blocking.sourceCardId) &&
         !cameras.has(item.blocking.sourceCardId)
       ) {
-        throw new Error('生图节点引用的站位图不存在')
+        throw new UserIssue('生图节点引用的站位图不存在')
       }
       if (item.kind === 'nai-v5' && item.recipe.img2img) {
         checkAsset(item.recipe.img2img.assetId, item.recipe.img2img.viewId)
@@ -680,17 +655,21 @@ export function validateBoard(project: Project) {
       if (item.displayedAssetId) {
         checkAsset(item.displayedAssetId)
         if (item.kind === 'gpt-image' && !item.runAssetIds.includes(item.displayedAssetId)) {
-          throw new Error('显示的图片不属于此节点的生成版本')
+          throw new UserIssue('显示的图片不属于此节点的生成版本')
         }
       }
     }
   }
 }
 
-export function boardImageFillPatch(
+/**
+ * 生成将素材填入图片节点所需的属性修改。
+ * @example boardImageFillPatch(item, asset)
+ */
+export const boardImageFillPatch = (
   item: Extract<BoardElement, { kind: 'image' }>,
   asset: { id: string; name: string; width: number; height: number },
-) {
+) => {
   return {
     assetId: asset.id,
     title: !item.title || item.title === '图片' ? asset.name : item.title,
@@ -698,17 +677,45 @@ export function boardImageFillPatch(
   }
 }
 
-export function generatedCardHeight(width: number, image: { width: number; height: number }) {
+/**
+ * 按卡片宽度和生成图比例计算显示高度。
+ * @example generatedCardHeight(width, image)
+ */
+export const generatedCardHeight = (width: number, image: { width: number; height: number }) => {
   return Math.min(8000, Math.max(80, Math.round((width * image.height) / image.width)))
 }
 
-export function fitAspect(
+/**
+ * 在给定边界内按目标宽高比计算适配区域。
+ * @example fitAspect(bounds, ratio)
+ */
+export const fitAspect = (
   bounds: Pick<BoardElement, 'x' | 'y' | 'width' | 'height'>,
   ratio?: number,
-) {
+) => {
   if (!ratio) {
     return bounds
   }
   const width = Math.min(bounds.width, bounds.height * ratio)
   return { x: bounds.x, y: bounds.y, width, height: width / ratio }
 }
+
+export {
+  naiV5RecipeSchema,
+  type NaiV5Recipe,
+  type NaiV5Reference,
+  type NaiV5Subject,
+  gptImageRecipeSchema,
+  type GptImageReference,
+  boardCoordinate,
+  type BoardNote,
+  boardItemSchema,
+  type BoardGroup,
+  boardSchema,
+  type BoardElement,
+  type NaiV5Card,
+  type BlockingCard,
+  type CameraCard,
+  type GptImageCard,
+  type GenerationCard,
+} from '@/shared/schema/board'

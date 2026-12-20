@@ -1,21 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { imageFraming, centered, sameFraming } from '../src/renderer/src/board/image-framing'
-import { applyAction } from '../src/shared/actions'
-import { defaultTail } from '../src/shared/balloon-geometry'
-import { reframedMask } from '../src/shared/breakout'
-import {
-  actionSchema,
-  assetSchema,
-  createProject,
-  makeLayer,
-  type Layer,
-} from '../src/shared/model'
-import { layerPaperPoint, type Point } from '../src/shared/panel-geometry'
-import { imagePoint } from '../src/shared/regions'
-import { anchorAtTip, resolveAnchor } from '../src/shared/tail-anchor'
 
-function fixture(width = 1800, height = 1200) {
+import { imageFraming, centered, sameFraming } from '@/renderer/src/service/image-framing'
+import { applyAction } from '@/shared/actions'
+import { defaultTail } from '@/shared/balloon-geometry'
+import { reframedMask } from '@/shared/breakout'
+import { actionSchema, assetSchema, createProject, makeLayer, type Layer } from '@/shared/model'
+import { layerPaperPoint, type Point } from '@/shared/panel-geometry'
+import { imagePoint } from '@/shared/regions'
+import { anchorAtTip, resolveAnchor } from '@/shared/tail-anchor'
+
+const fixture = (width = 1800, height = 1200) => {
   const project = createProject()
   const id = crypto.randomUUID()
   const asset = assetSchema.parse({
@@ -43,7 +38,7 @@ function fixture(width = 1800, height = 1200) {
   page.layers.push(panel, image)
   return { project, page, asset, panel, image }
 }
-function near(a: Point, b: Point) {
+const near = (a: Point, b: Point) => {
   assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-8, JSON.stringify([a, b]))
 }
 test('取景按真实居中铺满范围初始化，旧版任意比例裁切重新打开不漂移', () => {
@@ -64,11 +59,12 @@ test('取景按真实居中铺满范围初始化，旧版任意比例裁切重�
       image.sourceCrop = sourceCrop
       const model = imageFraming(image, asset)
       const next = { ...image, sourceCrop: model.crop(model.initial) }
-      for (const x of [0, 0.5, 1])
+      for (const x of [0, 0.5, 1]) {
         for (const y of [0, 0.5, 1]) {
           const point = layerPaperPoint(image, [x * image.width, y * image.height])
           near(imagePoint(image, asset, point), imagePoint(next, asset, point))
         }
+      }
       assert.ok(sameFraming(model.initial, imageFraming(next, asset).initial))
       assert.ok(
         sameFraming(
@@ -94,12 +90,13 @@ test('滚轮以光标下的原图位置为中心，拖动旋转图层时跟手�
     const max = model.resize(moved, 100)
     assert.equal(max.zoom, 16)
     assert.equal(model.resize(max, 0).zoom, 1)
-    for (const dx of [-1e6, 1e6])
+    for (const dx of [-1e6, 1e6]) {
       for (const dy of [-1e6, 1e6]) {
         const [l, t, r, b] = model.crop(model.pan(max, [0, 0], [dx, dy]))
         assert.ok(l >= 0 && t >= 0 && r <= 1 && b <= 1 && l < r && t < b)
         assert.ok(Math.abs(((r - l) * asset.width) / ((b - t) * asset.height) - 2) < 1e-9)
       }
+    }
   }
 })
 test('提交取景只改图片视窗，破框轮廓和气泡落点与预览一致，原图及快照保持不变', () => {
@@ -123,21 +120,21 @@ test('提交取景只改图片视窗，破框轮廓和气泡落点与预览一�
   })
   const tail = bubble.tails![0]
   tail.tip = [0.5, 1.1]
-  tail.anchor = anchorAtTip(bubble, tail, image, asset)
+  tail.anchor = anchorAtTip({ balloon: bubble, tail, image, asset })
   page.layers.push(bubble)
   const model = imageFraming(image, asset)
   const sourceCrop = model.crop(model.pan(model.resize(centered, 1.35), [0, 0], [30, 14]))
   const preview = { ...image, sourceCrop }
   const snapshot = structuredClone(project)
-  const next = applyAction(
-    project,
-    actionSchema.parse({
+  const next = applyAction({
+    input: project,
+    action: actionSchema.parse({
       type: 'layer.update',
       id: image.id,
       pageId: page.id,
       patch: { sourceCrop, followArtVersion: false },
     }),
-  )
+  })
   const layers = next.pages[0].layers
   assert.deepEqual(project, snapshot)
   assert.equal(next.revision, project.revision + 1)
@@ -154,6 +151,11 @@ test('提交取景只改图片视窗，破框轮廓和气泡落点与预览一�
   assert.notDeepEqual(tip, tail.tip)
   near(
     tip,
-    resolveAnchor({ ...page, layers: [panel, preview, bubble] }, [asset], bubble, tail.anchor).tip!,
+    resolveAnchor({
+      page: { ...page, layers: [panel, preview, bubble] },
+      assets: [asset],
+      balloon: bubble,
+      anchor: tail.anchor,
+    }).tip!,
   )
 })

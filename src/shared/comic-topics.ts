@@ -1,4 +1,5 @@
-// Each stable ID belongs to one subject. Reading links can cross subjects.
+/** 定义漫画资料的主题分类和展示顺序，供目录与技能检索共用。 */
+// 每个稳定编号只归属一个主题，关联阅读可以跨主题。
 export const comicTopics = [
   {
     name: '分镜技法',

@@ -1,45 +1,22 @@
-import type { GenerationInput } from './model'
+/** 把工程中的采样与提示词设置转换为 NovelAI 生成参数。 */
+import { samplers } from '@/shared/config/nai-sampling'
+import type { GenerationInput } from '@/shared/schema/project'
 
-export const samplers = [
-  'k_euler_ancestral',
-  'k_euler',
-  'k_dpmpp_2s_ancestral',
-  'k_dpmpp_2m_sde',
-  'k_dpmpp_2m',
-  'k_dpmpp_sde',
-] as const
-export const samplerNames = [
-  'Euler Ancestral',
-  'Euler',
-  'DPM++ 2S Ancestral',
-  'DPM++ 2M SDE',
-  'DPM++ 2M',
-  'DPM++ SDE',
-]
-export const schedules = ['native', 'karras', 'exponential', 'polyexponential'] as const
-export const formats = [
-  ['竖幅', 832, 1216],
-  ['横幅', 1216, 832],
-  ['方形', 1024, 1024],
-  ['大竖幅', 1024, 1536],
-  ['大横幅', 1536, 1024],
-  ['大方形', 1472, 1472],
-  ['小竖幅', 512, 768],
-  ['小横幅', 768, 512],
-  ['小方形', 640, 640],
-  ['竖幅壁纸', 1088, 1920],
-  ['横幅壁纸', 1920, 1088],
-] as const
-
-export function naiSampling(
+/**
+ * 按生成服务和图生图状态整理采样及噪声调度参数。
+ * @example naiSampling(input)
+ */
+export const naiSampling = (
   input: Pick<
     GenerationInput,
     'sampler' | 'noiseSchedule' | 'cfgRescale' | 'provider' | 'sourceAssetId'
   >,
-) {
-  const host = input.provider !== 'nai-precise'
-  let schedule = input.noiseSchedule ?? (host ? 'native' : 'karras')
-  if (input.sourceAssetId && (host || schedule === 'native')) schedule = 'karras'
+) => {
+  const isHost = input.provider !== 'nai-precise'
+  let schedule = input.noiseSchedule ?? (isHost ? 'native' : 'karras')
+  if (input.sourceAssetId && (isHost || schedule === 'native')) {
+    schedule = 'karras'
+  }
   return {
     sampler: input.sampler ?? samplers[0],
     noise_schedule: schedule,
@@ -53,17 +30,28 @@ const light = {
     'lowres, artistic error, scan artifacts, worst quality, bad quality, jpeg artifacts, multiple views, very displeasing, too many watermarks, negative space, blank page',
   v5: 'lowres, bad hands, bad anatomy, artistic error, sepia, white haze, worst quality, very displeasing, jpeg artifacts, 0::ai-generated::',
 }
-function join(left: string, right: string) {
+const join = (left: string, right: string) => {
   return [left.trim().replace(/,+$/, ''), right.trim()].filter(Boolean).join(', ')
 }
-export function naiPrompts(
-  base: string,
-  negative: string,
-  version: 'v4.5' | 'v5',
-  quality: boolean = false,
-  uc: 'none' | 'light' | 'heavy' | 'human' = 'none',
-) {
-  if (quality) {
+
+/**
+ * 根据版本、质量选项和负面预设生成 NovelAI 正负提示词。
+ * @example naiPrompts({ base, negative, version, isQuality, uc })
+ */
+export const naiPrompts = ({
+  base,
+  negative,
+  version,
+  isQuality = false,
+  uc = 'none',
+}: {
+  base: string
+  negative: string
+  version: 'v4.5' | 'v5'
+  isQuality?: boolean
+  uc?: 'none' | 'light' | 'heavy' | 'human'
+}) => {
+  if (isQuality) {
     const tags =
       version === 'v4.5'
         ? 'location, very aesthetic, masterpiece, no text'
@@ -72,7 +60,9 @@ export function naiPrompts(
     if (text) {
       const at = text.index + text[0].length
       base = join(join(base.slice(0, at), tags), base.slice(at))
-    } else base = join(base, tags)
+    } else {
+      base = join(base, tags)
+    }
   }
   const presets = {
     none: '',

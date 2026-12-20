@@ -1,3 +1,4 @@
+/** 汇总本地漫画笔记，生成桌面进程和资料库脚本共用的静态索引。 */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 
 const root = new URL('../src/shared/comic-notes/', import.meta.url)
@@ -12,7 +13,7 @@ for (const name of readdirSync(root)
   notes['note-' + name.slice(0, -3)] = text
 }
 
-// Main process, renderer and tsx scripts share this file without runtime filesystem access.
+// 在构建前整理静态数据，让主进程、渲染端和脚本在运行时共用同一份内容。
 const output = new URL('../src/shared/comic-notes.generated.json', import.meta.url)
 const json = JSON.stringify(notes, null, 2) + '\n'
 if (!existsSync(output) || readFileSync(output, 'utf8').replaceAll('\r\n', '\n') !== json) {

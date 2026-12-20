@@ -1,13 +1,20 @@
+/** 为资料库引用生成稳定的名称、提示模板和画布拖放标识。 */
 import { skillById } from './comic-skills'
 import { workflowReference } from './production-workflows'
 import stylePreset from './manga-style-preset.json'
+
 export { stylePreset }
 export const styleTemplate = `[Prompt]
 ${stylePreset.prompt}
 
 [Undesired Content]
 ${stylePreset.undesiredContent}`
-export function libraryReferenceName(id: string) {
+
+/**
+ * 将资料库标识解析为画风、流程、技能或技法的显示名称。
+ * @example libraryReferenceName(id)
+ */
+export const libraryReferenceName = (id: string) => {
   return id === stylePreset.id
     ? stylePreset.name
     : (workflowReference(id)?.name ?? skillById.get(id)?.name)

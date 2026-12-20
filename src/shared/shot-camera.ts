@@ -1,13 +1,17 @@
+/** 约定镜头的景别、视角与拍摄参数，整理可传给绘制服务的镜头说明。 */
 import { z } from 'zod'
 
-// The camera is a per-shot direction. Keep it separate from character descriptions,
-// so changing an angle never rewrites a user's prompt or a later panel's dialogue.
+// 机位按单格确定，与角色描述独立保存。调整角度时保留作者提示词和后续画格的台词。
 export const cameraSchema = z.object({
+  /** 叙事所需的景别或插入镜头。 */
   framing: z.enum(['wide', 'full', 'medium', 'close', 'extreme', 'insert']).optional(),
+  /** 观察人物的视角或主观机位。 */
   view: z
     .enum(['level', 'high', 'low', 'side', 'back', 'shoulder', 'subjective', 'tilt'])
     .optional(),
+  /** 当前动作所处的叙事阶段。 */
   beat: z.enum(['setup', 'windup', 'travel', 'contact', 'result', 'reaction']).optional(),
+  /** 主体相对画面的运动方向。 */
   travel: z.enum(['left', 'right', 'up', 'down', 'toward', 'away']).optional(),
 })
 export type ShotCamera = z.infer<typeof cameraSchema>
@@ -47,8 +51,12 @@ export const screenTravel = {
   away: ['远离', 'movement away from the camera'],
 } satisfies Record<NonNullable<ShotCamera['travel']>, Option>
 
-// Suggest only. A cut from motion straight to the aftermath is often intentional.
-export function continueAction(prior?: ShotCamera): ShotCamera | undefined {
+// 从动作直接切到结果往往是有意安排，这里只给出建议。
+/**
+ * 根据前一镜头的动作阶段和运动方向推导后续镜头。
+ * @example continueAction(prior)
+ */
+export const continueAction = (prior?: ShotCamera): ShotCamera | undefined => {
   if (!prior?.beat || prior.beat === 'reaction') return
   const travel = prior.travel
   switch (prior.beat) {
@@ -64,7 +72,12 @@ export function continueAction(prior?: ShotCamera): ShotCamera | undefined {
       return { beat: 'reaction', framing: 'close', travel: undefined }
   }
 }
-export function cameraInstruction(camera?: ShotCamera) {
+
+/**
+ * 将镜头设置转换为可附加到生图提示中的取景说明。
+ * @example cameraInstruction(camera)
+ */
+export const cameraInstruction = (camera?: ShotCamera) => {
   return [
     camera?.framing && shotScales[camera.framing][1],
     camera?.view && cameraViews[camera.view][1],
@@ -74,7 +87,12 @@ export function cameraInstruction(camera?: ShotCamera) {
     .filter(Boolean)
     .join(', ')
 }
-export function cameraName(camera?: ShotCamera) {
+
+/**
+ * 组合镜头属性生成显示名称。
+ * @example cameraName(camera)
+ */
+export const cameraName = (camera?: ShotCamera) => {
   return [
     camera?.framing && shotScales[camera.framing][0],
     camera?.view && cameraViews[camera.view][0],

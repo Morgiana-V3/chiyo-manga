@@ -1,0 +1,20 @@
+/** 统一挂载出稿窗口的请求处理器，离线模板由桌面入口提供。 */
+import type { DesktopContext } from '@/main/module/project'
+
+import type { ReaderTemplate } from './offline-book'
+import { registerExportDialog } from './export-dialog'
+import { registerPressDialog } from './press-dialog'
+import { registerManuscriptExport } from './manuscript-export'
+import { registerReprint } from './reprint-dialog'
+
+/** 注册当前工程可用的出稿操作。
+ * @example registerExportRoutes(desktop, { html, program })
+ */
+const registerExportRoutes = (desktop: DesktopContext, template: ReaderTemplate) => {
+  registerExportDialog(desktop)
+  registerPressDialog(desktop)
+  registerManuscriptExport(desktop, template)
+  registerReprint(desktop)
+}
+
+export { registerExportRoutes }

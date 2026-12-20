@@ -3,28 +3,30 @@ import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ProjectStore } from '../src/main/project-store'
-import { createProject, makeLayer, projectSchema, type Layer } from '../src/shared/model'
-import { layoutText, markOffset, textUnits } from '../src/shared/text-layout'
-import {
-  dialogueContour,
-  dialoguePath,
-  dialoguePolygons,
-  dialogueStyles,
-} from '../src/shared/lettering'
-import { balloonPath, defaultTail, outlineNodes } from '../src/shared/balloon-geometry'
-import { preflight } from '../src/shared/preflight'
-import { layerPaperPoint } from '../src/shared/panel-geometry'
+
+import { ProjectStore } from '@/main/module/project'
+import { createProject, makeLayer, projectSchema, type Layer } from '@/shared/model'
+import { layoutText, markOffset, textUnits } from '@/shared/text-layout'
+import { dialogueContour, dialoguePath, dialoguePolygons, dialogueStyles } from '@/shared/lettering'
+import { balloonPath, defaultTail, outlineNodes } from '@/shared/balloon-geometry'
+import { preflight } from '@/shared/preflight'
+import { layerPaperPoint } from '@/shared/panel-geometry'
 
 test('竖排替换、旋转和点号挤压保留原文及换行', () => {
   const source = '《【〈“‘甲’”〉】》～—…，。、'
-  const units = textUnits(source, true, false, false, true)
+  const units = textUnits({
+    text: source,
+    isVertical: true,
+    isCombined: false,
+    isRuby: false,
+    isCompact: true,
+  })
   assert.equal(units.map((unit) => unit.display).join(''), '︽︻︿﹃﹁甲﹂﹄﹀︼︾～︱︙︐︒︑')
   assert.equal(units.map((unit) => unit.text).join(''), source)
   assert.equal(units.find((unit) => unit.text === '～')?.rotate, true)
   const layer = makeLayer('text', { vertical: true, fontSize: 16, textPadding: 0, text: '甲，。' })
-  assert.deepEqual(layoutText(layer).extents, [48])
-  assert.deepEqual(layoutText({ ...layer, compactPunctuation: true }).extents, [40])
+  assert.deepEqual(layoutText({ layer }).extents, [48])
+  assert.deepEqual(layoutText({ layer: { ...layer, compactPunctuation: true } }).extents, [40])
 })
 
 test('紧排竖排点号按实际墨迹定位，字形原点偏移不穿进上下字格', () => {
@@ -39,7 +41,7 @@ test('紧排竖排点号按实际墨迹定位，字形原点偏移不穿进上�
     compactPunctuation: true,
     text: '还没修好。',
   })
-  const layout = layoutText(layer)
+  const layout = layoutText({ layer })
   assert.equal(layout.size, 35)
   assert.equal(layout.lines[0].map((u) => u.text).join(''), layer.text)
   const cell = layout.advance * layout.lines[0].at(-1)!.cells
@@ -55,29 +57,37 @@ test('紧排竖排点号按实际墨迹定位，字形原点偏移不穿进上�
       actualBoundingBoxAscent: ascent,
       actualBoundingBoxDescent: descent,
     }
-    const mark: { x: number; y: number } = markOffset(bounds, layout.size, cell, false)!
+    const mark: { x: number; y: number } = markOffset({
+      metrics: bounds,
+      size: layout.size,
+      extent: cell,
+      isUpperRight: false,
+    })!
     assert.equal(mark.x + (right - left) / 2, 0)
     assert.equal(mark.y + (descent - ascent) / 2, 0)
-    for (const { x, y } of [mark, markOffset(bounds, layout.size, cell, true)!]) {
+    for (const { x, y } of [
+      mark,
+      markOffset({ metrics: bounds, size: layout.size, extent: cell, isUpperRight: true })!,
+    ]) {
       assert.ok(y - ascent > -cell / 2 && y + descent < cell / 2)
       assert.ok(x - left > -layout.size / 2 && x + right < layout.size / 2)
     }
   }
   assert.equal(
-    markOffset(
-      {
+    markOffset({
+      metrics: {
         actualBoundingBoxLeft: 0,
         actualBoundingBoxRight: 0,
         actualBoundingBoxAscent: 0,
         actualBoundingBoxDescent: 0,
       },
-      35,
-      cell,
-      false,
-    ),
+      size: 35,
+      extent: cell,
+      isUpperRight: false,
+    }),
     undefined,
   )
-  assert.equal(layoutText({ ...layer, text: '还没修好' }).size, 39)
+  assert.equal(layoutText({ layer: { ...layer, text: '还没修好' } }).size, 39)
 })
 
 test('横排软换行遵守避头尾；显式换行与无法容纳的标点组保留', () => {
@@ -96,7 +106,7 @@ test('横排软换行遵守避头尾；显式换行与无法容纳的标点组�
       fontSize: 10,
       textPadding: 0,
     })
-    const lines = layoutText(layer).lines.map((line) => line.map((unit) => unit.text).join(''))
+    const lines = layoutText({ layer }).lines.map((line) => line.map((unit) => unit.text).join(''))
     assert.equal(lines.join(''), source)
     assert.ok(
       lines.every(
@@ -104,7 +114,7 @@ test('横排软换行遵守避头尾；显式换行与无法容纳的标点组�
           !line.endsWith(opening) && ![closing, '！', '？', '，', '。', '、'].includes(line[0]),
       ),
     )
-    const narrow = layoutText({ ...layer, width: 10, text: '甲\n《乙》' })
+    const narrow = layoutText({ layer: { ...layer, width: 10, text: '甲\n《乙》' } })
     assert.equal(narrow.overflow, true)
     assert.deepEqual(
       narrow.lines.map((line) => line.map((unit) => unit.text).join('')),
@@ -118,23 +128,25 @@ test('十款气泡共享轮廓、尾尖、轮廓节点和尺寸坐标', () => {
   const distinct = new Set<string>()
   for (const style of Object.keys(dialogueStyles) as NonNullable<Layer['balloonStyle']>[]) {
     const balloon = { ...layer, balloonStyle: style }
-    const path = dialoguePath(balloon)
+    const path = dialoguePath({ layer: balloon })
     if (['burst', 'radio', 'tremble'].includes(style)) {
       const outline = outlineNodes(balloon)
       outline[0] = [1.2, 0.5]
-      assert.notEqual(dialoguePath({ ...balloon, outline }), path)
-      assert.notEqual(dialoguePath(balloon, false), path)
-      assert.notEqual(dialoguePath({ ...balloon, width: 240, height: 160 }), path)
+      assert.notEqual(dialoguePath({ layer: { ...balloon, outline } }), path)
+      assert.notEqual(dialoguePath({ layer: balloon, hasTails: false }), path)
+      assert.notEqual(dialoguePath({ layer: { ...balloon, width: 240, height: 160 } }), path)
       const merged = dialoguePolygons({
-        ...balloon,
-        lobes: [{ x: 0.4, y: 0.3, width: 0.8, height: 0.8, text: '乙' }],
+        layer: {
+          ...balloon,
+          lobes: [{ x: 0.4, y: 0.3, width: 0.8, height: 0.8, text: '乙' }],
+        },
       })
       assert.equal(merged.length, 1)
       distinct.add(path)
     } else if (style === 'borderless') {
-      assert.equal(path, dialoguePath(balloon, false))
+      assert.equal(path, dialoguePath({ layer: balloon, hasTails: false }))
     } else {
-      assert.equal(path, balloonPath(balloon))
+      assert.equal(path, balloonPath({ layer: balloon }))
     }
   }
   assert.equal(distinct.size, 3)
@@ -162,7 +174,11 @@ test('工程归档与撤销保留合泡前的专业轮廓及自定义效果', (t
   })
   page.layers = [source, target, effect]
   const run = (action: unknown) =>
-    store.execute(action, store.project.revision, crypto.randomUUID())
+    store.execute({
+      input: action,
+      expectedRevision: store.project.revision,
+      operationId: crypto.randomUUID(),
+    })
   run({ type: 'balloon.merge', pageId: page.id, id: source.id, otherId: target.id })
   assert.deepEqual(
     store.project.pages[0].layers.find((layer) => layer.id === target.id)?.lobes?.[0].contour,

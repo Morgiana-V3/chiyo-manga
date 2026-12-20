@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { draftCaptions, importNovelPrompt } from '../src/shared/novel-draft'
-import { generationInputSchema } from '../src/shared/model'
+
+import { draftCaptions, importNovelPrompt } from '@/shared/novel-draft'
+import { generationInputSchema } from '@/shared/model'
 
 test('NovelPrompt 完整分节文本保持加权画师、跨格出场、互动及各自负面，真实请求与预览共用编译', () => {
   const fields = importNovelPrompt(`[Prompt]
@@ -49,8 +50,9 @@ test('纯角色页面可以导入；错误位置、超过六次出场和不完�
     '[Character 1 @ A6]\ninvalid',
     '[Character 1 Undesired Content]\nwrong',
     Array.from({ length: 7 }, (_, i) => '[Character ' + (i + 1) + ']\nx').join('\n'),
-  ])
+  ]) {
     assert.throws(() => importNovelPrompt(text))
+  }
 })
 
 test('从分节稿追加互动时仍让说话人的 Text 块位于末尾', () => {

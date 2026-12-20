@@ -1,9 +1,14 @@
-import type { Layer } from './model'
+/** 根据排字占用范围估算气泡的可用空间，给出收紧留白和调整间距的建议。 */
+import type { Layer } from '@/shared/schema/project'
+
 import { balloonInset, layoutText } from './text-layout'
 
-// Fit the body around the existing line breaks. The original rectangle is the
-// envelope set by the artist. No expansion over adjoining faces / panel edges.
-export function canFitBalloon(l: Layer) {
+// 保持原有断行，把气泡限制在作者设定的外框内，避免扩张后盖住邻近人脸或格边。
+/**
+ * 判断气泡是否支持按文字自动调整大小。
+ * @example canFitBalloon(l)
+ */
+export const canFitBalloon = (l: Layer) => {
   return (
     l.kind === 'balloon' &&
     !!l.balloonStyle &&
@@ -14,27 +19,36 @@ export function canFitBalloon(l: Layer) {
   )
 }
 
-export function balloonFit(
-  layer: Layer,
-  layout: typeof layoutText = layoutText,
-  keepTip = true,
-): Partial<Layer> | undefined {
+/**
+ * 根据文字试排生成气泡尺寸修改，可选择保留尾尖位置。
+ * @example balloonFit({ layer, layout, isTipPreserved })
+ */
+export const balloonFit = ({
+  layer,
+  layout = layoutText,
+  isTipPreserved = true,
+}: {
+  layer: Layer
+  layout?: typeof layoutText
+  isTipPreserved?: boolean
+}): Partial<Layer> | undefined => {
   if (!canFitBalloon(layer) || !layer.text.trim()) return
-  const b = layout(layer)
+  const b = layout({ layer })
   if (b.overflow || !b.lines.length) return
   const longest = Math.max(...b.extents)
   const across = b.lineHeight * b.lines.length
   const pad = layer.textPadding ?? 14
-  const note = layer.balloonStyle === 'caption'
+  const isNote = layer.balloonStyle === 'caption'
   const fraction = 1 - 2 * balloonInset(layer)
-  const minimum = (note ? 1.98 : 2.55) * b.size
-  // The safety rectangle is only an inner bound. Give single characters a
-  // nearly square label, and keep enough paper around the first / last glyph.
+  const minimum = (isNote ? 1.98 : 2.55) * b.size
+  // 安全框只约束内部空间。单个字尽量使用接近正方形的框，并给首尾文字留出纸白。
   const cover = (used: number, margin: number) =>
     Math.ceil(Math.max((used + 2 * pad) / fraction, used + margin * b.size, minimum))
-  let along = cover(longest, note ? 1 : 1.45)
-  let cross = cover(across, note ? 0.67 : 1.18)
-  if (b.lines.length === 1 && longest <= b.advance) along = cross = Math.max(along, cross)
+  let along = cover(longest, isNote ? 1 : 1.45)
+  let cross = cover(across, isNote ? 0.67 : 1.18)
+  if (b.lines.length === 1 && longest <= b.advance) {
+    along = cross = Math.max(along, cross)
+  }
   const width = Math.min(layer.width, layer.vertical ? cross : along)
   const height = Math.min(layer.height, layer.vertical ? along : cross)
   if (width === layer.width && height === layer.height) return
@@ -44,12 +58,11 @@ export function balloonFit(
     x: layer.x + (layer.width - width) / 2,
     y: layer.y + (layer.height - height) / 2,
   }
-  // Both rectangles rotate about the same centre. A user-drawn or anchored tip
-  // must stay on the same point of the page. New unpinned tails scale with the body.
-  if (layer.tails?.length && (keepTip || layer.tails.some((t) => t.anchor))) {
+  // 两个矩形绕同一中心旋转。手绘或锚定的尾尖保持纸面位置，未固定的新尾巴随气泡缩放。
+  if (layer.tails?.length && (isTipPreserved || layer.tails.some((t) => t.anchor))) {
     const tails: NonNullable<Layer['tails']> = []
     for (const t of layer.tails) {
-      if (!keepTip && !t.anchor) {
+      if (!isTipPreserved && !t.anchor) {
         tails.push(t)
         continue
       }
@@ -62,7 +75,7 @@ export function balloonFit(
     }
     next.tails = tails
   }
-  const after = layout({ ...layer, ...next })
+  const after = layout({ layer: { ...layer, ...next } })
   if (
     after.overflow ||
     after.size !== b.size ||
@@ -75,11 +88,13 @@ export function balloonFit(
   return next
 }
 
-// Leave deliberate pauses alone unless the letterer explicitly accepts a preview.
-// Minor variations are normal. Only surface a whole character of spare space
-// taking up at least a quarter of one dimension.
-export function spacingSuggestion(layer: Layer, layout: typeof layoutText = layoutText) {
-  const patch = balloonFit(layer, layout)
+// 只有多出一整字且达到该方向四分之一的留白才提示调整，作者确认前保留有意安排的停顿。
+/**
+ * 仅当气泡可明显收紧时返回尺寸建议，其余情况返回 undefined。
+ * @example spacingSuggestion(layer, layout)
+ */
+export const spacingSuggestion = (layer: Layer, layout: typeof layoutText = layoutText) => {
+  const patch = balloonFit({ layer, layout })
   if (!patch?.width || !patch.height) return
   const large = (old: number, next: number) => old - next >= Math.max(layer.fontSize, old * 0.25)
   if (large(layer.width, patch.width) || large(layer.height, patch.height)) return patch

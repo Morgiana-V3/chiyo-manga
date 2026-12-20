@@ -1,43 +1,8 @@
+/** 整理分镜技法的适用场景、镜头步骤、版式与参考资料，提供按编号及关键词查询。 */
 import { studySources, techniqueStudies } from './technique-studies'
+import type { StoryboardTechnique } from './technique-types'
 
-export type TechniqueLayout =
-  | 'single'
-  | 'pair'
-  | 'triptych'
-  | 'hero'
-  | 'inset'
-  | 'diagonal'
-  | 'column'
-  | 'grid'
-  | 'panorama'
-  | 'borderless'
-  | 'bleed'
-  | 'pause'
-  | 'staggered'
-  | 'vertical-span'
-  | 'diagonal-strips'
-  | 'spread'
-  | 'overlap'
-  | 'portrait-sidebar'
-  | 'serpentine'
-  | 'split-top'
-  | 'split-middle'
-  | 'wide-first'
-  | 'wide-middle'
-  | 'wide-last'
-
-export interface StoryboardTechnique {
-  id: string
-  name: string
-  group: string
-  aliases: string[]
-  use: string
-  caution: string
-  layout: TechniqueLayout
-  beats: { title: string; direction: string }[]
-  sourceSteps?: number[]
-  sources: string[]
-}
+export type { TechniqueLayout, StoryboardTechnique } from './technique-types'
 
 export const techniqueSources: Record<string, { label: string; url: string }> = {
   ...studySources,
@@ -2594,7 +2559,12 @@ export const storyboardTechniques: StoryboardTechnique[] = [
 
 export const techniqueById = new Map(storyboardTechniques.map((entry) => [entry.id, entry]))
 export const techniqueGroups = [...new Set(storyboardTechniques.map((entry) => entry.group))]
-export function findTechniques(query: string, group = '') {
+
+/**
+ * 根据检索词和分组查找分镜技法。
+ * @example findTechniques(query, group)
+ */
+export const findTechniques = (query: string, group = '') => {
   const words = query.trim().toLowerCase().split(/\s+/u).filter(Boolean)
   return storyboardTechniques.filter((entry) => {
     if (group && entry.group !== group) return false

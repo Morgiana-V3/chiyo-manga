@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bookNavigation, matchPage } from '../src/renderer/src/board/book-navigation'
-import { createProject } from '../src/shared/model'
-import { blankBookPage } from '../src/shared/book-spreads'
+
+import { bookNavigation, matchPage } from '@/renderer/src/service/book-navigation'
+import { createProject } from '@/shared/model'
+import { blankBookPage } from '@/shared/book-spreads'
 
 test('正稿前后翻页跳过备选和跨页第二面，按纸本页码检索能定位跨页任意一侧', () => {
   const project = createProject()
   const cover = project.pages[0]
-  const wide = blankBookPage(cover, 2, true)
+  const wide = blankBookPage({ paper: cover, start: 2, isSpread: true })
   wide.name = '隧道口'
   wide.variantGroupId = crypto.randomUUID()
   const option = { ...wide, id: crypto.randomUUID(), name: '逆光', adopted: false }
-  const last = blankBookPage(cover, 4, false)
+  const last = blankBookPage({ paper: cover, start: 4, isSpread: false })
   project.pages = [cover, wide, option, last]
   const first = bookNavigation(project, cover.id)
   assert.equal(first.rtl, true)
@@ -24,7 +25,9 @@ test('正稿前后翻页跳过备选和跨页第二面，按纸本页码检索�
   assert.equal(alternate.previous?.page.id, cover.id)
   assert.equal(alternate.next?.page.id, last.id)
   const spread = bookNavigation(project, wide.id).current!
-  for (const query of ['2', 'P3', 'p2', ' 3 ', '隧道']) assert.ok(matchPage(spread, query))
+  for (const query of ['2', 'P3', 'p2', ' 3 ', '隧道']) {
+    assert.ok(matchPage(spread, query))
+  }
   assert.equal(matchPage(spread, '1'), false)
   assert.equal(matchPage(spread, '4'), false)
   assert.equal(matchPage(alternate.current!, '备选'), true)
@@ -38,7 +41,7 @@ test('正稿前后翻页跳过备选和跨页第二面，按纸本页码检索�
 
 test('独立备选没有虚构的页码或相邻页，仍可通过页名查找', () => {
   const project = createProject()
-  const spare = blankBookPage(project.pages[0], 2, false)
+  const spare = blankBookPage({ paper: project.pages[0], start: 2, isSpread: false })
   spare.name = '尾页备选'
   spare.adopted = false
   project.pages.push(spare)

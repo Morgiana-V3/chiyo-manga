@@ -7,37 +7,34 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { unzipSync, strFromU8 } from 'fflate'
 import sharp from 'sharp'
+
 import {
   annotationHitPanel,
   aiSettingsSchema,
   pageAnnotationSchema,
   type PageAnnotation,
-} from '../src/shared/annotations'
+} from '@/shared/annotations'
 import {
   actionSchema,
   createProject,
   makeLayer,
   isBlankPage,
   validateProject,
-} from '../src/shared/model'
-
-import { draftFrame } from '../src/shared/draft-studio'
-import { paperPoint } from '../src/shared/tail-anchor'
-
-import { ProjectStore } from '../src/main/project-store'
-import { loadAiSettings, saveAiSettings, publicAiSettings } from '../src/main/ai-settings'
+} from '@/shared/model'
+import { draftFrame } from '@/shared/draft-studio'
+import { paperPoint } from '@/shared/tail-anchor'
+import { ProjectStore } from '@/main/module/project'
+import { aiSettingsService } from '@/main/module/settings'
 import {
-  callOpenAIAnnotationEdit,
-  compositeLocalEdit,
   computeAnnotationTransform,
-  prepareAnnotationEdit,
   renderAnnotationMask,
-  restoreAnnotationEdit,
-} from '../src/main/annotation-edit'
-import { allBoardItems, ownerAnnotation, cardImageId } from '../src/shared/board'
-import { AnnotationQueue } from '../src/main/annotation-queue'
+  annotationEditService,
+  AnnotationQueue,
+} from '@/main/module/generation'
+import { allBoardItems, ownerAnnotation, cardImageId } from '@/shared/board'
+import { outcome } from '@/shared/outcome'
 
-function annotation(panelId: string | null, patch: Partial<PageAnnotation> = {}) {
+const annotation = (panelId: string | null, patch: Partial<PageAnnotation> = {}) => {
   return pageAnnotationSchema.parse({
     id: randomUUID(),
     index: 1,
@@ -49,20 +46,24 @@ function annotation(panelId: string | null, patch: Partial<PageAnnotation> = {})
     ...patch,
   })
 }
-async function workspace(t: TestContext) {
+const workspace = async (t: TestContext) => {
   const dir = await mkdtemp(join(tmpdir(), 'chiyo-annotation-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   return new ProjectStore(dir, { root: dir, dataDirectory: dir, mode: 'test', mcpConfig: '' })
 }
-function solid(width: number, height: number, background: string) {
+const solid = (width: number, height: number, background: string) => {
   return sharp({ create: { width, height, channels: 4, background } })
     .png()
     .toBuffer()
 }
-function command(store: ProjectStore, input: unknown) {
-  return store.execute(input, store.project.revision, randomUUID())
+const command = (store: ProjectStore, input: unknown) => {
+  return store.execute({
+    input,
+    expectedRevision: store.project.revision,
+    operationId: randomUUID(),
+  })
 }
-async function until(ready: () => boolean) {
+const until = async (ready: () => boolean) => {
   const end = Date.now() + 10000
   while (!ready()) {
     assert.ok(Date.now() < end, '未等到任务状态变化')
@@ -93,11 +94,13 @@ test('旋转多边形按可见层序命中并返回格内坐标', () => {
     group,
     makeLayer('panel', { ...front, id: randomUUID(), folderId: group.id }),
   ]
-  const hit = annotationHitPanel(page, ...paperPoint(front, [45, 20]))
+  const [pageX, pageY] = paperPoint(front, [45, 20])
+  const hit = annotationHitPanel({ page, pageX, pageY })
   assert.equal(hit?.panel.id, front.id)
   assert.ok(hit.local.every((n) => Math.abs(n - 0.25) < 1e-12))
-  assert.equal(annotationHitPanel(page, ...paperPoint(front, [150, 72]))?.panel.id, back.id)
-  assert.equal(annotationHitPanel(page, 500, 500), null)
+  const [outsideX, outsideY] = paperPoint(front, [150, 72])
+  assert.equal(annotationHitPanel({ page, pageX: outsideX, pageY: outsideY })?.panel.id, back.id)
+  assert.equal(annotationHitPanel({ page, pageX: 500, pageY: 500 }), null)
 })
 
 test('批注稀疏更新、跨页采用和历史保留候选；删除格框可重绑', async (t) => {
@@ -109,7 +112,9 @@ test('批注稀疏更新、跨页采用和历史保留候选；删除格框可�
   command(store, { type: 'layer.add', layer: panel })
   const art = makeLayer('stroke', { parentId: panel.id })
   const text = makeLayer('balloon', { parentId: panel.id })
-  for (const layer of [art, text]) command(store, { type: 'layer.add', layer })
+  for (const layer of [art, text]) {
+    command(store, { type: 'layer.add', layer })
+  }
   const a = annotation(panel.id, { references: [{ assetId: ref.id, role: 'character' }] })
   command(store, { type: 'annotation.add', annotation: a })
   assert.throws(() => command(store, { type: 'annotation.add', annotation: a }), /重复/)
@@ -126,8 +131,9 @@ test('批注稀疏更新、跨页采用和历史保留候选；删除格框可�
     { panelId: art.id },
     { adoptedAssetId: randomUUID() },
     { candidateAssetIds: [randomUUID()] },
-  ])
+  ]) {
     assert.throws(() => command(store, { type: 'annotation.update', id: a.id, patch }))
+  }
   assert.deepEqual(
     actionSchema.parse({ type: 'annotation.update', id: a.id, patch: { prompt: '换装' } }),
     { type: 'annotation.update', id: a.id, patch: { prompt: '换装' } },
@@ -201,7 +207,7 @@ test('底稿分格再次切分后两份裁框、子图和批注使用各自坐�
   )
   const id = randomUUID()
   command(store, { type: 'draft.cut', pageId, panelId: id, frame })
-  for (const [index, x] of [0.25, 0.75].entries())
+  for (const [index, x] of [0.25, 0.75].entries()) {
     command(store, {
       type: 'annotation.add',
       annotation: annotation(id, {
@@ -210,6 +216,7 @@ test('底稿分格再次切分后两份裁框、子图和批注使用各自坐�
         region: { shape: 'circle', center: [x, 0.5], radius: 0.1 },
       }),
     })
+  }
   const next = randomUUID()
   const child = randomUUID()
   command(store, {
@@ -239,14 +246,14 @@ test('底稿分格再次切分后两份裁框、子图和批注使用各自坐�
     const a = page.annotations![i]
     assert.equal(a.panelId, panelId)
     assert.deepEqual(a.region.center, [0.5, 0.5])
-    const prepared = await prepareAnnotationEdit(
-      store.project,
+    const prepared = await annotationEditService.prepareAnnotationEdit({
+      project: store.project,
       pageId,
-      a.id,
-      (v) => store.assetPath(v),
-      async () => assert.fail('底稿模式不读取画布'),
-      aiSettingsSchema.parse({}),
-    )
+      annotationId: a.id,
+      assetPath: (v) => store.assetPath(v),
+      renderPanelInk: async () => assert.fail('底稿模式不读取画布'),
+      settings: aiSettingsSchema.parse({}),
+    })
     assert.equal(prepared.transform.sourceWidth, 128)
   }
 })
@@ -260,7 +267,12 @@ test('圆、框、多边形与挖空按像素中心交集；保护像素的四�
   const source = await sharp(sourceData, { raw: { width, height, channels: 4 } })
     .png()
     .toBuffer()
-  const t = computeAnnotationTransform(width, height, 96, 96)
+  const t = computeAnnotationTransform({
+    sourceWidth: width,
+    sourceHeight: height,
+    targetWidth: 96,
+    targetHeight: 96,
+  })
   assert.deepEqual([t.left, t.top, t.innerWidth, t.innerHeight], [0, 24, 96, 48])
   const ret = await solid(48, 48, 'red')
   for (const shape of ['circle', 'rect', 'polygon'] as const) {
@@ -285,32 +297,48 @@ test('圆、框、多边形与挖空按像素中心交集；保护像素的四�
         ],
       },
     })
-    const mask = await renderAnnotationMask(a, width, height, [
-      [0, 0],
-      [1, 0],
-      [0, 1],
-    ])
+    const mask = await renderAnnotationMask({
+      annotation: a,
+      width,
+      height,
+      vertices: [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+      ],
+    })
     const alpha = await sharp(mask.openaiMaskPng).extractChannel('alpha').raw().toBuffer()
-    const result = await sharp(await compositeLocalEdit(source, ret, t, mask.compositeAlphaBuffer))
+    const result = await sharp(
+      await annotationEditService.compositeLocalEdit({
+        sourcePanelPng: source,
+        returnedPng: ret,
+        transform: t,
+        compositeAlphaBuffer: mask.compositeAlphaBuffer,
+      }),
+    )
       .raw()
       .toBuffer()
     let changed = 0
     for (let i = 0; i < width * height; i++) {
       const x = ((i % width) + 0.5) / width
       const y = (Math.floor(i / width) + 0.5) / height
-      let inside = x >= 0.25 && x < 0.75 && y >= 0.25 && y < 0.75
-      if (shape === 'circle')
-        inside = ((x - 0.5) * width) ** 2 + ((y - 0.5) * height) ** 2 <= 16 ** 2
-      if (shape === 'polygon')
-        inside = y >= 0.25 && y < 0.75 && x >= 0.25 + (y - 0.25) / 2 && x < 0.75 - (y - 0.25) / 2
-      inside = inside && x + y < 1 && !(x >= 0.43 && x < 0.57 && y >= 0.45 && y < 0.55)
-      assert.equal(alpha[i], inside ? 0 : 255)
-      assert.equal(mask.compositeAlphaBuffer[i], inside ? 255 : 0)
+      let isInside = x >= 0.25 && x < 0.75 && y >= 0.25 && y < 0.75
+      if (shape === 'circle') {
+        isInside = ((x - 0.5) * width) ** 2 + ((y - 0.5) * height) ** 2 <= 16 ** 2
+      }
+      if (shape === 'polygon') {
+        isInside = y >= 0.25 && y < 0.75 && x >= 0.25 + (y - 0.25) / 2 && x < 0.75 - (y - 0.25) / 2
+      }
+      isInside = isInside && x + y < 1 && !(x >= 0.43 && x < 0.57 && y >= 0.45 && y < 0.55)
+      assert.equal(alpha[i], isInside ? 0 : 255)
+      assert.equal(mask.compositeAlphaBuffer[i], isInside ? 255 : 0)
       assert.deepEqual(
         result.subarray(i * 4, i * 4 + 4),
-        inside ? Buffer.from([255, 0, 0, 255]) : sourceData.subarray(i * 4, i * 4 + 4),
+        isInside ? Buffer.from([255, 0, 0, 255]) : sourceData.subarray(i * 4, i * 4 + 4),
       )
-      if (inside) changed++
+      if (isInside) {
+        changed++
+      }
     }
     assert.ok(changed > 0)
   }
@@ -319,7 +347,12 @@ test('圆、框、多边形与挖空按像素中心交集；保护像素的四�
     [150, 9000],
     [8000, 8000],
   ]) {
-    const t = computeAnnotationTransform(w, h, w, h)
+    const t = computeAnnotationTransform({
+      sourceWidth: w,
+      sourceHeight: h,
+      targetWidth: w,
+      targetHeight: h,
+    })
     assert.ok(
       t.width % 16 === 0 &&
         t.height % 16 === 0 &&
@@ -360,14 +393,14 @@ test('编辑包与 API 共用首图、局部取景与补白；两种返图格式
     systemPrompt: '专用规则',
   })
   const pageId = store.project.activePageId
-  const p = await prepareAnnotationEdit(
-    store.project,
+  const p = await annotationEditService.prepareAnnotationEdit({
+    project: store.project,
     pageId,
-    a.id,
-    (v) => store.assetPath(v),
-    async () => src,
+    annotationId: a.id,
+    assetPath: (v) => store.assetPath(v),
+    renderPanelInk: async () => src,
     settings,
-  )
+  })
   for (const [i, width, height] of [
     [0, 1536, 1024],
     [1, 17, 11],
@@ -389,9 +422,12 @@ test('编辑包与 API 共用首图、局部取景与补白；两种返图格式
     '衣领',
     '修复',
     '发型',
-  ])
+  ]) {
     assert.ok(p.prompt.includes(word))
-  const restored = await sharp(await restoreAnnotationEdit(p.pictures[0].data, p.transform))
+  }
+  const restored = await sharp(
+    await annotationEditService.restoreAnnotationEdit(p.pictures[0].data, p.transform),
+  )
     .raw()
     .toBuffer()
   assert.equal(restored[0], 17)
@@ -418,7 +454,11 @@ test('编辑包与 API 共用首图、局部取景与补白；两种返图格式
       })
     }
     assert.deepEqual(
-      await callOpenAIAnnotationEdit(settings, { ...p, annotation: { ...a, mode } }, send),
+      await annotationEditService.callOpenAIAnnotationEdit({
+        settings,
+        prepared: { ...p, annotation: { ...a, mode } },
+        fetchImpl: send,
+      }),
       src,
     )
   }
@@ -458,22 +498,25 @@ test('设置持久化且环境密钥不进入配置、工程或公开设置', as
   const store = await workspace(t)
   const prior = process.env.OPENAI_API_KEY
   t.after(() => {
-    if (prior === undefined) delete process.env.OPENAI_API_KEY
-    else process.env.OPENAI_API_KEY = prior
+    if (prior === undefined) {
+      delete process.env.OPENAI_API_KEY
+    } else {
+      process.env.OPENAI_API_KEY = prior
+    }
   })
   process.env.OPENAI_API_KEY = 'env-test-secret'
-  const settings = saveAiSettings(store.directory, { concurrency: 3, quality: 'low' })
+  const settings = aiSettingsService.save(store.directory, { concurrency: 3, quality: 'low' })
   assert.equal(settings.apiKey, 'env-test-secret')
-  assert.equal(publicAiSettings(settings).hasApiKey, true)
-  assert.ok(!JSON.stringify(publicAiSettings(settings)).includes('secret'))
+  assert.equal(aiSettingsService.getPublicSettings(settings).hasApiKey, true)
+  assert.ok(!JSON.stringify(aiSettingsService.getPublicSettings(settings)).includes('secret'))
   assert.equal(
     JSON.parse(await readFile(join(store.directory, 'ai-settings.json'), 'utf8')).apiKey,
     '',
   )
-  saveAiSettings(store.directory, { apiKey: 'saved-test-secret' })
-  assert.equal(loadAiSettings(store.directory).quality, 'low')
-  assert.equal(loadAiSettings(store.directory).apiKey, 'saved-test-secret')
-  assert.throws(() => saveAiSettings(store.directory, { concurrency: 4 }))
+  aiSettingsService.save(store.directory, { apiKey: 'saved-test-secret' })
+  assert.equal(aiSettingsService.load(store.directory).quality, 'low')
+  assert.equal(aiSettingsService.load(store.directory).apiKey, 'saved-test-secret')
+  assert.throws(() => aiSettingsService.save(store.directory, { concurrency: 4 }))
   const path = join(store.directory, 'saved.chiyo')
   store.save(path)
   assert.ok(!strFromU8(unzipSync(await readFile(path))['project.json']).includes('secret'))
@@ -483,11 +526,15 @@ test('跨格并发、同格串行；切页、撤销和单条失败不阻塞付�
   const store = await workspace(t)
   const panels = [makeLayer('panel'), makeLayer('panel', { x: 550 })]
   const pageId = store.project.activePageId
-  for (const layer of panels) command(store, { type: 'layer.add', layer })
+  for (const layer of panels) {
+    command(store, { type: 'layer.add', layer })
+  }
   const list = [0, 0, 1, 1].map((n, i) =>
     annotation(panels[n].id, { index: i + 1, prompt: 'task-' + i }),
   )
-  for (const a of list) command(store, { type: 'annotation.add', annotation: a })
+  for (const a of list) {
+    command(store, { type: 'annotation.add', annotation: a })
+  }
   const src = await solid(32, 32, 'white')
   const releases = new Map<number, () => void>()
   const started: number[] = []
@@ -497,8 +544,9 @@ test('跨格并发、同格串行；切页、撤销和单条失败不阻塞付�
     renderPanelInk: async (page, panel) => {
       assert.equal(page, pageId)
       renderIds.push(panel)
-      if (renderIds.filter((id) => id === panels[1].id).length === 2 && panel === panels[1].id)
+      if (renderIds.filter((id) => id === panels[1].id).length === 2 && panel === panels[1].id) {
         throw new Error('渲染失败')
+      }
       return src
     },
     fetchImpl: async (_url, init) => {
@@ -520,7 +568,7 @@ test('跨格并发、同格串行；切页、撤销和单条失败不阻塞付�
   assert.ok(queued.project.pages[0].annotations!.every((a) => a.status === 'queued'))
   await until(() => started.length === 2)
   assert.deepEqual([...started].sort(), [0, 2])
-  assert.equal(store.busy, false)
+  assert.equal(store.isBusy, false)
   command(store, { type: 'project.rename', name: '任务期间编辑' })
   releases.get(2)!()
   const annotations = () => store.project.pages[0].annotations!
@@ -552,7 +600,9 @@ test('跨格并发、同格串行；切页、撤销和单条失败不阻塞付�
     annotations().flatMap((a) => a.candidateAssetIds),
     ids,
   )
-  for (const id of ids) assert.ok(store.project.assets.some((a) => a.id === id))
+  for (const id of ids) {
+    assert.ok(store.project.assets.some((a) => a.id === id))
+  }
   validateProject(store.project)
   command(store, { type: 'history.redo' })
   assert.equal(store.project.name, '任务期间编辑')
@@ -602,7 +652,9 @@ test('同一批注的两轮修订各自绑定原图，工程归档后仍可跨�
       ?.sourceSnapshotAssetId
     assert.ok(snapshot)
     assert.deepEqual(await readFile(store.assetPath(snapshot)), sources[index])
-    if (index === 1) assert.equal(note.sourceSnapshotAssetId, snapshot)
+    if (index === 1) {
+      assert.equal(note.sourceSnapshotAssetId, snapshot)
+    }
   }
   command(store, {
     type: 'annotation.adopt',
@@ -620,7 +672,9 @@ test('取消排队和运行中的任务，中止信号送达；迟到的返图�
   const panel = makeLayer('panel')
   command(store, { type: 'layer.add', layer: panel })
   const annotations = [annotation(panel.id), annotation(panel.id)]
-  for (const a of annotations) command(store, { type: 'annotation.add', annotation: a })
+  for (const a of annotations) {
+    command(store, { type: 'annotation.add', annotation: a })
+  }
   const src = await solid(32, 32, 'red')
   const signals: AbortSignal[] = []
   const replies: Array<() => void> = []
@@ -649,9 +703,9 @@ test('取消排队和运行中的任务，中止信号送达；迟到的返图�
   replies[0]()
   queue.enqueue(pageId, [annotations[0].id])
   await until(() => signals.length === 2)
-  // Even reopening the same project (same UUIDs) creates a different session.
+  // 重开同一工程时各项标识不变，但会话必须更新。
   const replacement = structuredClone(store.project)
-  store.replace(replacement)
+  store.replace({ project: replacement })
   assert.equal(signals[1].aborted, true)
   replies[1]()
   await pause(25)
@@ -669,8 +723,9 @@ test('重启恢复仅发送真实入队的排队任务；删除运行中批注�
   const interrupted = annotation(panel.id)
   const queued = annotation(panel.id)
   const forged = annotation(panel.id, { latestJobId: randomUUID(), status: 'queued' })
-  for (const a of [interrupted, queued, forged])
+  for (const a of [interrupted, queued, forged]) {
     command(original, { type: 'annotation.add', annotation: a })
+  }
   // 普通编辑动作不能伪造 queued 任务
   assert.equal(original.project.pages[0].annotations![2].status, 'draft')
   assert.throws(
@@ -683,8 +738,8 @@ test('重启恢复仅发送真实入队的排队任务；删除运行中批注�
     /任务队列/,
   )
   const queuedJobId = randomUUID()
-  original.updateCurrent(
-    (project) => {
+  original.updateCurrent({
+    mutate: (project) => {
       const list = project.pages[0].annotations!
       list[0].status = 'running'
       list[0].latestJobId = randomUUID()
@@ -692,9 +747,9 @@ test('重启恢复仅发送真实入队的排队任务；删除运行中批注�
       list[1].latestJobId = queuedJobId
       return true
     },
-    false,
-    [queuedJobId],
-  )
+    isHistoryEnabled: false,
+    enqueuedIds: [queuedJobId],
+  })
   const store = new ProjectStore(original.directory, original.runtime)
   const src = await solid(32, 32, 'red')
   let resolveRequest: (() => void) | undefined
@@ -743,14 +798,14 @@ test('一键锚定整页底稿是单步撤销；有批注的空画布保留并�
   command(store, { type: 'layer.add', layer: panel })
   const a = annotation(panel.id, { mode: 'whole-panel', sourceMode: 'draft' })
   command(store, { type: 'annotation.add', annotation: a })
-  const prepared = await prepareAnnotationEdit(
-    store.project,
-    draft.id,
-    a.id,
-    (id) => store.assetPath(id),
-    async () => assert.fail('使用已锚定底稿'),
-    aiSettingsSchema.parse({}),
-  )
+  const prepared = await annotationEditService.prepareAnnotationEdit({
+    project: store.project,
+    pageId: draft.id,
+    annotationId: a.id,
+    assetPath: (id) => store.assetPath(id),
+    renderPanelInk: async () => assert.fail('使用已锚定底稿'),
+    settings: aiSettingsSchema.parse({}),
+  })
   assert.deepEqual([prepared.transform.sourceWidth, prepared.transform.sourceHeight], [64, 32])
   assert.deepEqual(
     [...(await sharp(prepared.sourcePanelPng).removeAlpha().raw().toBuffer()).subarray(0, 3)],
@@ -759,7 +814,12 @@ test('一键锚定整页底稿是单步撤销；有批注的空画布保留并�
 })
 
 test('整格返图先按已发送画布对齐，再去除真正的补白', async () => {
-  const t = computeAnnotationTransform(40, 20, 80, 80)
+  const t = computeAnnotationTransform({
+    sourceWidth: 40,
+    sourceHeight: 20,
+    targetWidth: 80,
+    targetHeight: 80,
+  })
   const red = await solid(40, 20, 'red')
   const blue = await solid(20, 20, 'blue')
   const small = await sharp(await solid(40, 40, 'lime'))
@@ -769,7 +829,7 @@ test('整格返图先按已发送画布对齐，再去除真正的补白', async
     ])
     .png()
     .toBuffer()
-  const result = await sharp(await restoreAnnotationEdit(small, t))
+  const result = await sharp(await annotationEditService.restoreAnnotationEdit(small, t))
     .removeAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true })
@@ -785,18 +845,20 @@ test('整格返图先按已发送画布对齐，再去除真正的补白', async
 
 test('更换 API 域名清空旧密钥并拒绝第三方明文 HTTP；换格自动清空旧候选与支持清空保留要求', async (t) => {
   const store = await workspace(t)
-  saveAiSettings(store.directory, {
+  aiSettingsService.save(store.directory, {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: 'sk-official-secret',
   })
-  assert.equal(loadAiSettings(store.directory).apiKey, 'sk-official-secret')
+  assert.equal(aiSettingsService.load(store.directory).apiKey, 'sk-official-secret')
   assert.throws(
-    () => saveAiSettings(store.directory, { baseUrl: 'http://evil.example.com/v1' }),
+    () => aiSettingsService.save(store.directory, { baseUrl: 'http://evil.example.com/v1' }),
     /HTTPS/,
   )
-  const switched = saveAiSettings(store.directory, { baseUrl: 'https://relay.example.com/v1' })
+  const switched = aiSettingsService.save(store.directory, {
+    baseUrl: 'https://relay.example.com/v1',
+  })
   assert.equal(switched.apiKey, '')
-  assert.equal(publicAiSettings(switched).hasApiKey, false)
+  assert.equal(aiSettingsService.getPublicSettings(switched).hasApiKey, false)
 
   const panelA = makeLayer('panel', { name: 'A 格' })
   const panelB = makeLayer('panel', { name: 'B 格', x: 500 })
@@ -816,13 +878,54 @@ test('更换 API 域名清空旧密钥并拒绝第三方明文 HTTP；换格自�
   assert.equal(store.project.pages[0].annotations![0].status, 'draft')
 })
 
-for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const)
+test('待提交卡片批注可改、可删、可撤销，不能改底图或覆盖已入队的结果', async (t) => {
+  const store = await workspace(t)
+  const source = await store.importImage(await solid(96, 80, '#123'), 'artwork')
+  const cardId = randomUUID()
+  command(store, {
+    type: 'board.item.add',
+    item: { kind: 'image', id: cardId, x: 0, y: 0, width: 240, height: 200, assetId: source.id },
+  })
+  const a = annotation(null, { cardSource: { assetId: source.id }, prompt: '一稿' })
+  command(store, { type: 'board.annotation.add', cardId, annotation: a })
+  const current = () => ownerAnnotation(store.project, cardId, a.id)
+  const edit = {
+    type: 'board.annotation.edit-draft',
+    cardId,
+    annotationId: a.id,
+    patch: { prompt: '二稿', mode: 'local', region: a.region, references: [] },
+  }
+  const remove = { type: 'board.annotation.remove-draft', cardId, annotationId: a.id }
+  assert.throws(() =>
+    command(store, { ...edit, patch: { ...edit.patch, cardSource: { assetId: randomUUID() } } }),
+  )
+  command(store, edit)
+  assert.equal(current()?.prompt, '二稿')
+  assert.equal(current()?.cardSource?.assetId, source.id)
+  assert.equal(current()?.status, 'draft')
+  command(store, remove)
+  assert.equal(current(), undefined)
+  command(store, { type: 'history.undo' })
+  assert.equal(current()?.prompt, '二稿')
+  command(store, { type: 'history.undo' })
+  assert.equal(current()?.prompt, '一稿')
+  for (const status of ['queued', 'running', 'ready', 'adopted'] as const) {
+    current()!.status = status
+    assert.throws(() => command(store, edit), /尚未提交/)
+    assert.throws(() => command(store, remove), /尚未提交/)
+    assert.equal(current()?.prompt, '一稿')
+  }
+})
+
+for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const) {
   test(kind + ' 卡片队列锁定提交快照，按原图回贴并单步采用', async (t) => {
     const store = await workspace(t)
     const width = 96
     const height = 80
     const bytes = Buffer.alloc(width * height * 4)
-    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 13 + Math.floor(i / 7)) % 256
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = (i * 13 + Math.floor(i / 7)) % 256
+    }
     const source = await store.importImage(
       await sharp(bytes, { raw: { width, height, channels: 4 } })
         .png()
@@ -831,23 +934,25 @@ for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const)
     )
     const other = await store.importImage(await solid(width, height, '#456'), 'artwork')
     const view = { id: randomUUID(), name: '手部', left: 12, top: 17, width: 40, height: 36 }
-    const cropped = kind === 'image-view'
-    const generation = kind === 'nai-v5' || kind === 'gpt-image'
-    if (cropped) command(store, { type: 'asset.view.set', id: source.id, view })
+    const isCropped = kind === 'image-view'
+    const isGeneration = kind === 'nai-v5' || kind === 'gpt-image'
+    if (isCropped) {
+      command(store, { type: 'asset.view.set', id: source.id, view })
+    }
     const cardId = randomUUID()
     const card = () => allBoardItems(store.project).find((c) => c.id === cardId)!
     command(store, {
       type: 'board.item.add',
       item: {
-        kind: cropped ? 'image' : kind,
+        kind: isCropped ? 'image' : kind,
         id: cardId,
         x: 0,
         y: 0,
         width: 240,
         height: 200,
-        ...(generation
+        ...(isGeneration
           ? { recipe: {}, runAssetIds: [source.id, other.id], displayedAssetId: source.id }
-          : { assetId: source.id, viewId: cropped ? view.id : undefined }),
+          : { assetId: source.id, viewId: isCropped ? view.id : undefined }),
       },
     })
     const region = {
@@ -856,14 +961,14 @@ for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const)
       center: [0.5, 0.5] as [number, number],
     }
     const a = annotation(null, {
-      cardSource: { assetId: source.id, view: cropped ? view : undefined },
+      cardSource: { assetId: source.id, view: isCropped ? view : undefined },
       region,
       prompt: '修改线条',
     })
     command(store, { type: 'board.annotation.add', cardId, annotation: a })
     const edited = await solid(
-      cropped ? view.width : width,
-      cropped ? view.height : height,
+      isCropped ? view.width : width,
+      isCropped ? view.height : height,
       '#123456',
     )
     let requests = 0
@@ -878,12 +983,13 @@ for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const)
       },
     })
     queue.enqueue(cardId, [a.id, a.id])
-    if (generation)
+    if (isGeneration) {
       command(store, {
         type: 'board.item.update',
         id: cardId,
         patch: { displayedAssetId: other.id },
       })
+    }
     const current = () => ownerAnnotation(store.project, cardId, a.id)!
     await until(() => current().status === 'ready' || current().status === 'failed')
     assert.equal(current().status, 'ready', current().errorMessage ?? '')
@@ -891,32 +997,34 @@ for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const)
     assert.equal(current().sourceSnapshotAssetId, source.id)
     const candidate = current().candidateAssetIds[0]
     const pixels = await sharp(store.assetPath(candidate)).ensureAlpha().raw().toBuffer()
-    const rect = cropped ? view : { left: 0, top: 0, width, height }
-    for (let y = 0; y < height; y++)
+    const rect = isCropped ? view : { left: 0, top: 0, width, height }
+    for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const xx = (x + 0.5 - rect.left) / rect.width
         const yy = (y + 0.5 - rect.top) / rect.height
         const i = 4 * (y * width + x)
         if (xx >= 0.25 && xx < 0.75 && yy >= 0.25 && yy < 0.75) {
           assert.deepEqual([...pixels.subarray(i, i + 4)], [18, 52, 86, 255])
-        } else
+        } else {
           assert.ok(
             bytes.subarray(i, i + 4).equals(pixels.subarray(i, i + 4)),
             `外部像素 ${x},${y}`,
           )
+        }
       }
+    }
     const adopt = {
       type: 'board.annotation.adopt',
       cardId,
       annotationId: a.id,
       assetId: candidate,
-      switchDisplay: !generation,
+      switchDisplay: !isGeneration,
     }
     command(store, adopt)
     const after = card()
     if (after.kind === 'image') {
       assert.equal(after.assetId, candidate)
-      assert.equal(after.viewId, cropped ? view.id : undefined)
+      assert.equal(after.viewId, isCropped ? view.id : undefined)
     } else if ('runAssetIds' in after) {
       assert.equal(after.runAssetIds.at(-1), candidate)
       assert.equal(after.displayedAssetId, other.id)
@@ -924,17 +1032,18 @@ for (const kind of ['image', 'image-view', 'nai-v5', 'gpt-image'] as const)
     assert.equal(current().status, 'adopted')
     command(store, { type: 'history.undo' })
     assert.equal(current().status, 'ready')
-    assert.equal(cardImageId(card()), generation ? other.id : source.id)
+    assert.equal(cardImageId(card()), isGeneration ? other.id : source.id)
     command(store, { ...adopt, switchDisplay: true })
     assert.equal(cardImageId(card()), candidate)
     assert.ok(
       (await sharp(store.assetPath(source.id)).ensureAlpha().raw().toBuffer()).equals(bytes),
     )
   })
+}
 
 test('统一删除优先批注，取消失败保留选区，成功取消后删除，可单步撤销图层和批注', async (t) => {
-  const { state, deleteSelection, selectedAnnotationId, error } =
-    await import('../src/renderer/src/editor')
+  const { editorSelection, editorSession, selectedAnnotationId, error, annotationService } =
+    await import('@/renderer/src/service/editor')
   const { nextTick } = await import('vue')
   const store = await workspace(t)
   const layer = makeLayer('panel')
@@ -942,7 +1051,7 @@ test('统一删除优先批注，取消失败保留选区，成功取消后删�
   const a = annotation(layer.id)
   command(store, { type: 'annotation.add', annotation: a })
   store.project.pages[0].annotations![0].status = 'running'
-  let fail = true
+  let failure: unknown = outcome.failure('ACTION_REJECTED', '取消失败')
   const calls: string[] = []
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
@@ -952,7 +1061,9 @@ test('统一删除优先批注，取消失败保留选区，成功取消后删�
           assert.equal(id, a.id)
           assert.equal(pageId, store.project.activePageId)
           calls.push('cancel')
-          if (fail) throw new Error('取消失败')
+          if (failure) {
+            throw failure
+          }
           store.project.pages[0].annotations![0].status = 'draft'
           return store.state()
         },
@@ -965,26 +1076,33 @@ test('统一删除优先批注，取消失败保留选区，成功取消后删�
   })
   t.after(() => {
     Reflect.deleteProperty(globalThis, 'window')
-    state.value = undefined
+    editorSession.clear()
   })
-  state.value = store.state()
+  editorSession.receive(store.state())
   await nextTick()
-  selectedAnnotationId.value = a.id
-  await deleteSelection()
+  editorSelection.setAnnotation(a.id)
+  await annotationService.deleteSelection()
   assert.equal(error.value, '取消失败')
   assert.equal(selectedAnnotationId.value, a.id)
-  fail = false
-  await deleteSelection()
-  assert.deepEqual(calls, ['cancel', 'cancel', 'annotation.remove'])
+  failure = new Error('file C:/private/path.json')
+  await annotationService.deleteSelection()
+  assert.equal(error.value, '未能完成当前操作，请核对工程。')
+  assert.equal(selectedAnnotationId.value, a.id)
+  assert.equal(store.project.pages[0].annotations?.[0].status, 'running')
+  failure = undefined
+  await annotationService.deleteSelection()
+  assert.deepEqual(calls, ['cancel', 'cancel', 'cancel', 'annotation.remove'])
   assert.equal(selectedAnnotationId.value, undefined)
   assert.equal(store.project.pages[0].layers.length, 1)
-  state.value = command(store, { type: 'history.undo' })
+  editorSession.receive(command(store, { type: 'history.undo' }))
   assert.equal(store.project.pages[0].annotations![0].id, a.id)
-  await deleteSelection()
+  await annotationService.deleteSelection()
   assert.equal(store.project.pages[0].layers.length, 0)
-  state.value = command(store, { type: 'history.undo' })
+  editorSession.receive(command(store, { type: 'history.undo' }))
   assert.equal(store.project.pages[0].layers[0].id, layer.id)
-  state.value = command(store, { type: 'layer.update', id: layer.id, patch: { locked: true } })
-  await deleteSelection()
+  editorSession.receive(
+    command(store, { type: 'layer.update', id: layer.id, patch: { locked: true } }),
+  )
+  await annotationService.deleteSelection()
   assert.equal(store.project.selectedId, layer.id)
 })

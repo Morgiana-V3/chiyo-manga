@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { preparePayload } from '../src/main/nai-v5'
-import { naiV5RecipeSchema } from '../src/shared/board'
+
+import { naiV5Service } from '@/main/module/generation'
+import { naiV5RecipeSchema } from '@/shared/board'
 import {
   blockingDescription,
   blockingLayoutSchema,
@@ -12,7 +13,7 @@ import {
   initialBlocking,
   newActor,
   type BlockingLayout,
-} from '../src/shared/scene-blocking'
+} from '@/shared/scene-blocking'
 import {
   changeObstacle,
   drawObstacle,
@@ -27,7 +28,7 @@ import {
   resizeObstacle,
   sightIntersection,
   type BlockingObstacle,
-} from '../src/shared/scene-obstacles'
+} from '@/shared/scene-obstacles'
 
 const counter: BlockingObstacle = {
   id: 1,
@@ -49,7 +50,7 @@ const wall: BlockingObstacle = {
   width: 0.06,
   height: 0.6,
 }
-function scene(...obstacles: BlockingObstacle[]): BlockingLayout {
+const scene = (...obstacles: BlockingObstacle[]): BlockingLayout => {
   return { ...initialBlocking(), obstacles }
 }
 
@@ -230,7 +231,11 @@ test('V5 写入场景和遮挡提示，标定身高不强求全身，保留原�
     ],
   })
   const before = structuredClone(recipe)
-  const result = await preparePayload(recipe, { references: [] }, scene(counter))
+  const result = await naiV5Service.preparePayload({
+    recipe,
+    sources: { references: [] },
+    blocking: scene(counter),
+  })
   const { v4_prompt: positive, v4_negative_prompt: negative } = result.parameters
   assert.match(
     positive.caption.base_caption,
@@ -242,7 +247,11 @@ test('V5 写入场景和遮挡提示，标定身高不强求全身，保留原�
   assert.doesNotMatch(other.char_caption, /full figure/)
   assert.equal(other.centers[0].x, 0.72)
   assert.equal(negative.caption.char_captions[1].char_caption, 'cap')
-  const unobstructed = await preparePayload(recipe, { references: [] }, initialBlocking())
+  const unobstructed = await naiV5Service.preparePayload({
+    recipe,
+    sources: { references: [] },
+    blocking: initialBlocking(),
+  })
   assert.match(
     unobstructed.parameters.v4_prompt.caption.char_captions[1].char_caption,
     /full figure/,

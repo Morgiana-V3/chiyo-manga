@@ -1,57 +1,45 @@
-import { z } from 'zod'
-import type { BlockingActor, BlockingLayout, CameraEdge } from './scene-blocking'
+/** 根据障碍物形状计算控制点、局部尺寸和投影轮廓，处理平面编辑变换。 */
+import {
+  type BlockingObstacle,
+  maxObstacles,
+  minSide,
+  obstacleTypes,
+  type BlockingActor,
+  type BlockingLayout,
+  type CameraEdge,
+} from '@/shared/schema/blocking'
+
 import { defaultPlane } from './standing-guide'
 
-export const maxObstacles = 26
-export const minSide = 0.02
-export const obstacleTypes = {
-  crate: { name: '矮箱', english: 'crate', heightCm: 50 },
-  table: { name: '桌子', english: 'table', heightCm: 75 },
-  counter: { name: '柜台', english: 'counter', heightCm: 105 },
-  wall: { name: '墙', english: 'wall', heightCm: 230 },
-} as const
-
-// Width and height are the two spans on the plan. Height above ground is
-// independent of the footprint so the same rectangle can be a box or a wall.
-const extent = z.number().min(minSide).max(1)
-export const obstacleSchema = z
-  .object({
-    id: z.number().int().min(1).max(maxObstacles),
-    name: z.string().trim().min(1).max(40),
-    kind: z.enum(['crate', 'table', 'counter', 'wall']),
-    x: z.number().min(0).max(1),
-    y: z.number().min(0).max(1),
-    width: extent,
-    height: extent,
-    heightCm: z.number().int().min(1).max(400),
-  })
-  .refine(
-    (o) => o.x + o.width <= 1 + Number.EPSILON && o.y + o.height <= 1 + Number.EPSILON,
-    '阻挡物超出站位图',
-  )
-
-export const obstaclesSchema = z
-  .array(obstacleSchema)
-  .max(maxObstacles)
-  .refine((items) => new Set(items.map((item) => item.id)).size === items.length, '阻挡物编号重复')
-export type BlockingObstacle = z.infer<typeof obstacleSchema>
 type Point = { x: number; y: number }
 export const handles = ['nw', 'ne', 'sw', 'se'] as const
 export type ObstacleHandle = (typeof handles)[number]
 
-export function obstacleLetter(id: number) {
+/**
+ * 将从 1 开始的障碍物编号转换为字母标签。
+ * @example obstacleLetter(1)
+ */
+export const obstacleLetter = (id: number) => {
   return String.fromCharCode(64 + id)
 }
 
-export function normalizedPosition(value: number) {
+/**
+ * 将站位坐标限制在零到一之间并保留两位小数。
+ * @example normalizedPosition(0.555)
+ */
+export const normalizedPosition = (value: number) => {
   return Math.round(100 * Math.max(0, Math.min(1, value))) / 100
 }
 
-export function drawObstacle(
+/**
+ * 按拖动起止点建立障碍物，无法创建时返回 undefined。
+ * @example drawObstacle(items, start, end)
+ */
+export const drawObstacle = (
   items: BlockingObstacle[],
   start: Point,
   end: Point,
-): BlockingObstacle | undefined {
+): BlockingObstacle | undefined => {
   if (items.length >= maxObstacles) {
     return
   }
@@ -80,14 +68,21 @@ export function drawObstacle(
   }
 }
 
-// Coordinates edited in the UI snap to whole percentages. Imported layouts may
-// have finer measurements, so clamp to the exact remaining space at the boundary.
-function bounded(value: number, max: number) {
+// 编辑时按整数百分比吸附。导入数据可能更精细，在边缘按实际剩余空间限制。
+const bounded = (value: number, max: number) => {
   const rounded = normalizedPosition(Math.min(value, max))
   return rounded > max + Number.EPSILON ? max : rounded
 }
 
-export function moveObstacle(item: BlockingObstacle, left: number, top: number): BlockingObstacle {
+/**
+ * 平移障碍物并限制其边界。
+ * @example moveObstacle(item, left, top)
+ */
+export const moveObstacle = (
+  item: BlockingObstacle,
+  left: number,
+  top: number,
+): BlockingObstacle => {
   return {
     ...item,
     x: bounded(left, 1 - item.width),
@@ -95,30 +90,42 @@ export function moveObstacle(item: BlockingObstacle, left: number, top: number):
   }
 }
 
-export function resizeObstacle(
+/**
+ * 从指定角点调整障碍物的覆盖区域。
+ * @example resizeObstacle(item, corner, point)
+ */
+export const resizeObstacle = (
   item: BlockingObstacle,
   corner: ObstacleHandle,
   point: Point,
-): BlockingObstacle {
+): BlockingObstacle => {
   const right = item.x + item.width
   const bottom = item.y + item.height
-  const west = corner.endsWith('w')
-  const north = corner.startsWith('n')
-  const x = west ? bounded(point.x, right - minSide) : item.x
-  const y = north ? bounded(point.y, bottom - minSide) : item.y
-  const width = Math.max(minSide, bounded((west ? right : point.x) - x, 1 - x))
-  const height = Math.max(minSide, bounded((north ? bottom : point.y) - y, 1 - y))
+  const isWest = corner.endsWith('w')
+  const isNorth = corner.startsWith('n')
+  const x = isWest ? bounded(point.x, right - minSide) : item.x
+  const y = isNorth ? bounded(point.y, bottom - minSide) : item.y
+  const width = Math.max(minSide, bounded((isWest ? right : point.x) - x, 1 - x))
+  const height = Math.max(minSide, bounded((isNorth ? bottom : point.y) - y, 1 - y))
   return { ...item, x, y, width, height }
 }
 
-export function changeObstacle(layout: BlockingLayout, item: BlockingObstacle): BlockingLayout {
+/**
+ * 在站位图中更新指定障碍物。
+ * @example changeObstacle(layout, item)
+ */
+export const changeObstacle = (layout: BlockingLayout, item: BlockingObstacle): BlockingLayout => {
   return {
     ...layout,
     obstacles: layout.obstacles?.map((other) => (other.id === item.id ? item : other)),
   }
 }
 
-export function removeObstacle(layout: BlockingLayout, id: number): BlockingLayout {
+/**
+ * 按标识从站位图中移除障碍物。
+ * @example removeObstacle(layout, id)
+ */
+export const removeObstacle = (layout: BlockingLayout, id: number): BlockingLayout => {
   const obstacles = layout.obstacles?.filter((item) => item.id !== id)
   const next = { ...layout, obstacles }
   if (!obstacles?.length) {
@@ -127,9 +134,12 @@ export function removeObstacle(layout: BlockingLayout, id: number): BlockingLayo
   return next
 }
 
-// The plan stays in world coordinates. Rotating the camera changes screen
-// right and near together. Depth is never a raw image Y coordinate.
-export function cameraPosition(edge: CameraEdge, { x, y }: Point) {
+// 站位图采用世界坐标。机位旋转时屏幕右方和近处方向一起变化，不能用原始纵坐标直接代表远近。
+/**
+ * 根据相机所在边将站位坐标换算为镜头坐标。
+ * @example cameraPosition(edge, { x, y })
+ */
+export const cameraPosition = (edge: CameraEdge, { x, y }: Point) => {
   switch (edge) {
     case 'bottom':
       return [x, y]
@@ -142,11 +152,19 @@ export function cameraPosition(edge: CameraEdge, { x, y }: Point) {
   }
 }
 
-export function floorY(depth: number) {
+/**
+ * 将人物景深换算为画面中的地面纵坐标。
+ * @example floorY(depth)
+ */
+export const floorY = (depth: number) => {
   return 0.54 + 0.42 * depth
 }
 
-export function projectObstacles(layout: BlockingLayout) {
+/**
+ * 将场内障碍物投影到当前画面。
+ * @example const obstacles = projectObstacles(layout)
+ */
+export const projectObstacles = (layout: BlockingLayout) => {
   return (layout.obstacles ?? []).map((item) => {
     const [x1, d1] = cameraPosition(layout.camera, item).map(normalizedPosition)
     const [x2, d2] = cameraPosition(layout.camera, {
@@ -165,9 +183,13 @@ export function projectObstacles(layout: BlockingLayout) {
     return { item, left, right, near, far, bottom, top, frontTop }
   })
 }
-export type ProjectedObstacle = ReturnType<typeof projectObstacles>[number]
+type ProjectedObstacle = ReturnType<typeof projectObstacles>[number]
 
-export function footprintContains(item: BlockingObstacle, point: Point) {
+/**
+ * 判断站位点是否落在障碍物的地面范围内。
+ * @example footprintContains(item, point)
+ */
+export const footprintContains = (item: BlockingObstacle, point: Point) => {
   return (
     point.x > item.x &&
     point.x < item.x + item.width - 1e-8 &&
@@ -176,9 +198,12 @@ export function footprintContains(item: BlockingObstacle, point: Point) {
   )
 }
 
-// Clip a segment against the interior only. Grazing the side or corner of a
-// wall does not interrupt eye contact, nor does a low counter.
-export function sightIntersection(item: BlockingObstacle, a: Point, b: Point) {
+// 只判断视线是否穿过墙体内部，擦过边角或经过较低的柜台仍能对视。
+/**
+ * 计算达到视线高度的障碍物与两点视线的交点，无阻挡时返回 undefined。
+ * @example sightIntersection(item, a, b)
+ */
+export const sightIntersection = (item: BlockingObstacle, a: Point, b: Point) => {
   if (
     item.heightCm < defaultPlane.eyeCm ||
     footprintContains(item, a) ||
@@ -210,16 +235,26 @@ export function sightIntersection(item: BlockingObstacle, a: Point, b: Point) {
 }
 
 type Figure = { bottom: number; height: number }
-export function obstacleCover(
-  o: ProjectedObstacle,
-  screenX: number,
-  depth: number,
-  figure: Figure,
-) {
+
+/**
+ * 估算障碍物遮挡人物的部位、面积及可见状态。
+ * @example obstacleCover({ obstacle, screenX, depth, figure })
+ */
+export const obstacleCover = ({
+  obstacle: o,
+  screenX,
+  depth,
+  figure,
+}: {
+  obstacle: ProjectedObstacle
+  screenX: number
+  depth: number
+  figure: Figure
+}) => {
   if (depth >= o.near || o.top >= figure.bottom) {
     return
   }
-  // Use the shoulder width of the same silhouette shown in the 340 × 160 preview.
+  // 肩宽沿用 340 × 160 预览中同一人物轮廓的比例。
   const half = (figure.height * 0.14 * 160) / 340
   const left = Math.max(0, screenX - half)
   const right = Math.min(1, screenX + half)
@@ -230,10 +265,10 @@ export function obstacleCover(
   const vertical = Math.min(1, (figure.bottom - o.top) / figure.height)
   const horizontal = span / (right - left)
   const noun = obstacleTypes[o.item.kind].english
-  const hidden = horizontal >= 0.98 && vertical >= 0.99
+  const isHidden = horizontal >= 0.98 && vertical >= 0.99
   let part = '腿脚'
   let hint = 'feet obscured by the ' + noun
-  if (hidden) {
+  if (isHidden) {
     part = '全身'
     hint = 'fully hidden behind the ' + noun
   } else if (horizontal < 0.85) {
@@ -249,10 +284,18 @@ export function obstacleCover(
     part = '下半身'
     hint = 'lower body obscured by the ' + noun
   }
-  return { item: o.item, part, hint, hidden, area: vertical * horizontal }
+  return { item: o.item, part, hint, hidden: isHidden, area: vertical * horizontal }
 }
 
-export function obstruction(layout: BlockingLayout, actor: BlockingActor, target?: BlockingActor) {
+/**
+ * 查找人物与注视目标之间的阻挡，未被阻挡时返回 undefined。
+ * @example obstruction(layout, actor, target)
+ */
+export const obstruction = (
+  layout: BlockingLayout,
+  actor: BlockingActor,
+  target?: BlockingActor,
+) => {
   if (target) {
     for (const item of layout.obstacles ?? []) {
       const crossing = sightIntersection(item, actor, target)
@@ -263,7 +306,11 @@ export function obstruction(layout: BlockingLayout, actor: BlockingActor, target
   }
 }
 
-export function obstaclePrompt(layout: BlockingLayout) {
+/**
+ * 将镜头内障碍物的位置和特征转换为提示词。
+ * @example obstaclePrompt(layout)
+ */
+export const obstaclePrompt = (layout: BlockingLayout) => {
   return projectObstacles(layout)
     .map(({ item, left, right, near, far }) => {
       const type = obstacleTypes[item.kind]
@@ -288,3 +335,10 @@ export function obstaclePrompt(layout: BlockingLayout) {
     })
     .join(', ')
 }
+
+export {
+  maxObstacles,
+  obstacleTypes,
+  obstacleSchema,
+  type BlockingObstacle,
+} from '@/shared/schema/blocking'

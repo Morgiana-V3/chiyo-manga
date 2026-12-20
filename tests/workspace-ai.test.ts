@@ -1,17 +1,18 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { applyAction } from '../src/shared/actions'
-import { assetSchema, createProject, makeLayer, validateProject } from '../src/shared/model'
+
+import { applyAction } from '@/shared/actions'
+import { assetSchema, createProject, makeLayer, validateProject } from '@/shared/model'
 import {
   boardSchema,
   naiV5RecipeSchema,
   nextShotRecipe,
   needsPanelDescription,
   panelInkStyle,
-} from '../src/shared/board'
-import { subjectCaptions, subjectCenter } from '../src/shared/subject-captions'
-import { layerEdge } from '../src/renderer/src/board/layer-edge'
-import { rectangle } from '../src/renderer/src/board/art-region'
+} from '@/shared/board'
+import { subjectCaptions, subjectCenter } from '@/shared/subject-captions'
+import { layerEdge } from '@/renderer/src/service/layer-edge'
+import { rectangle } from '@/renderer/src/service/art-region'
 import {
   emptyShotPanels,
   linkedPanelShot,
@@ -19,10 +20,10 @@ import {
   panelPositionGuide,
   panelShotSize,
   planPanelShots,
-} from '../src/renderer/src/board/panel-shots'
-import { makeAdoptAction } from '../src/shared/result-adoption'
-import { intersects } from '../src/renderer/src/board/geometry'
-import { layerPaperPoint } from '../src/shared/panel-geometry'
+} from '@/renderer/src/service/panel-shots'
+import { makeAdoptAction } from '@/shared/result-adoption'
+import { intersects } from '@/renderer/src/service/board-geometry'
+import { layerPaperPoint } from '@/shared/panel-geometry'
 
 test('空白画格不能仅凭自动填入的黑白画风直接提交付费请求', () => {
   const draft = naiV5RecipeSchema.parse({ prompt: ' ', seriesPrompt: panelInkStyle })
@@ -43,7 +44,7 @@ test('空白画格不能仅凭自动填入的黑白画风直接提交付费请�
   assert(!needsPanelDescription({ ...draft, seriesPrompt: 'moon and clouds' }))
 })
 
-function setup() {
+const setup = () => {
   const project = createProject('画格')
   const page = project.pages[0]
   const actor = assetSchema.parse({
@@ -87,7 +88,12 @@ function setup() {
 
 test('跨画布定位 V5 配方，优先当前画布和已采用的镜头，批量补格不重复创建', () => {
   const { project, page, source, a, b, actor } = setup()
-  const [one, two] = planPanelShots(project, undefined, source.id, [a, b])
+  const [one, two] = planPanelShots({
+    project,
+    boardId: undefined,
+    itemId: source.id,
+    panels: [a, b],
+  })
   const board = crypto.randomUUID()
   const other = {
     ...one,
@@ -102,22 +108,25 @@ test('跨画布定位 V5 配方，优先当前画布和已采用的镜头，批�
     },
   ]
   assert(!emptyShotPanels(project, page).some((p) => p.id === a.id || p.id === b.id))
-  assert.equal(panelShotChoices(project, page, b.id)[0].boardId, board)
+  assert.equal(panelShotChoices({ project, page, panelId: b.id })[0].boardId, board)
   page.layers.push(makeLayer('image', { assetId: actor.id, parentId: a.id }))
-  const choices = panelShotChoices(project, page, a.id)
+  const choices = panelShotChoices({ project, page, panelId: a.id })
   assert.deepEqual(
     choices.map((c) => c.card.id),
     [one.id, other.id],
   )
   const local = { ...one, id: crypto.randomUUID() }
   project.board!.items.push(local)
-  assert.equal(panelShotChoices(project, page, a.id)[0].card.id, local.id)
-  const change = panelShotChoices(project, page, a.id, board)[0]
-  const next = applyAction(project, {
-    type: 'board.item.update',
-    id: change.card.id,
-    boardId: change.boardId,
-    patch: { title: '跨画布更新' },
+  assert.equal(panelShotChoices({ project, page, panelId: a.id })[0].card.id, local.id)
+  const change = panelShotChoices({ project, page, panelId: a.id, activeBoardId: board })[0]
+  const next = applyAction({
+    input: project,
+    action: {
+      type: 'board.item.update',
+      id: change.card.id,
+      boardId: change.boardId,
+      patch: { title: '跨画布更新' },
+    },
   })
   assert.equal(next.boards?.[0].items[0].title, '跨画布更新')
   assert.equal(next.board!.items.at(-1)?.title, local.title)
@@ -132,7 +141,7 @@ test('角色站位沿用须显式选择，正反提示坐标和画面标记共�
     img2img: { assetId: crypto.randomUUID() },
     subjects: [{ prompt: 'girl', center: [0.24, 0.37] }, { prompt: 'boy' }],
   })
-  const same = nextShotRecipe(prior, true)
+  const same = nextShotRecipe({ source: prior, isPositionPreserved: true })
   assert.equal(same.prompt, '')
   assert.equal(same.seed, undefined)
   assert.equal(same.img2img, undefined)
@@ -152,7 +161,7 @@ test('角色站位沿用须显式选择，正反提示坐标和画面标记共�
   })
   same.subjects[0].center![0] = 0.5
   assert.equal(prior.subjects[0].center![0], 0.24)
-  const fresh = subjectCaptions(nextShotRecipe(prior).subjects)
+  const fresh = subjectCaptions(nextShotRecipe({ source: prior }).subjects)
   assert.equal(fresh.useCoords, false)
 })
 
@@ -172,7 +181,7 @@ test('按可见格形选择单格尺寸，保留黑白提示和指定的参考�
     rtl.map((l) => l.id),
     [b, a, d, c].map((l) => l.id),
   )
-  const shots = planPanelShots(project, undefined, source.id, rtl)
+  const shots = planPanelShots({ project, boardId: undefined, itemId: source.id, panels: rtl })
   assert.equal(shots.length, 4)
   assert(shots[0].x > shots[1].x)
   assert.equal(shots[1].recipe.prompt, 'scene 0')
@@ -186,11 +195,16 @@ test('按可见格形选择单格尺寸，保留黑白提示和指定的参考�
     assert.deepEqual(shot.runAssetIds, [])
     assert.equal(shot.targetPanel?.panelId, rtl[i].id)
     assert(!intersects(shot, source))
-    for (const prev of shots.slice(0, i)) assert(!intersects(shot, prev))
+    for (const prev of shots.slice(0, i)) {
+      assert(!intersects(shot, prev))
+    }
   }
-  const next = applyAction(project, {
-    type: 'board.edit',
-    actions: shots.map((item) => ({ type: 'board.item.add', item })),
+  const next = applyAction({
+    input: project,
+    action: {
+      type: 'board.edit',
+      actions: shots.map((item) => ({ type: 'board.item.add', item })),
+    },
   })
   validateProject(next)
   assert.equal(next.board!.items.length, 5)
@@ -210,11 +224,17 @@ test('补齐空格跳过已画、锁定、隐藏、草稿和已绑定的画格�
     emptyShotPanels(project, page, project.board!.items).map((l) => l.id),
     [a.id],
   )
-  assert.equal(planPanelShots(project, undefined, source.id, [b]).length, 0)
-  const [shot] = planPanelShots(project, undefined, source.id, [a])
+  assert.equal(
+    planPanelShots({ project, boardId: undefined, itemId: source.id, panels: [b] }).length,
+    0,
+  )
+  const [shot] = planPanelShots({ project, boardId: undefined, itemId: source.id, panels: [a] })
   assert.equal(emptyShotPanels(project, page, [shot]).length, 0)
   const complete = { ...shot, runAssetIds: [actor.id], displayedAssetId: actor.id }
-  const next = applyAction(project, makeAdoptAction(project, complete, page, a))
+  const next = applyAction({
+    input: project,
+    action: makeAdoptAction({ project, source: complete, page, panel: a }),
+  })
   const art = next.pages[0].layers.find((l) => l.parentId === a.id && l.kind === 'image')!
   assert(art.grayscale)
   assert(
@@ -249,7 +269,7 @@ test('站位预览按取景裁掉两侧，并把旋转画格内的气泡换算�
   })
   const hidden = makeLayer('text', { x: 180, y: 180, width: 80, height: 40, visible: false })
   page.layers.push(note, hidden)
-  const guide = panelPositionGuide(page, a, 600, 300)!
+  const guide = panelPositionGuide({ page, panel: a, width: 600, height: 300 })!
   assert.deepEqual(guide.outline, [
     [150, 0],
     [450, 0],
@@ -266,7 +286,7 @@ test('站位预览按取景裁掉两侧，并把旋转画格内的气泡换算�
       [250, 200],
     ],
   )
-  assert.equal(panelPositionGuide(page, a, 0, 0), undefined)
+  assert.equal(panelPositionGuide({ page, panel: a, width: 0, height: 0 }), undefined)
 })
 
 test('选中画稿时描出格内可见轮廓和修稿选区的孔洞，不改变图层', () => {
@@ -281,15 +301,17 @@ test('选中画稿时描出格内可见轮廓和修稿选区的孔洞，不改�
     assetId: actor.id,
   })
   page.layers.push(art)
-  assert.equal(layerEdge(page, a), 'M24,0L100,0L76,100L0,100Z')
-  const path = layerEdge(page, art, actor)
-  for (const point of ['74,0', '150,0', '126,100', '50,100']) assert(path.includes(point))
+  assert.equal(layerEdge({ page, layer: a }), 'M24,0L100,0L76,100L0,100Z')
+  const path = layerEdge({ page, layer: art, asset: actor })
+  for (const point of ['74,0', '150,0', '126,100', '50,100']) {
+    assert(path.includes(point))
+  }
   art.imageMask = {
     points: rectangle([0.4, 0.2], [0.6, 0.8]),
     holes: [rectangle([0.45, 0.4], [0.55, 0.6])],
   }
   const before = structuredClone(page)
-  const mask = layerEdge(page, art, actor)
+  const mask = layerEdge({ page, layer: art, asset: actor })
   assert.equal(mask.match(/M/g)?.length, 2)
   assert(mask.includes('80,20') && mask.includes('90,40'))
   assert.deepEqual(page, before)
@@ -301,11 +323,11 @@ test('选区描边只覆盖目录中可见内容，文字优先使用实际字�
   const txt = makeLayer('text', { x: 70, y: 80, width: 140, height: 68, folderId: folder.id })
   const hidden = makeLayer('text', { x: 450, y: 160, visible: false, folderId: folder.id })
   page.layers.push(folder, txt, hidden)
-  assert.equal(layerEdge(page, folder), 'M60,60h140v68h-140Z')
+  assert.equal(layerEdge({ page, layer: folder }), 'M60,60h140v68h-140Z')
   assert.equal(
-    layerEdge(page, txt, undefined, { x: 3, y: 5, width: 102, height: 41 }),
+    layerEdge({ page, layer: txt, asset: undefined, ink: { x: 3, y: 5, width: 102, height: 41 } }),
     'M3,5h102v41h-102Z',
   )
   txt.visible = false
-  assert.equal(layerEdge(page, folder), '')
+  assert.equal(layerEdge({ page, layer: folder }), '')
 })

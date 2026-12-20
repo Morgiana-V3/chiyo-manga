@@ -1,16 +1,27 @@
-export type { StoryAnchor, StoryLink } from './model'
-import type { Layer, Page, StoryAnchor, StoryLink } from './model'
+/** 通过原文片段和位置标识找回剧本来源，维护台词与画面说明的关联。 */
+import type { Layer, Page, StoryAnchor, StoryLink } from '@/shared/schema/project'
+
+import { UserIssue } from './outcome'
 import { letteringParts, speakerName } from './lettering'
 import { visiblePrintLayers } from './design-features'
 import { scriptIndex } from './script-entries'
-export const linkModes = { literal: '原句台词', adapt: '改写台词', visual: '画面交代' } as const
-function offsets(story: string, text: string) {
+
+export type { StoryLink } from './model'
+
+const offsets = (story: string, text: string) => {
   const hits: number[] = []
   if (!text) return hits
-  for (let i = story.indexOf(text); i >= 0; i = story.indexOf(text, i + 1)) hits.push(i)
+  for (let i = story.indexOf(text); i >= 0; i = story.indexOf(text, i + 1)) {
+    hits.push(i)
+  }
   return hits
 }
-export function storyAnchor(story: string, from: number, to: number): StoryAnchor {
+
+/**
+ * 为选中的原文片段建立包含前后文的定位信息。
+ * @example storyAnchor(story, from, to)
+ */
+export const storyAnchor = (story: string, from: number, to: number): StoryAnchor => {
   const text = story.slice(from, to)
   if (
     !Number.isInteger(from) ||
@@ -18,8 +29,9 @@ export function storyAnchor(story: string, from: number, to: number): StoryAncho
     from < 0 ||
     to > story.length ||
     !text.trim()
-  )
-    throw new Error('请在原文中选取片段')
+  ) {
+    throw new UserIssue('请在原文中选取片段')
+  }
   return {
     at: from,
     text,
@@ -28,7 +40,12 @@ export function storyAnchor(story: string, from: number, to: number): StoryAncho
     unique: offsets(story, text).length === 1,
   }
 }
-export function resolveStoryAnchor(story: string, a: StoryAnchor) {
+
+/**
+ * 利用引文和前后文在新脚本中定位原句，无法唯一定位时返回负值。
+ * @example const offset = resolveStoryAnchor(story, anchor)
+ */
+export const resolveStoryAnchor = (story: string, a: StoryAnchor) => {
   const hits = offsets(story, a.text)
   const matches = hits.filter(
     (i) =>
@@ -41,13 +58,21 @@ export function resolveStoryAnchor(story: string, a: StoryAnchor) {
   if (hits.length === 1 && a.unique) return hits[0]
   return -1
 }
-export function lineSnapshot(l: Layer) {
+
+/**
+ * 记录文字图层当前内容，用于后续判断原文是否已修改。
+ * @example lineSnapshot(l)
+ */
+export const lineSnapshot = (l: Layer) => {
   return JSON.stringify([l.kind, speakerName(l), ...letteringParts(l)])
 }
 
-// An extended sentence may still contain the complete old quotation. Reserve
-// its slot while the author decides which text to keep.
-export function linkedScriptPosition(page: Page, link: StoryLink) {
+// 扩写后的句子可能仍包含完整旧引语。在作者决定保留哪一版前，先为原句保留位置。
+/**
+ * 定位已关联台词在本页脚本中的位置。
+ * @example linkedScriptPosition(page, link)
+ */
+export const linkedScriptPosition = (page: Page, link: StoryLink) => {
   const at = resolveStoryAnchor(page.story ?? '', link.anchor)
   if (at < 0 || link.scriptSpeaker === undefined || link.mode === 'visual') return at
   const index = scriptIndex(page)
@@ -59,30 +84,47 @@ export function linkedScriptPosition(page: Page, link: StoryLink) {
   )
 }
 
-export function updateStory(page: Page, text: string) {
+/**
+ * 更新页面脚本并重新核对已有的原文关联。
+ * @example updateStory(page, '她穿过站台。')
+ */
+export const updateStory = (page: Page, text: string) => {
   if (page.story === text) return
-  // Upgrade only exact whole-line links from older manuscripts. Keep arbitrary
-  // excerpts and visual references anchored to their original fragments.
+  // 旧书稿只升级完全匹配的整行关联。任意摘录和画面引用仍锚定到原始片段。
   for (const link of page.storyLinks ?? []) {
-    if (link.mode === 'visual' || link.scriptSpeaker !== undefined) continue
+    if (link.mode === 'visual' || link.scriptSpeaker !== undefined) {
+      continue
+    }
     const at = resolveStoryAnchor(page.story ?? '', link.anchor)
     const entry = scriptIndex(page).byStart.get(at)
-    if (entry?.text === link.anchor.text) link.scriptSpeaker = entry.speaker
+    if (entry?.text === link.anchor.text) {
+      link.scriptSpeaker = entry.speaker
+    }
   }
   page.story = text
 }
-function literal(s: string) {
+const literal = (s: string) => {
   return s
     .replace(/^[“「"]([\s\S]*)[”」"]$/u, '$1')
     .replace(/[\r\n]/gu, '')
     .trim()
 }
-export function linkedTargets(page: Page, mode: StoryLink['mode']) {
+
+/**
+ * 按关联模式筛选可与原文建立联系的可见图层。
+ * @example linkedTargets(page, mode)
+ */
+export const linkedTargets = (page: Page, mode: StoryLink['mode']) => {
   return visiblePrintLayers(page).filter((l) =>
     mode === 'visual' ? l.kind === 'panel' : l.kind === 'balloon' || l.kind === 'text',
   )
 }
-export function storyLinkIssue(page: Page, link: StoryLink, visualHash?: string) {
+
+/**
+ * 检查脚本引用和画面标记是否仍然有效。
+ * @example storyLinkIssue(page, link, visualHash)
+ */
+export const storyLinkIssue = (page: Page, link: StoryLink, visualHash?: string) => {
   const at = resolveStoryAnchor(page.story ?? '', link.anchor)
   if (at < 0) return '原文已改或重句无法定位'
   const layer = linkedTargets(page, link.mode).find((l) => l.id === link.targetId)
@@ -102,24 +144,36 @@ export function storyLinkIssue(page: Page, link: StoryLink, visualHash?: string)
     return '成页文字与原句不同'
   return ''
 }
-export function storyCoverage(story: string, anchors: StoryAnchor[]) {
+
+/**
+ * 按已关联片段计算原文覆盖量、总量和各段范围。
+ * @example storyCoverage(story, anchors)
+ */
+export const storyCoverage = (story: string, anchors: StoryAnchor[]) => {
   const mask = new Uint8Array(story.length)
   for (const a of anchors) {
     const at = resolveStoryAnchor(story, a)
-    if (at >= 0) mask.fill(1, at, at + a.text.length)
+    if (at >= 0) {
+      mask.fill(1, at, at + a.text.length)
+    }
   }
   let total = 0
   let covered = 0
   let offset = 0
   const segments: { start: number; text: string; covered: boolean }[] = []
   for (const c of story) {
-    const marked = !!mask[offset]
+    const isMarked = !!mask[offset]
     const last = segments.at(-1)
-    if (last?.covered === marked) last.text += c
-    else segments.push({ start: offset, text: c, covered: marked })
+    if (last?.covered === isMarked) {
+      last.text += c
+    } else {
+      segments.push({ start: offset, text: c, covered: isMarked })
+    }
     if (/[\p{L}\p{N}\p{S}]/u.test(c)) {
       total++
-      if (marked) covered++
+      if (isMarked) {
+        covered++
+      }
     }
     offset += c.length
   }

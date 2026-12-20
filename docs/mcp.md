@@ -1,11 +1,14 @@
 # 前台 MCP 契约 v0.6.0
 
-协议入口为 `scripts/mcp-bridge.mjs <bridge.json绝对路径>`，stdio JSON-RPC，一行一条消息；支持 initialize、notifications/initialized、ping、tools/list、tools/call。具体参数 schema 来自 `src/main/mcp.ts`，通过 tools/list 获取，不维护另一套业务模型。
+协议入口为 `scripts/mcp-bridge.mjs <bridge.json绝对路径>`，stdio JSON-RPC，一行一条消息。支持 initialize、notifications/initialized、ping、tools/list、tools/call。工具清单给出调用入口和动作类型，复杂参数通过 `chiyo_describe_action` 按需获取。清单与执行校验都从服务端实际定义生成。
 
 | 工具                     | 作用                                                                       |
 | ------------------------ | -------------------------------------------------------------------------- |
 | chiyo_comic_skills       | 按主题搜索漫画技巧，唯一命中时附 Markdown 全文与关联 ID |
 | chiyo_comic_guides       | 查询原有的前后对照，可按唯一条目读取修改前与修改后示例图                   |
+| chiyo_get_canvas | 当前画布、选区、镜头、分镜轮廓、图层和可选节点实图 |
+| chiyo_describe_action | 读取画布操作和底层动作的参数结构 |
+| chiyo_plan_canvas | 预检一批画布操作或提交一份待采纳方案 |
 | chiyo_get_context        | 当前工程、revision、素材与生成记录、方案、宿主路径/模式/目录、busy/editing |
 | chiyo_sync_project       | 读取当前工程的磁盘更新，或把已核验的整册暂存稿发布到当前原路径并同步窗口 |
 | chiyo_save_project       | 保存前台已应用的编辑，检查磁盘文件是否被其他写入者替换 |
@@ -18,7 +21,107 @@
 | [页面验收](#页面验收) | 列出各版进度、建单、查看连续页面实图和填写五项结论 |
 | [站位图与镜头](#站位图与镜头) | 建站位、改走位、续格、建镜头、调机位、查看 PNG 和分析越轴的 7 个专用工具 |
 | chiyo_get_operation      | 读取编辑回执或生成记录；未找到不代表从未执行                               |
-| chiyo_export_png / chiyo_export_page        | 当前 revision 页面导出到绝对 PNG 路径，不覆盖已有文件                      |
+| chiyo_export_png / chiyo_export_page | 当前页、指定纸页或单格导出到绝对 PNG 路径，分镜稿可去字，不覆盖已有文件 |
+| chiyo_export_mask | 导出局部选区蒙版 |
+| chiyo_canvas_drag / chiyo_set_view | 操作当前前台画布、工具和视图 |
+| chiyo_close_window | 工程已保存且无输入或未完成任务时关闭窗口 |
+
+## 回执与失败
+
+通过 `tools/list` 读取当前实例的实际参数。业务工具的成功数据在 `content` 中，图片工具也可能返回图片块。若 `tools/call` 返回 `isError: true`，先读取 `structuredContent.code` 判断原因，再用 `structuredContent.message` 向作者说明。兼容客户端可以直接展示文本块。JSON-RPC 层的 `error` 需单独处理。
+
+```json
+{
+  "isError": true,
+  "content": [{ "type": "text", "text": "输入的字段缺失或格式有误，请核对参数。" }],
+  "structuredContent": {
+    "success": false,
+    "code": "INVALID_INPUT",
+    "message": "输入的字段缺失或格式有误，请核对参数。"
+  }
+}
+```
+
+| 错误码 | 调用方如何处理 |
+| --- | --- |
+| `INVALID_INPUT` | 检查工具参数、动作定义与操作编号，同一编号不能改成另一组拖动参数 |
+| `PROJECT_CHANGED`、`WORKSPACE_BUSY` | 等待当前编辑或方案结束，重新读取会话、工程版本与目标对象 |
+| `FILE_NOT_FOUND`、`FILE_CONFLICT`、`ACCESS_DENIED` | 核对目标与权限，保留已有文件，必要时换一个未使用的导出位置 |
+| `DISK_FULL`、`UNSUPPORTED_STORAGE` | 腾出空间或选择支持安全写入的目录，再核对原文件 |
+| `ACTION_REJECTED`、`REQUEST_CANCELLED` | 查看当前选择和提示，等作者决定是否继续 |
+| `SERVICE_UNAVAILABLE`、`INTERNAL_ERROR` | 核对操作记录和当前作品，避免重复提交结果未知的请求 |
+
+前台显示方案时只预览当前步骤。全部步骤完成后才更新工程版本并纳入一次撤销。演示期间若后台交回新素材，原方案会停止提交并返回 `PROJECT_CHANGED`。请读取新版本并重新核对方案。
+
+## 本机接入与排查
+
+1. 打开千代，在「文件 → MCP 连接」复制 JSON。默认配置可重复使用。需要只连接这一次运行时，选「仅本次启动」。
+2. 将 JSON 中的 `mcpServers.chiyo` 合并到受信任的本机客户端。保留客户端已有服务。客户端须支持 stdio 并能启动 Node.js，项目开发环境要求 Node.js 22.12 或更高。仅支持其他配置格式的客户端，请分别填写配置中的 `command` 和两个 `args`。不要分享运行目录中的连接文件。
+3. 在客户端连接服务。千代面板显示本次启动以来最近的握手、清单读取或工具调用记录。这些时间说明有过请求，无法证明某个客户端目前仍在线。重启千代后，重新启动客户端的 MCP 连接。旧会话不会自动把未完成的写入送进新实例。
+4. 先让客户端调用 `chiyo_get_canvas`，报出画布名称、选中节点、当前编辑格和镜头。空白画布可正常返回空数组。前台停在总览或素材页时，返回画布列表和 `canvas: null`，请在查询中显式选择画布。
+5. 开发版在项目根目录运行 `node scripts/mcp-client.mjs --check` 可只读验证握手、ping、工具列表和画布查询。它仅输出连接状态、版本、工具数和视图类型，不保存作品内容。此命令验证本仓库正在运行的桌面端，第三方客户端的权限和配置仍需在对应客户端验证。
+
+如果一直显示尚无客户端握手，核对软件是否打开、客户端能否找到 Node.js、脚本路径是否仍有效。程序文件移动或开发版与发行版切换后重新复制配置。握手后仍没有工具时，重载客户端的工具列表。出现工程或版本冲突时重新读画布，等待人工编辑完成。写入结果未知时先查回执或待审方案，避免重复提交。
+
+该服务连接运行中的桌面工程。可信客户端可能调用写入、导入、导出及保存工具。预检和提交待审方案是可选择的协作流程，已有的直接编辑工具仍然可用。连接配置对话框不会安装或修改其他客户端。
+
+## 和画布 AI 一起做分镜
+
+两端共用画布清单、节点详情、节点预览生成器和画布操作。画布 AI 还接收用户问题、明确引用、聊天记录和本次选用的技能。外部客户端可以自行选择读取的节点，可另读全工程、工作区截图和原始动作参数。工具不会随画布清单附送聊天草稿或最近工程列表。两端获取的数据范围和模型结论仍可能有差别。
+
+| 字段 | 含义 |
+| --- | --- |
+| `projectId` / `documentSession` / `revision` | 当前工程、打开会话和版本，预检或提交时原样传入对应的 `expected_*` 字段 |
+| `canvas.boardId` | 主画布为 `null`，命名画布为 UUID。新接口 `chiyo_get_canvas` 省略 `board_id` 时跟随前台，`chiyo_plan_canvas` 需显式填写。旧场景工具的主画布仍省略此字段 |
+| `canvas.selection` / `selectedIds` / `editing` | 主选节点、多选节点、当前编辑节点及其纸页和图层。原始工程中的 `project.selectedId` 是图层 ID |
+| `canvas.items[].id` / `pageId` | 画布节点 ID 用于排格、绑定和检查。纸页 ID 用于底层图层编辑或指定导出页 |
+| `storyboard` / `panels` | 分镜稿标志和可阅读画格，采用试读顺序。无框格仍有裁切范围 |
+| `details[].layers[]` | 图层详情含纸页像素坐标、旋转、父层、可印刷状态及画格的 `paperVertices`。椭圆用框和旋转描述 |
+| `storyboardShot` / `shotSubjects` | 3D 镜头的节点 ID 和仅人物选项，以及经该格投影和裁切估算的人物范围。机位预览与格内画幅可不同 |
+
+`chiyo_get_canvas` 携带 `item_ids` 可指定最多 12 个节点，空数组仅取清单。省略时优先给出正在编辑和选中的节点。加 `include_preview: true` 可同时取得最多 4 张预览，`previewIndex` 从 0 对应响应中图片的顺序，非图像节点可能没有预览。页面和素材预览最长边 512 像素。验收请用 `chiyo_review_inspect` 核对更高分辨率的成页。
+
+### 先看参数，再预检，最后提交
+
+`chiyo_describe_action` 省略 `type` 时列出可用类型，传入类型时返回该种操作的参数结构。`family: "canvas"` 对应画布 AI 使用的操作，`family: "action"` 对应底层动作。查询 `board.edit` 后可再按各子步骤的 `type` 查参数。清单仅公布类型和入口，执行时依旧完整校验。能看到动作参数不代表可以代替作者确认底稿。
+
+以下示例中 `call` 负责调用工具并解析成功响应的首个文本块。遇到 `isError` 或 JSON-RPC 错误时立即停止。先读画布并向用户确认目标工程，示例第一段只预检。
+
+```js
+const c = await call('chiyo_get_canvas', {})
+if (!c.canvas || c.busy || c.editing) throw new Error('请先打开画布或完成手动编辑')
+const plan = {
+  board_id: c.canvas.boardId,
+  expected_project_id: c.projectId,
+  expected_session: c.documentSession,
+  expected_revision: c.revision,
+  operations: [
+    { type: 'storyboard.create', title: '车站 · 追问', ref: 'story' },
+    { type: 'layout.apply', id: 'story', templateId: 'four-grid', slotRefs: ['a','b','c','d'] },
+    { type: 'camera.create', title: '月台的两个人', setup: 'dialogue', ref: 'cam' },
+    { type: 'storyboard.bind', id: 'story', panelRefOrId: 'a', cameraId: 'cam', subjectsOnly: true },
+    { type: 'shot.set', id: 'story', panelRefOrId: 'a', name: '追问', prompt: '两人面对面。中远景。' },
+    { type: 'lettering.place', id: 'story', panelRefOrId: 'a', kind: 'balloon', text: '等等我！', vertical: true }
+  ]
+}
+const preview = await call('chiyo_plan_canvas', plan)
+```
+
+预检返回 `steps`、`changed`、`removed` 和 `layerChanges`。预检中的新 ID 只在本次模拟中有效。提交时继续使用同一批内的 `ref`、`slotRefs` 或 `newRef`。下列调用将待采纳方案显示在前台。
+
+```js
+const proposal = await call('chiyo_plan_canvas', {
+  ...plan, mode: 'propose', title: '新建车站分镜', reason: '先在第一格布置两人和对白，其余三格留空。'
+})
+```
+
+采纳后重新读取节点 ID 和版本。一次画布操作批次可以整体撤销。预检和提交均不会主动发起付费生图。确认验收结果前使用专门的验收工具看实图。
+
+- `storyboard.create` 新建独立分镜稿。传 `sourceCardId` 只借用来源构图的纸张和格框。新分镜稿不会继承原画稿、对白、审稿结论或镜头绑定。
+- `storyboard.bind` 的 `id` 是分镜稿节点，`panelRefOrId` 是画格，`cameraId` 是同画布镜头或 `null`。同一镜头可由作者主动绑定到多个格。
+- `storyboard.split` 从纸页左上角计算 `from`、`to`，默认格距 20 像素。较大一格保留原镜头，面积相同按阅读方向决定。设置 `swapShot: true` 等同于按住 Alt 换边。`newRef` 指新生成的格，可以在同一批内继续使用。
+- `lettering.place` 在有镜头的分镜格上自动放气泡时，会尝试避开人物与已有对白。手动给定位置、尾尖或跨框意图优先。空间有限时需查看预览调整。
+- `chiyo_export_page` 和 `chiyo_export_png` 支持 `page_id` 与可选 `panel_id`。分镜稿可加 `omit_text: true` 隐藏文字层并保留空白气泡，已烘焙到图片像素的文字仍会保留。提供绝对路径和 `expected_revision`，建议同时传 `expected_project_id` 和 `expected_session`。省略 `page_id` 时使用工程活动纸页，可能与画布选中节点不同。
 
 ### 保存和同步原工程
 
@@ -195,14 +298,20 @@ editing=true 时外部写入拒绝；busy=true 时等当前操作结束。陈旧
 
 ### 视图与前台操作
 
-- `chiyo_set_view`：tool 为 select/hand/panel/knife/nodes/pen/white；leftTab 为 assets/layers；rightTab 为 properties；zoom 为 0.05–4；fit、showGuides 为布尔值。只修改当前 Vue 视图，不产生撤销或脏标记。
+- `chiyo_set_view` 只改当前视图，不新增撤销记录或未保存标记。省略的字段保留原值，视图参数通过整体校验后才应用。
+  - `tool` 可选 `select`、`text`、`balloon`、`panel`、`knife`、`layout`、`breakout`、`nodes`、`annotate`、`tone-mask`、`region`、`region-erase`。先在画布打开构图。`layout` 要求分镜稿，`region-erase` 要求选中非反向区域。
+  - `leftTab` 可选 `assets`、`layers`、`elements` 或 `library`。`rightTab` 仅接受 `properties`。右下角画布 AI 对话和剧本都不属于这些页签。
+  - `zoom` 以倍数计，范围 0.05 到 4。`fit: true` 最后执行适合窗口，优先于同一请求的 `zoom`。`showGuides` 控制构图辅助线。`regionId` 与 `reviewAssetId` 接受相应 UUID，传 `null` 清除选区或关闭比较。
+  - 请按清单传入枚举值。`hand`、`edit-frame`、`pen`、`white`、`leftTab: "story"` 和 `rightTab: "agent"` 无法通过视图校验。
 - `chiyo_save_project {expected_revision,path?}`：省略 path 保存当前文件，新工程必须给出绝对 .chiyo 路径。不覆盖其他已有文件。共用 ProjectStore.save。
 - `chiyo_close_window {expected_revision}`：仅在已保存、非 busy/editing 时正常关闭；延迟关闭前再次检查，不强制退出。
-- `chiyo_canvas_drag {from,to,expected_revision,operation_id,shift?,step_delay_ms?}`：from/to 为页面像素坐标。先选择工具和对象、适合窗口，再按可见几何发起拖动。主进程发送真实 Electron 鼠标事件，经过现有 Vue 指针处理器和业务提交；16 步，默认每步 40 ms。可用于切格、节点或移动。超出可见画布拒绝。回执包括最终 revision 和可选 error；同一实例保留最近 128 个编号防止重复拖动。未知结果先读取上下文和活动记录，不能自动重试。重启后去重记录不保留。
+- `chiyo_canvas_drag` 需要 `from`、`to`、`expected_revision` 和 `operation_id`。请先选择工具和目标，调整缩放后用页面像素坐标拖动。可选 `via` 最多 128 个途经点。直线拖动有 16 个移动步骤，有途经点时每段均匀插值。`step_delay_ms` 默认 40 毫秒，允许 20 到 200 毫秒。
+  - `shift` 和 `alt` 均为布尔值，默认关闭。切分已关联镜头的格子时传 `alt: true`，等效于手动按住 Alt 换边。批量方案使用 `storyboard.split` 的 `swapShot: true`。
+  - 操作经过前台实际指针事件，坐标必须在可见画布内。完成回执包含 `revision` 和可选的 `error`。当前实例保留最近 128 条拖动回执。同一会话重复提交相同编号和相同参数会返回原结果。修改参数复用编号会报错，旧会话编号不能用于新会话。重启后缓存清空。遇到结果未知时先读取工程、活动记录和操作回执。
 
 ### 分格与气泡几何
 
-切格使用 `panel.split {pageId?,id,newPanelId,from,to,gap,childIds,keepLettering?}`。切线采用页面像素坐标，格距为 0–100 px，支持旋转格框。传入新的格框 UUID 和每个直接裁切子层到新 UUID 的完整映射，包括文字。默认复制裁切内容，适合旧调用方。设 `keepLettering: true` 则每条文字或气泡只保留原对象，按尾尖或中心分配到一格，跨切口时允许出格。新格使用 3–32 个归一化顶点构成凸多边形。锁定、缺映射、裁切文件夹、无效切线或退化多边形会使本次切分失败。
+切格使用 `panel.split {pageId?,id,newPanelId,from,to,gap,childIds,keepLettering?,shotTarget?}`。绑定的 3D 镜头只留一份，默认较大格保留，等面积时原 ID 保留。可显式传 `shotTarget: "original"` 或 `"new"`。高层 `storyboard.split` 会按阅读方向规范化切线并分配子层 ID。切线采用页面像素坐标，格距为 0–100 px，支持旋转格框。传入新的格框 UUID 和每个直接裁切子层到新 UUID 的完整映射，包括文字。默认复制裁切内容，适合旧调用方。设 `keepLettering: true` 则每条文字或气泡只保留原对象，按尾尖或中心分配到一格，跨切口时允许出格。新格使用 3–32 个归一化顶点构成凸多边形。锁定、缺映射、裁切文件夹、无效切线或退化多边形会使本次切分失败。
 
 - `board.edit {boardId?,actions}` 支持 1–120 步。可在同一画布内组合多次切格等操作。构图步骤须传 `pageId`，页面必须已放在对应画布。任一步骤失败，整批不写入。
 - `board.item.add` 的站位图使用 `kind: "blocking"`，除节点坐标、大小和编号外，还需 `layout: {camera, actors}`。机位为 `bottom`、`left`、`top` 或 `right`。1 至 22 名角色各有唯一的 `slot`（1 至 22）、`name`、俯视图落点 `x` 与 `y`（左上为 0，右下为 1）、`heading`（朝上为 0，顺时针整数角度 0 至 359）。可填 `appearance` 和指向另一角色编号的 `face`。
@@ -233,14 +342,14 @@ editing=true 时外部写入拒绝；busy=true 时等当前操作结束。陈旧
 - `layer.extract {id,regionId,newLayerId}` 创建使用同一素材、带 imageMask 的独立图层，原图保留；不补画被遮挡的背景。已经带 imageMask 的图层须返回原图再提取。
 - `image.replace {id,sourceAssetId,assetId}` 原子采用画稿，要求目标当前素材等于 sourceAssetId 且新旧像素尺寸相同。保留坐标、裁切、选区，旧素材进入最多 50 个 imageVersions；恢复版本使用同一动作。
 - `chiyo_export_mask {layer_id,region_id,path,expected_revision}` 导出原图尺寸的二值 PNG，白色修改、黑色保护，不覆盖文件。人工入口在选区属性中。
-- `chiyo_set_view` 增加 region/region-erase 工具、regionId（null 清除选中）与 reviewAssetId（null 关闭比较）。候选比较与人工共用同一对话框，不自动采用。
+- `chiyo_set_view` 打开候选比较时使用与人工相同的对话框，比较动作不会自动采用候选。
 - `chiyo_canvas_drag` 可带 via 页面像素点数组（最多 128），按顺序经过这些点再到 to，可真实操作圈选与挖空。
 
-连接配置采用当前实例的 bridge-<pid>.json，旧 bridge.json 仅作兼容别名。旧文件不可更新不会阻止当前实例启动。诊断客户端优先选择与本仓库路径一致、进程存活的实例描述；启动时不能复用旧描述中的地址。
+默认配置使用同一用户目录的 `bridge.json`。每次启动仍提供 `bridge-<pid>.json` 指向单次实例，常用配置无法写入时会回退到该选项。连接在握手后绑定实例，重启后必须重新连接。诊断客户端检查运行实例的项目路径与当前仓库是否一致。
 
 ### 分镜和局部贴回
 
-`chiyo_set_view` 的 leftTab 支持 story。page.update.patch.story 保存本页剧本，layer.update.patch.readingOrder 接受 1 到 500 的整数，null 清除顺序。格框的 prompt 与分镜台本共用。
+本页剧本属于工程数据。page.update.patch.story 保存本页剧本，layer.update.patch.readingOrder 接受 1 到 500 的整数，null 清除顺序。格框的 prompt 与分镜台本共用。
 
 `image.patch {id, sourceAssetId, assetId, regionId, newLayerId}` 在未锁定的原画稿上方插入独立遮罩图层。候选与源图像素尺寸必须一致，regionId 属于源图层；保留格框裁切、几何和文件夹，一次撤销可移除本次贴回。
 图层和文件夹可通过 layer.update.patch.draft 设为草稿。普通 PNG、整册、成页校对和书页缩略图排除草稿。父文件夹或所属格框标为草稿时，内容也继承该属性。「仅可见草稿层」取景保留草稿与其文件夹显隐、透明度和裁切。正式画面可以一直留在画布中供对照。

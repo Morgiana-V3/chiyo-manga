@@ -6,11 +6,12 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
 import sharp from 'sharp'
-import { GptImageQueue } from '../src/main/gpt-image'
-import { ProjectStore } from '../src/main/project-store'
-import { aiSettingsSchema } from '../src/shared/annotations'
-import { cameraSetup, initialLens } from '../src/shared/camera-stage'
-import { packStage, placeStage } from '../src/shared/stage-model'
+
+import { GptImageQueue } from '@/main/module/generation'
+import { ProjectStore } from '@/main/module/project'
+import { aiSettingsSchema } from '@/shared/annotations'
+import { cameraSetup, initialLens } from '@/shared/camera-stage'
+import { packStage, placeStage } from '@/shared/stage-model'
 import {
   boardAssetIds,
   findCanvasBoard,
@@ -18,8 +19,9 @@ import {
   findGptImageCard,
   gptImageRecipeSchema,
   type GptImageReference,
-} from '../src/shared/board'
-async function setup(t: TestContext) {
+} from '@/shared/board'
+
+const setup = async (t: TestContext) => {
   const dir = await mkdtemp(join(tmpdir(), 'chiyo-gpt-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const store = new ProjectStore(dir, {
@@ -33,10 +35,15 @@ async function setup(t: TestContext) {
       gptImageApiKey: 'test-image-key',
       gptImageBaseUrl: 'https://relay.example/v1',
     })
-  const command = (action: unknown) => store.execute(action, store.project.revision, randomUUID())
+  const command = (action: unknown) =>
+    store.execute({
+      input: action,
+      expectedRevision: store.project.revision,
+      operationId: randomUUID(),
+    })
   const boardId = randomUUID()
   command({ type: 'board.add', id: boardId, name: '试稿' })
-  function add(references: GptImageReference[] = []) {
+  const add = (references: GptImageReference[] = []) => {
     const id = randomUUID()
     command({
       type: 'board.item.add',
@@ -60,7 +67,7 @@ async function setup(t: TestContext) {
     .toBuffer()
   return { store, settings, command, add, boardId, card, png }
 }
-async function until(condition: () => boolean) {
+const until = async (condition: () => boolean) => {
   const end = Date.now() + 5000
   while (!condition()) {
     assert.ok(Date.now() < end, '任务超时')
@@ -146,19 +153,19 @@ test('GPT 仅在主动勾选后追加本地灰模取景图，原图顺序和构�
   const snapshot = { ...cameraSetup('single'), stage: placeStage(model), lens: initialLens() }
   const asset = await store.importImage(png, 'artwork', { libraryRole: 'work' })
   assert.ok(asset)
-  for (const guided of [false, true]) {
+  for (const isGuided of [false, true]) {
     const id = add([{ assetId: asset.id }])
-    const blocking = { snapshot, ...(guided ? { sceneGuide: { strength: 0.7 } } : {}) }
+    const blocking = { snapshot, ...(isGuided ? { sceneGuide: { strength: 0.7 } } : {}) }
     command({ type: 'board.item.update', id, patch: { blocking } })
     const fetchImpl: typeof fetch = async (url, init) => {
       assert.equal(url, 'https://relay.example/v1/images/edits')
       assert.ok(Buffer.isBuffer(init?.body))
       const form = await new Response(init.body, { headers: init.headers }).formData()
       const prompt = String(form.get('prompt'))
-      assert.equal(prompt.includes('最后一张图是灰模取景图'), guided)
+      assert.equal(prompt.includes('最后一张图是灰模取景图'), isGuided)
       assert.doesNotMatch(prompt, /原始文件名/)
-      const images = form.getAll(guided ? 'image[]' : 'image')
-      assert.equal(images.length, guided ? 2 : 1)
+      const images = form.getAll(isGuided ? 'image[]' : 'image')
+      assert.equal(images.length, isGuided ? 2 : 1)
       const sizes = await Promise.all(
         images.map(async (image) => {
           assert.ok(image instanceof Blob)
@@ -168,7 +175,7 @@ test('GPT 仅在主动勾选后追加本地灰模取景图，原图顺序和构�
       )
       assert.deepEqual(
         sizes,
-        guided
+        isGuided
           ? [
               [64, 96],
               [1280, 720],
@@ -220,11 +227,11 @@ test('双并发、撤销、删除中止和恢复均隔离迟到的结果', async
 test('服务端错误脱敏和下载体积限制', async (t) => {
   const { store, settings, add, card } = await setup(t)
   const id = add()
-  for (const oversized of [false, true]) {
+  for (const isOversized of [false, true]) {
     const queue = new GptImageQueue(store, {
       settings,
       fetchImpl: async (url) => {
-        if (!oversized) {
+        if (!isOversized) {
           return Response.json({ error: { message: 'invalid test-image-key' } }, { status: 401 })
         }
         if (String(url).endsWith('generations')) {
@@ -235,9 +242,9 @@ test('服务端错误脱敏和下载体积限制', async (t) => {
     })
     queue.runCard(id)
     await until(() => card(id).status === 'failed')
-    assert.match(card(id).errorMessage!, oversized ? /30MB/ : /401/)
+    assert.match(card(id).errorMessage!, isOversized ? /30MB/ : /401/)
     assert.ok(!card(id).errorMessage!.includes('test-image-key'))
-    if (!oversized) {
+    if (!isOversized) {
       assert.match(card(id).errorMessage!, /invalid \[已隐藏\]/)
     }
   }
@@ -332,4 +339,47 @@ test('文生图中转按服务端端点诊断回退，下载 Markdown 图片时�
     'https://relay.example/v1/chat/completions',
     'https://cdn.example/image.png',
   ])
+})
+
+test('生图的异常原文和服务端回显不会出现在卡片、恢复副本或诊断中，结果不明时不重发', async (t) => {
+  const { store, settings, add, card, png } = await setup(t)
+  const logs: unknown[][] = []
+  t.mock.method(console, 'warn', (...args: unknown[]) => logs.push(args))
+  const hidden = 'private-script /private/scene.png key-else data:image/png;base64,AAA='
+  const first = await store.importImage(png, 'artwork')
+  const second = await store.importImage(png, 'artwork')
+  const id = add([{ assetId: first.id }, { assetId: second.id }])
+  const replies = [
+    () => Response.json({ error: { message: hidden } }, { status: 400 }),
+    () => Response.json({ detail: 'invalid parameter ' + hidden }, { status: 422 }),
+    () => Response.json({ message: 'unsupported endpoint ' + hidden }, { status: 503 }),
+    () => Response.json({ choices: [{ message: { content: hidden.replace(/data:.+/, '') } }] }),
+    () => {
+      throw new Error(hidden)
+    },
+    () => {
+      throw new DOMException(hidden, 'TimeoutError')
+    },
+  ]
+  for (const reply of replies) {
+    let calls = 0
+    const queue = new GptImageQueue(store, {
+      settings,
+      fetchImpl: async () => {
+        calls++
+        return reply()
+      },
+    })
+    queue.runCard(id)
+    await until(() => card(id).status === 'failed')
+    assert.equal(calls, 1)
+    assert.equal(card(id).runAssetIds.length, 0)
+    assert.match(card(id).errorMessage!, /请求参数无效|核对|缺少图片/)
+    store.persist()
+    const recovery = await readFile(join(store.directory, 'recovery.json'), 'utf8')
+    for (const output of [JSON.stringify(store.state()), recovery, JSON.stringify(logs)]) {
+      assert.doesNotMatch(output, /private-script|scene[.]png|key-else|test-image-key|AAA=/)
+    }
+  }
+  assert.ok(logs.length >= 1)
 })

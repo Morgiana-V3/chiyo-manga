@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync } from 'fflate'
 import sharp from 'sharp'
+
 import {
   printProject,
   needsColorCheck,
@@ -13,9 +14,9 @@ import {
   pressGeometry,
   defaultPrintSettings,
   cropLines,
-} from '../src/shared/print-edition'
-import { inspectPressBook, exportPressPdf, writePressPdf } from '../src/main/press-pdf'
-import { createProject, makeLayer } from '../src/shared/model'
+} from '@/shared/print-edition'
+import { pressService } from '@/main/module/export'
+import { createProject, makeLayer } from '@/shared/model'
 
 test('无字稿预检和取景共用可印刷画层，原稿剧本与文字保留', () => {
   const book = createProject('夹页')
@@ -28,16 +29,16 @@ test('无字稿预检和取景共用可印刷画层，原稿剧本与文字保�
     makeLayer('stroke', { draft: true }),
   ]
   assert.equal(needsColorCheck(paper), true)
-  const clone = printProject(book, true)
+  const clone = printProject({ project: book, isArtOnly: true })
   assert.deepEqual(
     clone.pages[0].layers.map((l) => l.kind),
     ['panel', 'image'],
   )
   assert.equal(needsColorCheck(clone.pages[0]), false)
   assert.equal(paper.layers.length, 5)
-  assert.equal(printProject(book, false), book)
+  assert.equal(printProject({ project: book, isArtOnly: false }), book)
   paper.layers[1].grayscale = false
-  assert.equal(needsColorCheck(printProject(book, true).pages[0]), true)
+  assert.equal(needsColorCheck(printProject({ project: book, isArtOnly: true }).pages[0]), true)
 })
 test('阅读版保留原图比例和书签，忽略上一次印刷的出血与裁切标记', async (t) => {
   const book = createProject('试读')
@@ -62,7 +63,15 @@ test('阅读版保留原图比例和书签，忽略上一次印刷的出血与�
     .toColourspace('b-w')
     .png()
     .toBuffer()
-  await writePressPdf(pdf, book, [page], [pg], reading.print, async () => ink, true)
+  await pressService.writePressPdf({
+    target: pdf,
+    project: book,
+    pages: [page],
+    proofPages: [pg],
+    settings: reading.print,
+    read: async () => ink,
+    isReading: true,
+  })
   const data = (await readFile(pdf)).toString('latin1')
   assert.match(data, /\/SinglePage/)
   assert.match(data, /\/Outlines/)
@@ -120,16 +129,40 @@ test('印刷 PDF 根据确认的 CBZ 逐页无损嵌入；替换原稿或异常�
         .png()
         .toBuffer()
     await writeFile(source, zipSync({ '0001.png': await img(130) }))
-    const book = await inspectPressBook(source, p)
+    const book = await pressService.inspectPressBook(source, p)
     assert.equal(book.pages[0].dpi, 350)
     assert.equal(book.pages[0].gray, true)
-    await exportPressPdf(source, dest, p, book, defaultPrintSettings)
+    await pressService.exportPressPdf({
+      source,
+      target: dest,
+      project: p,
+      book,
+      options: defaultPrintSettings,
+    })
     const original = await readFile(dest)
     assert.ok(original.toString('latin1').includes('/DeviceGray'))
     assert.ok(original.toString('latin1').includes('/TrimBox'))
-    await assert.rejects(exportPressPdf(source, source, p, book, defaultPrintSettings), /覆盖/)
+    await assert.rejects(
+      pressService.exportPressPdf({
+        source,
+        target: source,
+        project: p,
+        book,
+        options: defaultPrintSettings,
+      }),
+      /覆盖/,
+    )
     await writeFile(source, zipSync({ '0001.png': await img(145) }))
-    await assert.rejects(exportPressPdf(source, dest, p, book, defaultPrintSettings), /已变/)
+    await assert.rejects(
+      pressService.exportPressPdf({
+        source,
+        target: dest,
+        project: p,
+        book,
+        options: defaultPrintSettings,
+      }),
+      /已变/,
+    )
     assert.deepEqual(await readFile(dest), original)
     assert.deepEqual((await readdir(dir)).sort(), ['book.cbz', 'book.pdf'])
   } finally {

@@ -3,24 +3,25 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ProjectStore } from '../src/main/project-store'
-import { applyAction } from '../src/shared/actions'
-import { actionSchema, createProject, makeLayer } from '../src/shared/model'
-import { panelVertices, validPanel } from '../src/shared/panel-geometry'
+
+import { ProjectStore } from '@/main/module/project'
+import { applyAction } from '@/shared/actions'
+import { actionSchema, createProject, makeLayer } from '@/shared/model'
+import { panelVertices, validPanel } from '@/shared/panel-geometry'
 import {
   buildTechniqueLayers,
   canCreateTechniquePanels,
   planTechniqueEdits,
   techniquePanels,
-} from '../src/shared/storyboard-application'
+} from '@/shared/storyboard-application'
 import {
   storyboardTechniques,
   techniqueById,
   type StoryboardTechnique,
-} from '../src/shared/storyboard-techniques'
-import { techniqueArt } from '../src/shared/technique-art'
+} from '@/shared/storyboard-techniques'
+import { techniqueArt } from '@/shared/technique-art'
 
-function workingProject() {
+const workingProject = () => {
   const project = createProject()
   const page = project.pages[0]
   project.board = {
@@ -40,7 +41,7 @@ function workingProject() {
   return project
 }
 
-function sample(layout: StoryboardTechnique['layout'], count: number): StoryboardTechnique {
+const sample = (layout: StoryboardTechnique['layout'], count: number): StoryboardTechnique => {
   return {
     ...storyboardTechniques[0],
     id: 'sample-' + layout,
@@ -60,14 +61,25 @@ test('已有一格可单独使用第三步反应，写入时保留真实步号',
   const recipe = sample('triptych', 3)
   recipe.beats[0] = { title: '', direction: '' }
   const makeEdit = (step: number) =>
-    planTechniqueEdits(page, recipe, 'ltr', recipe.beats, 'apply', panel.id, step)
-  const updated = applyAction(project, actionSchema.parse(makeEdit(3))).pages[0].layers
+    planTechniqueEdits({
+      page,
+      technique: recipe,
+      direction: 'ltr',
+      beats: recipe.beats,
+      mode: 'apply',
+      startId: panel.id,
+      step,
+    })
+  const updated = applyAction({ input: project, action: actionSchema.parse(makeEdit(3)) }).pages[0]
+    .layers
   assert.equal(updated.length, 1)
   assert.equal(updated[0].name, panel.name)
   assert.deepEqual(updated[0].storyboardTechniques, [{ id: recipe.id, step: 3, title: '节拍 3' }])
   assert.ok(updated[0].prompt.startsWith(panel.prompt))
   assert.ok(!updated[0].prompt.includes('节拍 2'))
-  for (const invalid of [0, 1.5, 4]) assert.throws(() => makeEdit(invalid), /有效步骤/)
+  for (const invalid of [0, 1.5, 4]) {
+    assert.throws(() => makeEdit(invalid), /有效步骤/)
+  }
 })
 
 test('目录中的每套技巧均可在横竖纸上生成相应的原生画格，左右读镜像且顺序稳定', () => {
@@ -80,8 +92,18 @@ test('目录中的每套技巧均可在横竖纸上生成相应的原生画格�
       [620, 320, 16],
     ]) {
       Object.assign(page, { width, height, margin })
-      const ltr = buildTechniqueLayers(page, technique, 'ltr', technique.beats)
-      const rtl = buildTechniqueLayers(page, technique, 'rtl', technique.beats)
+      const ltr = buildTechniqueLayers({
+        page,
+        technique,
+        direction: 'ltr',
+        beats: technique.beats,
+      })
+      const rtl = buildTechniqueLayers({
+        page,
+        technique,
+        direction: 'rtl',
+        beats: technique.beats,
+      })
       assert.equal(ltr.length, technique.beats.length, technique.name)
       for (const [i, layer] of ltr.entries()) {
         assert.equal(layer.kind, 'panel')
@@ -105,9 +127,9 @@ test('目录中的每套技巧均可在横竖纸上生成相应的原生画格�
 
 test('主格、叠格、长格、留白、出血、斜框与无框实际改变画面几何和线条', () => {
   const page = workingProject().pages[0]
-  function frames(layout: StoryboardTechnique['layout'], count: number) {
+  const frames = (layout: StoryboardTechnique['layout'], count: number) => {
     const technique = sample(layout, count)
-    return buildTechniqueLayers(page, technique, 'ltr', technique.beats)
+    return buildTechniqueLayers({ page, technique, direction: 'ltr', beats: technique.beats })
   }
   const [lead, , reveal] = frames('hero', 3)
   assert.ok(reveal.width * reveal.height > lead.width * lead.height * 2)
@@ -129,10 +151,16 @@ test('主格、叠格、长格、留白、出血、斜框与无框实际改变�
 test('新图鉴按镜头顺序生成折返、遮挡、跨页、页侧全身像和平行斜格', () => {
   const project = workingProject()
   const page = project.pages[0]
-  function frames(id: string) {
+  const frames = (id: string) => {
     const technique = techniqueById.get(id)!
-    const action = planTechniqueEdits(page, technique, 'ltr', technique.beats, 'create')
-    return applyAction(project, actionSchema.parse(action)).pages[0].layers
+    const action = planTechniqueEdits({
+      page,
+      technique,
+      direction: 'ltr',
+      beats: technique.beats,
+      mode: 'create',
+    })
+    return applyAction({ input: project, action: actionSchema.parse(action) }).pages[0].layers
   }
   const [first, turn, below, end] = frames('serpentine')
   assert.ok(first.x < turn.x && below.x > end.x)
@@ -168,11 +196,11 @@ test('跨页案例经画布导入后保留原图和节点的宽高比', async (t
   const store = new ProjectStore(root, { root, dataDirectory: root, mode: 'test', mcpConfig: '' })
   const technique = techniqueById.get('double-spread')!
   const path = join(process.cwd(), 'src/renderer/public/reference', techniqueArt[technique.id].file)
-  await store.importBoardImages(
-    [{ path, name: technique.name, provenance: '分镜资料库 · ' + technique.name }],
-    50,
-    80,
-  )
+  await store.importBoardImages({
+    paths: [{ path, name: technique.name, provenance: '分镜资料库 · ' + technique.name }],
+    x: 50,
+    y: 80,
+  })
   const node = store.project.board?.items.find((item) => item.kind === 'image')
   assert.ok(node && node.kind === 'image')
   const asset = store.project.assets.find((item) => item.id === node.assetId)
@@ -191,9 +219,19 @@ test('保留剧本的空页通过书稿事务生成画格、撤销、重做、�
   const page = store.project.pages[0]
   page.story = '阿禾：再等等。'
   const technique = sample('hero', 3)
-  const plan = planTechniqueEdits(page, technique, 'rtl', technique.beats, 'create')
+  const plan = planTechniqueEdits({
+    page,
+    technique,
+    direction: 'rtl',
+    beats: technique.beats,
+    mode: 'create',
+  })
   const change = (action: unknown) =>
-    store.execute(action, store.project.revision, crypto.randomUUID())
+    store.execute({
+      input: action,
+      expectedRevision: store.project.revision,
+      operationId: crypto.randomUUID(),
+    })
   assert.ok(canCreateTechniquePanels(page))
   change(plan)
   const created = store.project.pages[0].layers
@@ -202,7 +240,10 @@ test('保留剧本的空页通过书稿事务生成画格、撤销、重做、�
   assert.deepEqual(created[2].storyboardTechniques, [
     { id: technique.id, step: 3, title: technique.beats[2].title },
   ])
-  assert.throws(() => store.execute(plan, 0, crypto.randomUUID()), /版本|修订|变化/)
+  assert.throws(
+    () => store.execute({ input: plan, expectedRevision: 0, operationId: crypto.randomUUID() }),
+    /版本|修订|变化/,
+  )
   change({ type: 'history.undo' })
   assert.equal(store.project.pages[0].layers.length, 0)
   assert.equal(store.project.pages[0].story, page.story)
@@ -245,11 +286,18 @@ test('已有格按读序与方向追加动作说明，保留格框和原稿，�
     [explicit.id, draft.id, left.id, right.id],
   )
   const technique = sample('pair', 2)
-  function plan() {
-    return planTechniqueEdits(page, technique, 'ltr', technique.beats, 'apply', left.id)
+  const plan = () => {
+    return planTechniqueEdits({
+      page,
+      technique,
+      direction: 'ltr',
+      beats: technique.beats,
+      mode: 'apply',
+      startId: left.id,
+    })
   }
   const action = actionSchema.parse(plan())
-  const applied = applyAction(project, action)
+  const applied = applyAction({ input: project, action })
   const changed = applied.pages[0].layers.find((l) => l.id === left.id)!
   assert.deepEqual(changed, {
     ...left,
@@ -260,49 +308,96 @@ test('已有格按读序与方向追加动作说明，保留格框和原稿，�
     applied.pages[0].layers.find((l) => l.id === word.id),
     word,
   )
-  const repeated = planTechniqueEdits(
-    applied.pages[0],
+  const repeated = planTechniqueEdits({
+    page: applied.pages[0],
     technique,
-    'ltr',
-    technique.beats,
-    'apply',
-    left.id,
+    direction: 'ltr',
+    beats: technique.beats,
+    mode: 'apply',
+    startId: left.id,
+  })
+  assert.deepEqual(
+    applyAction({ input: applied, action: repeated }).pages[0].layers,
+    applied.pages[0].layers,
   )
-  assert.deepEqual(applyAction(applied, repeated).pages[0].layers, applied.pages[0].layers)
   const closeup = sample('single', 1)
-  const stacked = applyAction(
-    applied,
-    planTechniqueEdits(applied.pages[0], closeup, 'ltr', closeup.beats, 'apply', right.id),
-  )
-  // Reapplying a technique makes its new step the visible guide without duplicating the marker.
-  const shifted = applyAction(
-    stacked,
-    planTechniqueEdits(stacked.pages[0], technique, 'rtl', technique.beats, 'apply', right.id),
-  )
+  const stacked = applyAction({
+    input: applied,
+    action: planTechniqueEdits({
+      page: applied.pages[0],
+      technique: closeup,
+      direction: 'ltr',
+      beats: closeup.beats,
+      mode: 'apply',
+      startId: right.id,
+    }),
+  })
+  // 再次应用同一技巧时，应显示新步骤并复用已有标记。
+  const shifted = applyAction({
+    input: stacked,
+    action: planTechniqueEdits({
+      page: stacked.pages[0],
+      technique,
+      direction: 'rtl',
+      beats: technique.beats,
+      mode: 'apply',
+      startId: right.id,
+    }),
+  })
   assert.deepEqual(shifted.pages[0].layers.find((l) => l.id === right.id)?.storyboardTechniques, [
     { id: closeup.id, step: 1, title: closeup.beats[0].title },
     { id: technique.id, step: 1, title: technique.beats[0].title },
   ])
   folder.locked = true
   assert.throws(plan, /锁定/)
-  assert.throws(() => applyAction(project, action), /锁/)
+  assert.throws(() => applyAction({ input: project, action }), /锁/)
   assert.equal(left.prompt, '保留作者给的调度。')
   assert.throws(
-    () => planTechniqueEdits(page, technique, 'ltr', technique.beats, 'apply', right.id),
+    () =>
+      planTechniqueEdits({
+        page,
+        technique,
+        direction: 'ltr',
+        beats: technique.beats,
+        mode: 'apply',
+        startId: right.id,
+      }),
     /数量不足/,
   )
   assert.throws(
-    () => planTechniqueEdits(page, technique, 'ltr', technique.beats, 'apply', word.id),
+    () =>
+      planTechniqueEdits({
+        page,
+        technique,
+        direction: 'ltr',
+        beats: technique.beats,
+        mode: 'apply',
+        startId: word.id,
+      }),
     /起始/,
   )
   assert.throws(
-    () => planTechniqueEdits(page, technique, 'ltr', technique.beats, 'create'),
+    () =>
+      planTechniqueEdits({
+        page,
+        technique,
+        direction: 'ltr',
+        beats: technique.beats,
+        mode: 'create',
+      }),
     /已有画面/,
   )
   page.adopted = false
   assert.ok(techniquePanels(page, 'ltr').includes(draft))
   assert.ok(canCreateTechniquePanels({ ...page, layers: [] }))
   assert.doesNotThrow(() =>
-    planTechniqueEdits(page, closeup, 'ltr', closeup.beats, 'apply', draft.id),
+    planTechniqueEdits({
+      page,
+      technique: closeup,
+      direction: 'ltr',
+      beats: closeup.beats,
+      mode: 'apply',
+      startId: draft.id,
+    }),
   )
 })

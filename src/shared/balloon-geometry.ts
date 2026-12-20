@@ -1,9 +1,13 @@
+/** 生成气泡主体、控制节点和尾巴轮廓，统一预览与编辑时的形状计算。 */
 import polygonClipping, { type Polygon } from 'polygon-clipping'
+
+import type { Layer, Page } from '@/shared/schema/project'
+
+import type { Point } from './polygon'
+import { UserIssue } from './outcome'
 import { inkBody } from './ink-balloons'
 import { isLayerLocked } from './layers'
 import { localPoint } from './panel-geometry'
-import type { Layer, Page } from './model'
-import type { Point } from './panel-geometry'
 
 export const balloonStyles = {
   oval: '椭圆',
@@ -13,12 +17,22 @@ export const balloonStyles = {
   whisper: '低语',
   caption: '旁白',
 } as const
+
+/**
+ * 生成新气泡使用的默认尾巴参数。
+ * @example defaultTail()
+ */
 export const defaultTail = (): NonNullable<Layer['tails']>[number] => ({
   tip: [0.82, 1.3],
   bend: [0.62, 0.9],
   width: 0.16,
 })
-export function outlineNodes(layer: Layer): Point[] {
+
+/**
+ * 取得自定义气泡轮廓，缺省时生成初始节点。
+ * @example outlineNodes(layer)
+ */
+export const outlineNodes = (layer: Layer): Point[] => {
   return (
     layer.outline ??
     Array.from({ length: 8 }, (_, i): Point => {
@@ -28,7 +42,7 @@ export function outlineNodes(layer: Layer): Point[] {
     })
   )
 }
-function smooth(nodes: Point[]): Point[] {
+const smooth = (nodes: Point[]): Point[] => {
   const points: Point[] = []
   for (let i = 0; i < nodes.length; i++) {
     const a = nodes[(i + nodes.length - 1) % nodes.length]
@@ -48,7 +62,12 @@ function smooth(nodes: Point[]): Point[] {
   }
   return points
 }
-export function balloonBody(layer: Layer): Point[] {
+
+/**
+ * 根据气泡样式计算主体边界。
+ * @example balloonBody(layer)
+ */
+export const balloonBody = (layer: Layer): Point[] => {
   if (layer.balloonInk && layer.balloonStyle !== 'borderless')
     return inkBody(layer.balloonInk, layer.outline)
   if (layer.balloonStyle === 'caption')
@@ -59,19 +78,22 @@ export function balloonBody(layer: Layer): Point[] {
       [0, 1],
     ]
   if (layer.balloonStyle === 'shout' || layer.balloonStyle === 'thought') {
-    const shout = layer.balloonStyle === 'shout'
-    const count = shout ? 32 : 192
+    const isShout = layer.balloonStyle === 'shout'
+    const count = isShout ? 32 : 192
     return Array.from({ length: count }, (_, i): Point => {
       const angle = (i * Math.PI * 2) / count
       let radius = 0.5
-      if (shout) radius = i % 2 ? 0.37 : 0.5 + 0.035 * Math.sin(i * 2.1)
-      else radius = 0.46 + 0.04 * Math.cos(angle * 12)
+      if (isShout) {
+        radius = i % 2 ? 0.37 : 0.5 + 0.035 * Math.sin(i * 2.1)
+      } else {
+        radius = 0.46 + 0.04 * Math.cos(angle * 12)
+      }
       return [0.5 + Math.cos(angle) * radius, 0.5 + Math.sin(angle) * radius]
     })
   }
   return smooth(outlineNodes(layer))
 }
-function tailPolygon(tail: NonNullable<Layer['tails']>[number]): Point[] {
+const tailPolygon = (tail: NonNullable<Layer['tails']>[number]): Point[] => {
   const direction = Math.atan2(tail.bend[1] - 0.5, tail.bend[0] - 0.5)
   const center: Point = [0.5 + Math.cos(direction) * 0.25, 0.5 + Math.sin(direction) * 0.25]
   const perpendicular: Point = [
@@ -94,7 +116,18 @@ function tailPolygon(tail: NonNullable<Layer['tails']>[number]): Point[] {
   }
   return points
 }
-export function balloonPolygons(layer: Layer, includeTails = true) {
+
+/**
+ * 构造气泡轮廓多边形，可按需纳入尾巴。
+ * @example balloonPolygons({ layer, hasTails: false })
+ */
+export const balloonPolygons = ({
+  layer,
+  hasTails = true,
+}: {
+  layer: Layer
+  hasTails?: boolean
+}) => {
   const body = layer.balloonStyle
     ? balloonBody(layer)
     : Array.from({ length: 128 }, (_, i): Point => {
@@ -102,15 +135,16 @@ export function balloonPolygons(layer: Layer, includeTails = true) {
         return [0.5 + Math.cos(angle) / 2, 0.5 + Math.sin(angle) / 2]
       })
   const shapes: Polygon[] = [[body]]
-  for (const lobe of layer.lobes ?? [])
+  for (const lobe of layer.lobes ?? []) {
     shapes.push([
       (lobe.contour ?? body).map(([x, y]): Point => [
         lobe.x + x * lobe.width,
         lobe.y + y * lobe.height,
       ]),
     ])
-  if (includeTails) {
-    if (!layer.balloonStyle)
+  }
+  if (hasTails) {
+    if (!layer.balloonStyle) {
       shapes.push([
         [
           [0.5, 0.82],
@@ -118,6 +152,7 @@ export function balloonPolygons(layer: Layer, includeTails = true) {
           [0.7, 0.8],
         ],
       ])
+    }
     for (const tail of layer.tails ?? []) {
       if (layer.balloonStyle === 'thought') {
         for (let i = 1; i <= 3; i++) {
@@ -134,13 +169,26 @@ export function balloonPolygons(layer: Layer, includeTails = true) {
             ]),
           ])
         }
-      } else shapes.push([tailPolygon(tail)])
+      } else {
+        shapes.push([tailPolygon(tail)])
+      }
     }
   }
   return polygonClipping.union(shapes[0], ...shapes.slice(1))
 }
-export function balloonPath(layer: Layer, includeTails = true): string {
-  const merged = balloonPolygons(layer, includeTails)
+
+/**
+ * 将气泡主体和可选尾巴转换为绘制路径。
+ * @example balloonPath({ layer, hasTails: true })
+ */
+export const balloonPath = ({
+  layer,
+  hasTails = true,
+}: {
+  layer: Layer
+  hasTails?: boolean
+}): string => {
+  const merged = balloonPolygons({ layer, hasTails: hasTails })
   return merged
     .flatMap((polygon) =>
       polygon.map(
@@ -151,8 +199,12 @@ export function balloonPath(layer: Layer, includeTails = true): string {
     .join(' ')
 }
 
-// Keep the last speaker in its own coordinate system, including its anchored tail.
-export function mergeBalloons(page: Page, id: string, otherId: string) {
+// 最后一位说话人的气泡和已锚定尾巴保留自己的坐标系。
+/**
+ * 校验并合并同页的两个气泡，保留各自的文字信息。
+ * @example mergeBalloons(page, id, otherId)
+ */
+export const mergeBalloons = (page: Page, id: string, otherId: string) => {
   const first = page.layers.find((l) => l.id === id)
   const last = page.layers.find((l) => l.id === otherId)
   if (
@@ -162,12 +214,13 @@ export function mergeBalloons(page: Page, id: string, otherId: string) {
     [first, last].some(
       (l) => l.kind !== 'balloon' || isLayerLocked(page.layers, l) || l.lobes?.length,
     )
-  )
-    throw new Error('请选择两个独立且未锁定的气泡')
+  ) {
+    throw new UserIssue('请选择两个独立且未锁定的气泡')
+  }
   const [cx, cy] = localPoint(last, [first.x + first.width / 2, first.y + first.height / 2])
   const width = Math.max(0.2, Math.min(2, first.width / last.width))
   const height = Math.max(0.2, Math.min(2, first.height / last.height))
-  // Bring separated bodies into contact along their original direction.
+  // 沿原来的相对方向让分开的气泡主体接触。
   const dx = cx / last.width - 0.5
   const dy = cy / last.height - 0.5
   const distance = Math.hypot(dx / (1 + width), dy / (1 + height))
@@ -192,6 +245,10 @@ export function mergeBalloons(page: Page, id: string, otherId: string) {
       },
     ]
   }
-  for (const link of page.storyLinks ?? []) if (link.targetId === id) link.targetId = otherId
+  for (const link of page.storyLinks ?? []) {
+    if (link.targetId === id) {
+      link.targetId = otherId
+    }
+  }
   page.layers = page.layers.filter((l) => l !== first)
 }

@@ -1,26 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { unzipSync } from 'fflate'
-import { ProjectStore } from '../src/main/project-store'
-import { TextDraftRecovery } from '../src/main/text-draft-recovery'
-import { createProject, makeLayer, type TextDrafts, type Action } from '../src/shared/model'
-import { letteringValues } from '../src/shared/lettering'
-import { applyAction } from '../src/shared/actions'
+
+import { ProjectStore, TextDraftRecovery } from '@/main/module/project'
+import { createProject, makeLayer, type TextDrafts, type Action } from '@/shared/model'
+import { letteringValues } from '@/shared/lettering'
+import { applyAction } from '@/shared/actions'
 import {
   draftCount,
   letteringDrafts,
-  resetReview,
-  restoreDrafts,
   scriptDrafts,
-  updateScript,
-} from '../src/renderer/src/lettering-session'
-import { reviewConflicts } from '../src/renderer/src/lettering-review'
+  letteringSession,
+} from '@/renderer/src/store/lettering-session'
+import { reviewConflicts } from '@/renderer/src/service/lettering-review'
 
-function sample() {
+const sample = () => {
   const project = createProject()
   const page = project.pages[0]
   page.story = '小满：夜车'
@@ -77,25 +75,25 @@ test('文稿恢复文件与当前工程隔离，损坏时仍能打开作品，�
 })
 
 test('恢复本地文稿只还原未应用的修改，冲突及临时无效读序保留供核对', (t) => {
-  resetReview()
-  t.after(resetReview)
+  letteringSession.resetReview()
+  t.after(letteringSession.resetReview)
   const { project, draft, layer, page } = sample()
-  restoreDrafts(createProject(), draft)
+  letteringSession.restoreDrafts(createProject(), draft)
   assert.equal(draftCount.value, 0)
-  updateScript(page, '新的台词')
+  letteringSession.updateScript(page, '新的台词')
   assert.equal(scriptDrafts.get(page.id)?.before, page.story)
-  updateScript(page, page.story!)
+  letteringSession.updateScript(page, page.story!)
   assert.equal(draftCount.value, 0)
   layer.text = '另一版本'
   draft.lettering[0].after.order = 501
-  restoreDrafts(project, draft)
+  letteringSession.restoreDrafts(project, draft)
   assert.equal(draftCount.value, 2)
   assert.equal(reviewConflicts(project.pages, letteringDrafts.values()).size, 1)
-  resetReview()
+  letteringSession.resetReview()
   layer.text = '夜行列车'
   draft.lettering[0].after.order = null
   page.story = draft.scripts[0].after
-  restoreDrafts(project, draft)
+  letteringSession.restoreDrafts(project, draft)
   assert.equal(draftCount.value, 0)
 })
 
@@ -106,7 +104,7 @@ test('保存同时提交剧本和校对，整批撤销重做并实际重开工�
   const { project, draft } = sample()
   const cache = new TextDraftRecovery(root)
   const store = new ProjectStore(root, runtime)
-  store.replace(project)
+  store.replace({ project })
   cache.write(project.id, draft)
   const file = join(root, 'book.chiyo')
   store.save(file)
@@ -116,7 +114,11 @@ test('保存同时提交剧本和校对，整批撤销重做并实际重开工�
   const restarted = new ProjectStore(root, runtime)
   const drafts = new TextDraftRecovery(root).read(restarted.project.id)!
   const exec = (action: Action) =>
-    restarted.execute(action, restarted.project.revision, randomUUID())
+    restarted.execute({
+      input: action,
+      expectedRevision: restarted.project.revision,
+      operationId: randomUUID(),
+    })
   const apply: Action = { type: 'lettering.batch', edits: [...drafts.lettering, ...drafts.scripts] }
   const baseline = restarted.project.revision
   const content = () => [
@@ -135,6 +137,18 @@ test('保存同时提交剧本和校对，整批撤销重做并实际重开工�
   assert.deepEqual(content(), ['小满：夜行列车', '夜行列车'])
   const stale = structuredClone(project)
   stale.pages[0].story = '原稿已更新'
-  assert.throws(() => applyAction(stale, apply), /剧本已变化/u)
+  assert.throws(() => applyAction({ input: stale, action: apply }), /剧本已变化/u)
   assert.equal(stale.pages[0].layers[0].text, '夜车')
+})
+
+test('文字恢复位置不可替换时保留唯一的旧版临时草稿', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'chiyo-draft-busy-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { draft, project } = sample()
+  const cache = new TextDraftRecovery(root)
+  mkdirSync(join(root, 'recovery-text.json'))
+  writeFileSync(join(root, 'recovery-text.json.tmp'), JSON.stringify(draft))
+  assert.throws(() => cache.write(project.id, { ...draft, scripts: [] }))
+  assert.deepEqual(cache.read(project.id), draft)
+  assert.deepEqual(readdirSync(root).sort(), ['recovery-text.json', 'recovery-text.json.tmp'])
 })

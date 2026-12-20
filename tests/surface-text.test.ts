@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { shotLines } from '../src/renderer/src/board/shot-review'
-import { makeLayer, layerSchema, createProject } from '../src/shared/model'
-import { artworkLayers } from '../src/shared/layers'
-import { projectScreen, validScreen } from '../src/shared/screen-photo'
+
+import { shotLines } from '@/renderer/src/service/shot-review'
+import { makeLayer, layerSchema, createProject } from '@/shared/model'
+import { artworkLayers } from '@/shared/layers'
+import { projectScreen, validScreen } from '@/shared/screen-photo'
 import {
   surfaceTextSchema,
   surfaceCaption,
   findWhiteSurfaces,
   orientSurface,
   rotateSurface,
-} from '../src/shared/surface-text'
+} from '@/shared/surface-text'
 
 const corners: [[number, number], [number, number], [number, number], [number, number]] = [
   [0.6, 0.08],
@@ -43,19 +44,29 @@ test('封闭留白识别倾斜屏幕，忽略通向纸外的白底。可换方�
   const height = 129
   const white = new Uint8ClampedArray(4 * 96 * 96).fill(255)
   const spec = { corners, zoom: 1, focus: [0.5, 0.5] as [number, number] }
-  const p = projectScreen(width, height, spec, { width: 96, height: 96, data: white }, true)
+  const p = projectScreen({
+    width,
+    height,
+    spec,
+    source: { width: 96, height: 96, data: white },
+    isCornerFitEnabled: true,
+  })
   const data = new Uint8Array(width * height)
-  for (let y = 0; y < p.oh; y++)
-    for (let x = 0; x < p.ow; x++)
+  for (let y = 0; y < p.oh; y++) {
+    for (let x = 0; x < p.ow; x++) {
       data[(y + p.top) * width + x + p.left] = p.pixels[(y * p.ow + x) * 4 + 3]
+    }
+  }
   assert.equal(data[p.top * width + p.left], 0)
   assert.equal(data[65 * width + 93], 255)
   data.fill(254, 0, width * 4)
   const found = findWhiteSurfaces(data, width, height)
   assert.equal(found.length, 1)
-  const q = orientSurface(found[0], width, height, true)
+  const q = orientSurface({ points: found[0], width, height, isPortrait: true })
   assert.ok(validScreen(q))
-  for (let i = 0; i < 4; i++) assert.ok(q[i].every((v, j) => Math.abs(v - corners[i][j]) < 0.035))
+  for (let i = 0; i < 4; i++) {
+    assert.ok(q[i].every((v, j) => Math.abs(v - corners[i][j]) < 0.035))
+  }
   assert.deepEqual(rotateSurface(rotateSurface(rotateSurface(rotateSurface(q)))), q)
   assert.deepEqual(findWhiteSurfaces(new Uint8Array(width * height).fill(255), width, height), [])
   assert.deepEqual(findWhiteSurfaces(data, 22, 25), [])

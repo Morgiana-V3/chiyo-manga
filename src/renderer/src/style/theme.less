@@ -1,0 +1,47 @@
+:root {
+  --workspace: #17171b;
+  --surface: #202025;
+  --surface-raised: #2b2b32;
+  --surface-sunken: #19191e;
+  --line: rgb(245 238 255 / 10%);
+  --line-strong: rgb(245 238 255 / 19%);
+  --text: #f0eff2;
+  --text-muted: #acaab6;
+  --accent: #f6a9bc;
+  --board-selection: #949494;
+  --layer-selection: #ffb7ca;
+  --layer-selection-edge: #422632;
+  --control-hover: #383840;
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --on-accent: #321e27;
+  --accent-hover: #ffc0ce;
+  --focus-ring: #ffbad0;
+  --danger: #ffacb9;
+  --warn: #eac18c;
+  --field-hover: rgb(245 238 255 / 31%);
+  --selection-fill: rgb(246 169 188 / 30%);
+  --success-text: #bce7cf;
+  --danger-text: #ffd0d9;
+  --danger-surface: #57353b;
+  --popover-shadow: 0 12px 36px -8px #0008, 0 2px 8px #0003;
+  --motion-instant: 90ms;
+  --motion-fast: 120ms;
+  --motion-panel: 180ms;
+  --motion-exit: 110ms;
+  --motion-pulse: 1.6s;
+  --motion-spin: 2.4s;
+  --motion-highlight: 900ms;
+  --ease-standard: ease-in-out;
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --button-transition:
+    color var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  background: var(--workspace);
+  color-scheme: dark;
+  font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  font-size: 12px;
+  color: var(--text);
+}

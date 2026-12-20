@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as pause } from 'node:timers/promises'
-import { GptImageQueue } from '../src/main/gpt-image'
-import { NaiV5Queue, preparePayload } from '../src/main/nai-v5'
-import { ProjectStore } from '../src/main/project-store'
-import { wireTarget } from '../src/renderer/src/board/wire-target'
-import { aiSettingsSchema } from '../src/shared/annotations'
+
+import { GptImageQueue, NaiV5Queue, naiV5Service } from '@/main/module/generation'
+import { ProjectStore } from '@/main/module/project'
+import { wireTarget } from '@/renderer/src/service/wire-target'
+import { aiSettingsSchema } from '@/shared/annotations'
 import {
   boardAssetIds,
   boardItemSchema,
@@ -17,7 +17,7 @@ import {
   findNaiV5Card,
   naiV5RecipeSchema,
   resolveBlocking,
-} from '../src/shared/board'
+} from '@/shared/board'
 import {
   actorHeading,
   bearing,
@@ -33,11 +33,11 @@ import {
   normalizedPosition,
   removeActor,
   type BlockingLayout,
-} from '../src/shared/scene-blocking'
-import { standingProjection } from '../src/shared/standing-guide'
+} from '@/shared/scene-blocking'
+import { standingProjection } from '@/shared/standing-guide'
 
 const frame = { x: 100, y: -40, width: 360, height: 360 }
-function pair() {
+const pair = () => {
   const first = changeActor(initialBlocking(), 1, {
     name: '阿岚',
     appearance: 'red scarf',
@@ -164,7 +164,11 @@ test('V5 按固定编号匹配，保留原描述、负向词、对白尾段和�
   })
   const original = structuredClone(recipe)
   const layout = pair()
-  const result = await preparePayload(recipe, { references: [] }, layout)
+  const result = await naiV5Service.preparePayload({
+    recipe,
+    sources: { references: [] },
+    blocking: layout,
+  })
   const { v4_prompt: positive, v4_negative_prompt: negative } = result.parameters
   const chars = positive.caption.char_captions
   assert.equal(positive.use_coords, true)
@@ -186,7 +190,7 @@ test('V5 按固定编号匹配，保留原描述、负向词、对白尾段和�
     chars.map((c) => c.centers),
   )
   assert.deepEqual(recipe, original)
-  const manual = await preparePayload(recipe, { references: [] })
+  const manual = await naiV5Service.preparePayload({ recipe, sources: { references: [] } })
   assert.deepEqual(manual.parameters.v4_prompt.caption.char_captions[0], {
     char_caption: 'girl, Text: hello',
     centers: [{ x: 0.9, y: 0.2 }],
@@ -214,7 +218,11 @@ test('有透视标定的 V5 保留地平线、人物身高及朝向提示', asyn
   assert.equal(placed.footing.heightCm, 172)
   assert.ok(placed.footing.footY > 0.8)
   assert.equal(placed.center[1], standingProjection(plane, placed.footing).center)
-  const payload = await preparePayload(recipe, { references: [] }, pair())
+  const payload = await naiV5Service.preparePayload({
+    recipe,
+    sources: { references: [] },
+    blocking: pair(),
+  })
   assert.match(
     payload.parameters.v4_prompt.caption.char_captions[0].char_caption,
     /foreground.*standing on level ground, 172 cm/,
@@ -236,26 +244,43 @@ test('站位连线支持双向拖拽，无需照片，不占图片参考位，�
   })
   for (const card of [v5, gpt]) {
     assert.ok('recipe' in card)
-    for (const result of [wireTarget(source, card, 'output'), wireTarget(card, source, 'input')]) {
+    for (const result of [
+      wireTarget({ origin: source, other: card, port: 'output' }),
+      wireTarget({ origin: card, other: source, port: 'input' }),
+    ]) {
       assert.ok(result)
       assert.equal(result.issue, undefined)
       assert.equal(result.source.id, source.id)
     }
     assert.match(
-      wireTarget(source, { ...card, blocking: { sourceCardId: source.id } }, 'output')!.issue!,
+      wireTarget({
+        origin: source,
+        other: { ...card, blocking: { sourceCardId: source.id } },
+        port: 'output',
+      })!.issue!,
       /已连接/,
     )
     assert.match(
-      wireTarget(source, { ...card, blocking: { snapshot: pair() } }, 'output')!.issue!,
+      wireTarget({
+        origin: source,
+        other: { ...card, blocking: { snapshot: pair() } },
+        port: 'output',
+      })!.issue!,
       /固定站位/,
     )
-    assert.match(wireTarget(source, { ...card, status: 'running' }, 'output')!.issue!, /正在生图/)
-    assert.match(wireTarget(source, { ...card, locked: true }, 'output')!.issue!, /解锁/)
+    assert.match(
+      wireTarget({ origin: source, other: { ...card, status: 'running' }, port: 'output' })!.issue!,
+      /正在生图/,
+    )
+    assert.match(
+      wireTarget({ origin: source, other: { ...card, locked: true }, port: 'output' })!.issue!,
+      /解锁/,
+    )
   }
-  assert.equal(wireTarget(source, source, 'output'), undefined)
+  assert.equal(wireTarget({ origin: source, other: source, port: 'output' }), undefined)
 })
 
-async function workspace(t: TestContext) {
+const workspace = async (t: TestContext) => {
   const dir = await mkdtemp(join(tmpdir(), 'chiyo-blocking-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const store = new ProjectStore(dir, {
@@ -264,7 +289,12 @@ async function workspace(t: TestContext) {
     mode: 'test',
     mcpConfig: '',
   })
-  const command = (action: unknown) => store.execute(action, store.project.revision, randomUUID())
+  const command = (action: unknown) =>
+    store.execute({
+      input: action,
+      expectedRevision: store.project.revision,
+      operationId: randomUUID(),
+    })
   const add = (item: object, boardId?: string) => {
     const id = randomUUID()
     command({ type: 'board.item.add', boardId, item: { ...frame, id, ...item } })

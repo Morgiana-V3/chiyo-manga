@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { applyAction } from '../src/shared/actions'
+
+import { applyAction } from '@/shared/actions'
 import {
   actionSchema,
   createProject,
@@ -9,25 +10,20 @@ import {
   projectSchema,
   validateProject,
   type Project,
-} from '../src/shared/model'
-import {
-  allBoardItems,
-  boardItemSchema,
-  resolveBlocking,
-  type BlockingCard,
-} from '../src/shared/board'
+} from '@/shared/model'
+import { allBoardItems, boardItemSchema, resolveBlocking, type BlockingCard } from '@/shared/board'
 import {
   changeActor,
   initialBlocking,
   removeActor,
   type BlockingLayout,
   type BlockingLink,
-} from '../src/shared/scene-blocking'
-import { compareBlocking, motionDescription, screenChanges } from '../src/shared/scene-motion'
-import { blockingSequences } from '../src/renderer/src/board/blocking-sequence'
-import { wireTarget } from '../src/renderer/src/board/wire-target'
+} from '@/shared/scene-blocking'
+import { compareBlocking, motionDescription, screenChanges } from '@/shared/scene-motion'
+import { blockingSequences } from '@/renderer/src/service/blocking-sequence'
+import { wireTarget } from '@/renderer/src/service/wire-target'
 
-function scene(): BlockingLayout {
+const scene = (): BlockingLayout => {
   return {
     camera: 'bottom',
     actors: [
@@ -50,16 +46,16 @@ function scene(): BlockingLayout {
   }
 }
 const frame = { x: 20, y: 10, width: 360, height: 360, z: 1 }
-function plan(layout: BlockingLayout, previous?: BlockingLink): BlockingCard {
+const plan = (layout: BlockingLayout, previous?: BlockingLink): BlockingCard => {
   return { ...frame, id: randomUUID(), kind: 'blocking', layout, previous }
 }
-function run(project: Project, action: unknown) {
-  return applyAction(project, actionSchema.parse(action))
+const run = (project: Project, action: unknown) => {
+  return applyAction({ input: project, action: actionSchema.parse(action) })
 }
-function update(project: Project, id: string, patch: object) {
+const update = (project: Project, id: string, patch: object) => {
   return run(project, { type: 'board.item.update', id, patch })
 }
-function card(project: Project, id: string) {
+const card = (project: Project, id: string) => {
   const found = allBoardItems(project).find((item) => item.id === id)
   assert.ok(found?.kind === 'blocking')
   return found
@@ -128,22 +124,25 @@ test('站位连线支持双向拖拽、防止环路、拒绝无效输入和锁�
   const c = plan(scene(), { sourceCardId: b.id })
   const d = plan(initialBlocking())
   const plans = new Map([a, b, c, d].map((item) => [item.id, item]))
-  assert.equal(wireTarget(a, d, 'output', plans)?.target.id, d.id)
-  assert.equal(wireTarget(d, a, 'input', plans)?.source.id, a.id)
-  assert.equal(wireTarget(a, d, 'output', plans)?.issue, undefined)
-  assert.match(wireTarget(c, a, 'output', plans)?.issue ?? '', /循环/)
-  assert.match(wireTarget(b, a, 'output')?.issue ?? '', /循环/)
-  assert.match(wireTarget(d, c, 'output', plans)?.issue ?? '', /断开/)
-  assert.match(wireTarget(a, b, 'output', plans)?.issue ?? '', /已连接/)
-  assert.match(wireTarget(a, { ...d, locked: true }, 'output', plans)?.issue ?? '', /解锁/)
-  assert.equal(wireTarget(a, a, 'output'), undefined)
+  assert.equal(wireTarget({ origin: a, other: d, port: 'output', plans })?.target.id, d.id)
+  assert.equal(wireTarget({ origin: d, other: a, port: 'input', plans })?.source.id, a.id)
+  assert.equal(wireTarget({ origin: a, other: d, port: 'output', plans })?.issue, undefined)
+  assert.match(wireTarget({ origin: c, other: a, port: 'output', plans })?.issue ?? '', /循环/)
+  assert.match(wireTarget({ origin: b, other: a, port: 'output' })?.issue ?? '', /循环/)
+  assert.match(wireTarget({ origin: d, other: c, port: 'output', plans })?.issue ?? '', /断开/)
+  assert.match(wireTarget({ origin: a, other: b, port: 'output', plans })?.issue ?? '', /已连接/)
+  assert.match(
+    wireTarget({ origin: a, other: { ...d, locked: true }, port: 'output', plans })?.issue ?? '',
+    /解锁/,
+  )
+  assert.equal(wireTarget({ origin: a, other: a, port: 'output' }), undefined)
   const image = boardItemSchema.parse({
     ...frame,
     id: randomUUID(),
     kind: 'image',
     assetId: randomUUID(),
   })
-  assert.equal(wireTarget(image, d, 'output'), undefined)
+  assert.equal(wireTarget({ origin: image, other: d, port: 'output' }), undefined)
   const project = createProject()
   project.board = { items: [a, b, c, d] }
   validateProject(project)
@@ -180,13 +179,19 @@ test('跨画布移动上一格只改对照，删除来源后留快照，移除�
   const right = card(restored, b.id)
   assert.deepEqual(right.previous, { snapshot: start })
   assert.deepEqual(resolveBlocking(restored, { sourceCardId: b.id }), b.layout)
-  assert.deepEqual(blockingSequences(restored, right, right.layout)[0].steps[0].layout, start)
+  assert.deepEqual(
+    blockingSequences({ project: restored, card: right, draft: right.layout })[0].steps[0].layout,
+    start,
+  )
   const free = update(restored, b.id, { previous: null })
   assert.deepEqual(card(free, b.id).layout, b.layout)
   assert.equal(card(free, b.id).width, 360)
   assert.equal(card(free, b.id).height, 360)
   assert.equal(card(free, b.id).previous, undefined)
-  assert.equal(blockingSequences(free, card(free, b.id), b.layout).length, 0)
+  assert.equal(
+    blockingSequences({ project: free, card: card(free, b.id), draft: b.layout }).length,
+    0,
+  )
 })
 
 test('连接分支只回看选定路径，预览草稿不写入原图或其他分支', () => {
@@ -197,15 +202,15 @@ test('连接分支只回看选定路径，预览草稿不写入原图或其他�
   const project = createProject()
   project.board = { items: [c, b, d, a] }
   const draft = changeActor(scene(), 1, { x: 0.62 })
-  const path = blockingSequences(project, b, draft)[0]
+  const path = blockingSequences({ project, card: b, draft })[0]
   assert.equal(path.steps.length, 2)
   assert.equal(path.steps[1].layout, draft)
   assert.deepEqual(b.layout, scene())
   assert.deepEqual(
-    blockingSequences(project, d, d.layout)[0].steps.map((s) => s.layout?.camera),
+    blockingSequences({ project, card: d, draft: d.layout })[0].steps.map((s) => s.layout?.camera),
     ['bottom', 'bottom', 'left'],
   )
-  assert.equal(blockingSequences(project, c, c.layout)[0].index, 2)
+  assert.equal(blockingSequences({ project, card: c, draft: c.layout })[0].index, 2)
 })
 
 test('同页按自定读序回看跨画布的 V5、GPT 和固定站位，不跳过缺格、不猜测多份配方', () => {
@@ -233,7 +238,8 @@ test('同页按自定读序回看跨画布的 V5、GPT 和固定站位，不跳�
     shot(1, { sourceCardId: b.id }),
   ]
   project.boards = [{ id: randomUUID(), name: '分镜', items: shots }]
-  const read = () => blockingSequences(project, b, b.layout).find((s) => s.id === page.id)!
+  const read = () =>
+    blockingSequences({ project, card: b, draft: b.layout }).find((s) => s.id === page.id)!
   const pageSteps = read()
   assert.equal(pageSteps.index, 1)
   assert.deepEqual(

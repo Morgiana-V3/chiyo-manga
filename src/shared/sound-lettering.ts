@@ -1,40 +1,14 @@
-import { z } from 'zod'
-import type { Layer } from './model'
-export type SoundPoint = [number, number]
-const unit = z.number().min(0).max(1)
-const pt = z.tuple([unit, unit])
-export const soundCurveSchema = z.object({
-  points: z
-    .tuple([pt, pt, pt])
-    .refine(
-      ([start, , end]) => Math.hypot(end[0] - start[0], end[1] - start[1]) > 0.015,
-      '拟声字的起止点太近',
-    ),
-  endSize: z.number().min(0.25).max(2.5),
-  endOpacity: z.number().min(0.1).max(1),
-  outline: z.number().min(0).max(16),
-  border: z.string().regex(/^#[a-fA-F0-9]{6}$/),
-  tangent: z.boolean(),
-  face: z.enum(['hei', 'song']),
-  // Optional so older books still use an untransformed font, including their original halo.
-  stretchX: z.number().min(0.35).max(3).optional(),
-  stretchY: z.number().min(0.35).max(3).optional(),
-  skew: z.number().min(-40).max(40).optional(),
-  // Amount added across a stroke, relative to the em. Negative values erode
-  // the ink inside a glyph, including when the outside halo is disabled.
-  ink: z.number().min(-0.025).max(0.1).optional(),
-  autoSpace: z.boolean().optional(),
-  // Preserve the chosen spacing when a user customizes the font or replaces the example text.
-  flow: z
-    .object({
-      rise: z.number().min(-0.5).max(0.5),
-      bow: z.number().min(-0.25).max(0.25),
-      spacing: z.number().min(0.5).max(2),
-    })
-    .optional(),
-})
-export type SoundCurve = z.infer<typeof soundCurveSchema>
-export function defaultSoundCurve(preset: 'impact' | 'slant' | 'ambient' = 'impact'): SoundCurve {
+/** 将拟声字沿曲线排布，计算逐字位置、方向和形变。 */
+import { type SoundCurve, type SoundPoint, soundCurveSchema } from '@/shared/schema/layer-effects'
+import type { Layer } from '@/shared/schema/project'
+
+/**
+ * 按音效字样式创建默认排布曲线。
+ * @example defaultSoundCurve(preset)
+ */
+export const defaultSoundCurve = (
+  preset: 'impact' | 'slant' | 'ambient' = 'impact',
+): SoundCurve => {
   const curve: SoundCurve = {
     points: [
       [0.1, 0.6],
@@ -63,19 +37,34 @@ export function defaultSoundCurve(preset: 'impact' | 'slant' | 'ambient' = 'impa
   return curve
 }
 const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
-export function soundUnits(text: string) {
+
+/**
+ * 按可见字素拆分音效文字，保留组合字符。
+ * @example soundUnits('轰隆！')
+ */
+export const soundUnits = (text: string) => {
   return Array.from(segmenter.segment(text), (u) => u.segment)
 }
-export function validSoundText(text: string) {
+
+/**
+ * 检查音效文字是否满足排版要求。
+ * @example validSoundText(text)
+ */
+export const validSoundText = (text: string) => {
   return !!text.trim() && !/[\r\n]/.test(text) && soundUnits(text).length <= 96
 }
-export function soundGlyphs(
+
+/**
+ * 沿曲线计算每个音效字的位置和方向。
+ * @example soundGlyphs(layer, curve)
+ */
+export const soundGlyphs = (
   layer: Pick<Layer, 'text' | 'width' | 'height' | 'fontSize'>,
   curve: SoundCurve,
-) {
+) => {
   const points = curve.points.map(([x, y]) => [x * layer.width, y * layer.height])
   const [a, b, c] = points
-  function at(t: number): SoundPoint {
+  const at = (t: number): SoundPoint => {
     const k = 1 - t
     return [
       k * k * a[0] + 2 * k * t * b[0] + t * t * c[0],
@@ -94,13 +83,16 @@ export function soundGlyphs(
     (_, i) => layer.fontSize * (1 + ((curve.endSize - 1) * i) / Math.max(1, units.length - 1)),
   )
   const weights = [0]
-  for (let i = 1; i < units.length; i++)
+  for (let i = 1; i < units.length; i++) {
     weights.push(weights[i - 1] + (sizes[i - 1] + sizes[i]) / 2)
+  }
   let index = 1
   return units.map((char, i) => {
     const fraction = units.length === 1 ? 0.5 : weights[i] / weights[weights.length - 1]
     const distance = lengths[96] * fraction
-    while (index < 96 && lengths[index] < distance) index++
+    while (index < 96 && lengths[index] < distance) {
+      index++
+    }
     const t =
       (index -
         1 +
@@ -127,9 +119,12 @@ export function soundGlyphs(
 
 type Glyph = ReturnType<typeof soundGlyphs>[number]
 
-// The editor, print renderer and print checks must use the same local transform.
-// Apply the shear to each scaled letter, then turn it along its path.
-export function soundMatrix(g: Glyph, curve: SoundCurve) {
+// 编辑器、印刷渲染和预检共用局部变换。字形缩放后先倾斜，再沿路径旋转。
+/**
+ * 根据字符位置及曲线变形参数计算绘制矩阵。
+ * @example soundMatrix(g, curve)
+ */
+export const soundMatrix = (g: Glyph, curve: SoundCurve) => {
   const radians = Math.PI / 180
   const u = curve.stretchX ?? 1
   const v = curve.stretchY ?? 1
@@ -139,10 +134,13 @@ export function soundMatrix(g: Glyph, curve: SoundCurve) {
   return [c * u, s * u, (c * slant - s) * v, (s * slant + c) * v, g.x, g.y] as const
 }
 
-export function soundCorners(g: Glyph, curve: SoundCurve): SoundPoint[] {
+/**
+ * 计算变形后音效字的四角坐标。
+ * @example soundCorners(g, curve)
+ */
+export const soundCorners = (g: Glyph, curve: SoundCurve): SoundPoint[] => {
   const [a, b, c, d, x, y] = soundMatrix(g, curve)
-  // A thinner glyph never needs extra space. Keep the unmodified em as a
-  // conservative bound instead of shrinking the print checks past its corners.
+  // 字形变细无需额外空间。预检仍按原字框保守估算，避免漏掉边角。
   const half = (g.size * (1 + Math.max(0, curve.ink ?? 0))) / 2 + curve.outline
   return [
     [-half, -half],
@@ -152,8 +150,12 @@ export function soundCorners(g: Glyph, curve: SoundCurve): SoundPoint[] {
   ].map(([dx, dy]): SoundPoint => [x + a * dx + c * dy, y + b * dx + d * dy])
 }
 
-// Keep a new sound's selection box near its letters after positioning them in a full panel.
-export function fitSoundBounds(layer: Layer): Layer {
+// 在整格范围内排好新拟声词后，让选框贴近实际字形。
+/**
+ * 按字形的实际覆盖范围调整音效图层边界。
+ * @example fitSoundBounds(layer)
+ */
+export const fitSoundBounds = (layer: Layer): Layer => {
   const curve = layer.soundCurve
   if (!curve) return layer
   const points = curve.points.map(([x, y]) => [x * layer.width, y * layer.height] as SoundPoint)
@@ -180,3 +182,5 @@ export function fitSoundBounds(layer: Layer): Layer {
   if (!soundCurveSchema.safeParse(compact).success) return layer
   return { ...layer, x, y, width, height, soundCurve: compact }
 }
+
+export { soundCurveSchema, type SoundCurve } from '@/shared/schema/layer-effects'
