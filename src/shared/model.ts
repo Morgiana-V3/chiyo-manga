@@ -11,15 +11,15 @@ import {
   projectSchema,
 } from '@/shared/schema/project'
 import { validRegion, validToneArea } from '@/shared/schema/region'
+import { adoptedPages, isAdoptedPage } from '@/shared/book/page-order'
+import { validateBoard } from '@/shared/board/element'
+import { validSoundText } from '@/shared/lettering/sound-lettering'
 
-import { adoptedPages, isAdoptedPage } from './page-order'
 import { validPanel } from './polygon'
 import { UserIssue } from './outcome'
-import { validateBoard } from './board'
-import { validSoundText } from './sound-lettering'
 
-export type { BoardGroup } from './board'
-export type { PageAnnotation, AiSettingsPublic, AiSettings } from './annotations'
+export type { BoardGroup } from '@/shared/board/element'
+export type { PageAnnotation, AiSettingsPublic, AiSettings } from '@/shared/review/annotations'
 
 /**
  * 判断像素裁切框是否完全位于原图范围内。
@@ -35,7 +35,7 @@ export {
   publicationPages,
   manuscriptPageRows,
   isBlankPage,
-} from './page-order'
+} from '@/shared/book/page-order'
 
 export {
   actionSchema,
@@ -45,7 +45,7 @@ export {
   type TextDrafts,
   type ScriptEdit,
 } from '@/shared/schema/action'
-export type { ChiyoApi } from './desktop-api'
+export type { ChiyoApi } from '@/shared/desktop/desktop-api'
 export type {
   AiConnectionResult,
   Activity,
@@ -57,7 +57,7 @@ export type {
   McpHealth,
   AssetImportSummary,
   ReprintPage,
-} from './desktop-state'
+} from '@/shared/desktop/desktop-state'
 
 const balloonPreferencesSchema = z.object({
   /** 新建气泡时是否优先竖排。 */

@@ -2,6 +2,8 @@
 
 面向黑白日式漫画的 Electron 桌面编辑器。作者可以从剧本、分镜稿、整页底稿或外部画稿开始，按格用 AI 生图和修稿，再排字、核对跨页和出稿。使用 Vue 3、TypeScript 和 Less。
 
+[按功能找源码](docs/architecture.md#按功能找源码)
+
 ## 运行
 
 需要 Node.js 22.12+（建议当前 LTS），Windows 开发环境。

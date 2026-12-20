@@ -1,13 +1,13 @@
 /** 根据服务类型试连目标地址，检查可用模型并提供脱敏的连接诊断。 */
 import { z } from 'zod'
-import { UserIssue } from '@/shared/outcome'
 
+import { UserIssue } from '@/shared/outcome'
 import { inspectServiceError } from '@/main/lib/service-response'
 import { failureService } from '@/main/lib/failure'
 import { services } from '@/main/config/services'
 import { networkLimits } from '@/main/config/limits'
 import type { AiConnectionResult } from '@/shared/model'
-import { providerSchema, profileIdSchema } from '@/shared/chat-profiles'
+import { providerSchema, profileIdSchema } from '@/shared/agent/chat-profiles'
 import { environment } from '@/main/config/environment'
 import { mainFetch, readBoundedResponse, cancelResponse } from '@/main/lib/http'
 

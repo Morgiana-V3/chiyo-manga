@@ -1,8 +1,8 @@
 /** 注册站位和镜头类 MCP 工具，复用画布的场景检查、试拍及编辑动作。 */
 import { z } from 'zod'
 
-import { resolveBlocking } from '@/shared/board'
-import { motionDescription } from '@/shared/scene-motion'
+import { resolveBlocking } from '@/shared/board/element'
+import { motionDescription } from '@/shared/blocking/scene-motion'
 import type { ProjectStore } from '@/main/module/project'
 import { sceneInputs, cameraPng, inspectShot, previewQuery, shotQuery } from '@/main/module/canvas'
 

@@ -3,13 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 
 import { UserIssue } from '@/shared/outcome'
-import { newStoryboardPage } from '@/shared/storyboard-page'
-import { readingPanels } from '@/shared/panel-order'
-import { defaultBinding } from '@/shared/book-spreads'
-import { storyboardService } from '@/shared/storyboard'
-import { initialLens, planLens } from '@/shared/camera-stage'
-import { voiceTypes, voiceStyle } from '@/shared/manga-fonts'
-import { balloonFit } from '@/shared/balloon-fit'
+import { newStoryboardPage, storyboardService } from '@/shared/storyboard'
+import { readingPanels } from '@/shared/panel/panel-order'
+import { defaultBinding } from '@/shared/book/book-spreads'
+import { initialLens, planLens } from '@/shared/camera/camera-stage'
+import { voiceTypes, voiceStyle } from '@/shared/lettering/manga-fonts'
+import { balloonFit } from '@/shared/lettering/balloon-fit'
 import {
   boardCoordinate,
   compositionSize,
@@ -23,16 +22,16 @@ import {
   naiV5RecipeSchema,
   gptImageRecipeSchema,
   type BoardElement,
-} from '@/shared/board'
+} from '@/shared/board/element'
 import { layerSchema, makeLayer, type Project, type Page, type Layer } from '@/shared/model'
 import { applyBoardEditStep, type BoardEditStep } from '@/shared/actions'
-import { templateIds, buildTemplatePanels } from '@/shared/panel-templates'
-import { inkBalloons } from '@/shared/ink-balloons'
-import { defaultTail } from '@/shared/balloon-geometry'
-import { defaultMotion } from '@/shared/motion-lines'
-import { soundInBox, soundPresetIds } from '@/shared/sound-presets'
-import { makeAdoptAction } from '@/shared/result-adoption'
-import { reviewSize, reviewChanges } from '@/shared/page-review'
+import { templateIds, buildTemplatePanels } from '@/shared/panel/panel-templates'
+import { inkBalloons } from '@/shared/lettering/ink-balloons'
+import { defaultTail } from '@/shared/lettering/balloon-geometry'
+import { defaultMotion } from '@/shared/layer/motion-lines'
+import { soundInBox, soundPresetIds } from '@/shared/lettering/sound-presets'
+import { makeAdoptAction } from '@/shared/board/result-adoption'
+import { reviewSize, reviewChanges } from '@/shared/review/page-review'
 
 import { placeStoryboardBalloon } from './storyboard-lettering'
 import { sceneInputs, sceneService } from './scene-operations'

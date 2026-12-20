@@ -1,17 +1,17 @@
 /** 从分镜提取人物位置并估算气泡落点，优先避开主体和已有对白。 */
 import type { Layer, Page, Project } from '@/shared/model'
-import { defaultBinding } from '@/shared/book-spreads'
-import { allBoardItems, cameraScene } from '@/shared/board'
-import { storyboardProjection } from '@/shared/storyboard-frame'
-import { rasterCamera, visibleBounds } from '@/shared/camera-raster'
+import { defaultBinding } from '@/shared/book/book-spreads'
+import { allBoardItems, cameraScene } from '@/shared/board/element'
+import { storyboardProjection } from '@/shared/storyboard'
+import { rasterCamera, visibleBounds } from '@/shared/camera/camera-raster'
 import {
   layerPaperPoint,
   localPoint,
   panelVertices,
   visibleLocalBounds,
   type Point,
-} from '@/shared/panel-geometry'
-import { visiblePrintLayers } from '@/shared/layers'
+} from '@/shared/panel/panel-geometry'
+import { visiblePrintLayers } from '@/shared/layer/layers'
 
 type Box = { left: number; top: number; right: number; bottom: number }
 

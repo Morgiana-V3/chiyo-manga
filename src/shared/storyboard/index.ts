@@ -1,12 +1,18 @@
-/** 分镜切格入口。预览与提交共用切线、读向、格距和镜头继承规则。 */
-import { createSplitAction, previewSplit } from './cut'
-import { planPanelDivision } from './division'
-
-/**
- * 预览切线、创建单次切分或规划整组等分。
- * @example storyboardService.planPanelDivision({ page, panelId: panel.id, axis: 'rows', count: 3, gapPx: 12, direction: 'rtl' })
- */
-const storyboardService = { previewSplit, createSplitAction, planPanelDivision }
-
-export { storyboardService }
+/** 分镜服务。统一预览与提交，组织分格、画框和整页分镜的计算。 */
+export { storyboardService } from './service'
 export type { DivisionAxis } from './division'
+export {
+  buildTechniqueLayers,
+  canCreateTechniquePanels,
+  planTechniqueEdits,
+  techniquePanels,
+} from './storyboard-application'
+export { renderStoryboardFrame, storyboardProjection } from './storyboard-frame'
+export {
+  layoutDividers,
+  moveDivider,
+  shiftedDivider,
+  type LayoutDivider,
+  type LayoutHandle,
+} from './storyboard-layout'
+export { newStoryboardPage, withoutStoryboardText } from './storyboard-page'

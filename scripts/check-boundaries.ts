@@ -2,9 +2,9 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
-import { inspectDependencies } from './dependency-graph'
-import { inspectPublicDocumentation } from './public-documentation'
-import { inspectSource } from './source-style'
+import { inspectDependencies } from './check/dependency-graph'
+import { inspectPublicDocumentation } from './check/public-documentation'
+import { inspectSource } from './check/source-style'
 
 const sources = new Map<string, string>()
 for (const file of readdirSync('src', { recursive: true, withFileTypes: true })) {

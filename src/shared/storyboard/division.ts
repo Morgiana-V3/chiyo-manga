@@ -1,12 +1,12 @@
 /** 在独立页面快照上推演连续切格，保证作者看到的预览与提交的动作来自同一份结果。 */
 import { UserIssue } from '@/shared/outcome'
-import { applyPanelSplit } from '@/shared/panel-actions'
+import { applyPanelSplit } from '@/shared/panel/panel-actions'
 import {
   largestShotPanel,
   panelVertices,
   layerPaperPoint,
   visibleLocalBounds,
-} from '@/shared/panel-geometry'
+} from '@/shared/panel/panel-geometry'
 import { area } from '@/shared/polygon'
 import type { Layer, Page } from '@/shared/schema/project'
 

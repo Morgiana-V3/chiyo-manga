@@ -8,8 +8,12 @@ import { zipSync, unzipSync, strFromU8, strToU8 } from 'fflate'
 
 import { atomicFile } from '@/main/lib/atomic-file'
 import { UserIssue } from '@/shared/outcome'
-import { annotationOwners, ownerAnnotation as findAnnotation } from '@/shared/board'
-import { pageAnnotationSchema, type AiSettings, type PageAnnotation } from '@/shared/annotations'
+import { annotationOwners, ownerAnnotation as findAnnotation } from '@/shared/board/element'
+import {
+  pageAnnotationSchema,
+  type AiSettings,
+  type PageAnnotation,
+} from '@/shared/review/annotations'
 import type { Project } from '@/shared/model'
 import { failureService } from '@/main/lib/failure'
 import { aiSettingsService } from '@/main/module/settings'

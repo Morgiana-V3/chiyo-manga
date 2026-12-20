@@ -1,21 +1,21 @@
 /** 为画布 AI 和 MCP 提供一致的节点术语、画布摘要和单个节点的详细信息。 */
 import { UserIssue } from '@/shared/outcome'
-import { surfaceCaption } from '@/shared/surface-text'
-import { visiblePrintLayers } from '@/shared/layers'
-import { resolvePortal } from '@/shared/board-portals'
-import { blockingDescription, blockingPositions } from '@/shared/scene-blocking'
-import { cameraComposition } from '@/shared/camera-composition'
-import { motionDescription } from '@/shared/scene-motion'
+import { surfaceCaption } from '@/shared/artwork/surface-text'
+import { visiblePrintLayers } from '@/shared/layer/layers'
+import { resolvePortal } from '@/shared/board/board-portals'
+import { blockingDescription, blockingPositions } from '@/shared/blocking/scene-blocking'
+import { cameraComposition } from '@/shared/camera/camera-composition'
+import { motionDescription } from '@/shared/blocking/scene-motion'
 import {
   findCanvasBoard,
   resolveBlocking,
   cameraScene,
   isGenerationCard,
   type BoardElement as CanvasItem,
-} from '@/shared/board'
-import { defaultBinding } from '@/shared/book-spreads'
-import { readingPanels } from '@/shared/panel-order'
-import { panelVertices, layerPaperPoint } from '@/shared/panel-geometry'
+} from '@/shared/board/element'
+import { defaultBinding } from '@/shared/book/book-spreads'
+import { readingPanels } from '@/shared/panel/panel-order'
+import { panelVertices, layerPaperPoint } from '@/shared/panel/panel-geometry'
 import type { Layer, Project } from '@/shared/model'
 
 import { storyboardSubjects } from './storyboard-lettering'

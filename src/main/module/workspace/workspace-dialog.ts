@@ -6,7 +6,10 @@ import { open } from 'node:fs/promises'
 import { z } from 'zod'
 
 import { UserIssue } from '@/shared/outcome'
-import { parseImportedSkillDocument, workspaceSkillFileLimit } from '@/shared/workspace-skills'
+import {
+  parseImportedSkillDocument,
+  workspaceSkillFileLimit,
+} from '@/shared/agent/workspace-skills'
 import { testAiConnection, aiSettingsService } from '@/main/module/settings'
 import type { DesktopContext } from '@/main/module/project'
 

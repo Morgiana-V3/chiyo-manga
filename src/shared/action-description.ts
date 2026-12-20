@@ -1,8 +1,8 @@
 /** 把工程动作整理成作者可读的变更摘要，用于查看和确认外部提案。 */
 import type { Project } from '@/shared/schema/project'
+import { allBoardItems } from '@/shared/board/element'
 
 import type { Action, Proposal } from './model'
-import { allBoardItems } from './board'
 
 /**
  * 根据动作类型和目标内容生成可展示的中文操作名称。

@@ -5,18 +5,18 @@ import sharp from 'sharp'
 import { failureService } from '@/main/lib/failure'
 import { networkLimits } from '@/main/config/limits'
 import { UserIssue } from '@/shared/outcome'
-import { naiV5RecipeSchema } from '@/shared/board'
+import { naiV5RecipeSchema } from '@/shared/board/element'
 import {
   inkRepairSchema,
   repairCrop,
   repairProviders,
   type InkRepair,
   type RepairCrop,
-} from '@/shared/ink-repair'
-import { isLayerLocked, isLayerVisible } from '@/shared/layers'
+} from '@/shared/artwork/ink-repair'
+import { isLayerLocked, isLayerVisible } from '@/shared/layer/layers'
 import type { AiSettings, Project } from '@/shared/model'
-import type { ImageMask } from '@/shared/regions'
-import { applyImageAction } from '@/shared/region-actions'
+import type { ImageMask } from '@/shared/artwork/regions'
+import { applyImageAction } from '@/shared/artwork/region-actions'
 import { renderRegionMask } from '@/main/module/asset'
 import { cleanCredential, parseBaseUrl, aiSettingsService } from '@/main/module/settings'
 import { mainFetch } from '@/main/lib/http'

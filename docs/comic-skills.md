@@ -30,7 +30,7 @@
 1. 从读者会遇到的实际困难出发。能沿用已有条目就补充条件或关联阅读。换一个人物、地点和题材仍然能用的判断，才值得单列。给出能看见的变化、何时可以省略、改完如何验证。
 2. 在 [comic-notes](../src/shared/comic-notes/) 里新增文件，英文小写文件名用短横线分隔。文件名确定长期引用 ID，如 `one-moment.md` 对应 `note-one-moment`。可以改标题和正文，保留文件名。
 3. 参照[这篇示例](../src/shared/comic-notes/one-moment.md)，第一行写一级标题，空一行写单段简介，再空一行用二级标题开始正文。支持列表、表格、引用、强调和代码。正文可以先独立成篇。图例用应用内的本地图片组件展示，原文不执行 HTML。
-4. 将 ID 放进 [主题目录](../src/shared/comic-topics.ts) 的一个专题，顺序就是浏览顺序。在 [comic-skills.ts](../src/shared/comic-skills.ts) 的 `readingLinks` 中可补上常用搜索词和关联 ID，反向链接自动建立。已存在的[前后对照](comic-guides.md)和[逐格示例](../src/shared/storyboard-techniques.ts)继续使用自己的图文记录，统一生成可读的 Markdown。
+4. 将 ID 放进 [主题目录](../src/shared/library/comic-topics.ts) 的一个专题，顺序就是浏览顺序。在 [comic-skills.ts](../src/shared/library/comic-skills.ts) 的 `readingLinks` 中可补上常用搜索词和关联 ID，反向链接自动建立。已存在的[前后对照](comic-guides.md)和[逐格示例](../src/shared/library/storyboard-techniques.ts)继续使用自己的图文记录，统一生成可读的 Markdown。
 5. 启动开发版、构建和导出 Markdown 时都会同步正文。开发过程中改了文章，运行 `npm run library:sync` 即可更新主进程与阅读界面共用的 `comic-notes.generated.json`。请保留这个文件，编辑对应的 `.md` 源文。运行 `npm test` 检查遗漏、重复、失效关联和正文同步，再运行 `npm run check`。最后在窄侧栏和总览各试读一次。
 
 ## 通用复盘材料的取舍

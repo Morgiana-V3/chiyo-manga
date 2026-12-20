@@ -1,9 +1,9 @@
 /** 维护正在编辑的构图、焦点和手势状态，提供进入构图与定位纸面区域的入口。 */
 import { readonly, reactive, type InjectionKey } from 'vue'
 
-import type { CompositionTool } from '@/shared/view'
+import type { CompositionTool } from '@/shared/desktop/view'
 
-export type { CompositionTool } from '@/shared/view'
+export type { CompositionTool } from '@/shared/desktop/view'
 
 type CompositionContext = {
   boardId?: string

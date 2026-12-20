@@ -4,20 +4,19 @@ import { extname } from 'node:path'
 
 import { UserIssue } from '@/shared/outcome'
 import { adoptedPages, publicationPages } from '@/shared/model'
-import { planSocial, socialPreset } from '@/shared/social-edition'
+import { planSocial, socialPreset } from '@/shared/export/social-edition'
 import {
   editionExtension,
   editionFilename,
   manuscriptExportSettings,
   pressGeometry,
-} from '@/shared/print-edition'
+} from '@/shared/export/print-edition'
 import { productionPath, type DesktopContext } from '@/main/module/project'
-
-import { writeOfflineBook, type ReaderTemplate } from './offline-book'
-import { writeSocialBook } from './social-export'
-import { encodeBookPage, bookExportService } from './book-export'
-import { publicationService } from './published-book'
-import { pressService } from './press-pdf'
+import { writeOfflineBook, type ReaderTemplate } from '@/main/module/export/book/offline-book'
+import { writeSocialBook } from '@/main/module/export/book/social-export'
+import { encodeBookPage, bookExportService } from '@/main/module/export/book/book-export'
+import { publicationService } from '@/main/module/export/book/published-book'
+import { pressService } from '@/main/module/export/print/press-pdf'
 
 /**
  * 注册成稿导出命令，并为离线试读提供阅读模板。

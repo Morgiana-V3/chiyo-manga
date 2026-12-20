@@ -3,12 +3,16 @@
 import { z } from 'zod'
 
 import { samplers, schedules } from '@/shared/config/nai-sampling'
-import { draftFrameSchema, panelEditSchema, approvedDraftSchema } from '@/shared/draft-schema'
-import { matteSchema } from '@/shared/foreground'
-import { inkBalloonIds } from '@/shared/ink-balloons'
-import { screenPhotoSchema } from '@/shared/screen-photo'
-import { stageModelSchema } from '@/shared/stage-model'
-import { surfaceTextSchema } from '@/shared/surface-text'
+import {
+  draftFrameSchema,
+  panelEditSchema,
+  approvedDraftSchema,
+} from '@/shared/script/draft-schema'
+import { matteSchema } from '@/shared/artwork/foreground'
+import { inkBalloonIds } from '@/shared/lettering/ink-balloons'
+import { screenPhotoSchema } from '@/shared/artwork/screen-photo'
+import { stageModelSchema } from '@/shared/stage/stage-model'
+import { surfaceTextSchema } from '@/shared/artwork/surface-text'
 
 import { pageAnnotationSchema } from './annotation'
 import { maxProjectBoards, maxBoardItems, boardSchema, namedBoardSchema } from './board'

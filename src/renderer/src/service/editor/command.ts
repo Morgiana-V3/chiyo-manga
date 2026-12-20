@@ -1,9 +1,13 @@
 /** 串行提交编辑命令，隔离工程切换前的请求，按操作返回成功或失败。 */
 import { outcome, UserIssue, type Outcome } from '@/shared/outcome'
 import type { Action } from '@/shared/model'
+import {
+  editorFeedback,
+  consumeUndoRevision,
+  clearUndoNotice,
+} from '@/renderer/src/service/editor/feedback/notice'
 
 import { editorSession, state, documentKey } from './session'
-import { editorFeedback, consumeUndoRevision, clearUndoNotice } from './feedback'
 
 let queue = Promise.resolve()
 let feedbackSequence = 0

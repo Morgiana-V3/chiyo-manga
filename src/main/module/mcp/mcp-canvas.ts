@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { UserIssue } from '@/shared/outcome'
 import { actionSchema, boardEditStepSchema, type Action } from '@/shared/model'
 import { applyAction } from '@/shared/actions'
-import { canvasFocusSchema, type CanvasFocus } from '@/shared/workspace-agent'
+import { canvasFocusSchema, type CanvasFocus } from '@/shared/agent/workspace-agent'
 import {
   boardItems,
   canvasSummary,

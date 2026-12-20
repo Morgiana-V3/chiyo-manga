@@ -8,7 +8,7 @@ import { mediaLimits } from '@/main/config/limits'
 import { UserIssue } from '@/shared/outcome'
 import { atomicFile } from '@/main/lib/atomic-file'
 import { describeAction } from '@/shared/action-description'
-import { syncBoardGroups } from '@/shared/board-groups'
+import { syncBoardGroups } from '@/shared/board/board-groups'
 import {
   actionSchema,
   assetSchema,
@@ -26,12 +26,12 @@ import {
   type AssetImportSummary,
   type Proposal,
 } from '@/shared/model'
-import { dialogueContour, profiledBalloon } from '@/shared/lettering'
-import { speakerStyleChanges } from '@/shared/manga-fonts'
-import { isLayerLocked } from '@/shared/layers'
+import { dialogueContour, profiledBalloon } from '@/shared/lettering/dialogue'
+import { speakerStyleChanges } from '@/shared/lettering/manga-fonts'
+import { isLayerLocked } from '@/shared/layer/layers'
 import { applyAction, applyBoardEditStep, type BoardEditStep } from '@/shared/actions'
-import { refreshPanelReviews } from '@/shared/panel-review'
-import { refreshPageReviews } from '@/shared/review-context'
+import { refreshPanelReviews } from '@/shared/review/panel-review'
+import { refreshPageReviews } from '@/shared/review/review-context'
 import {
   annotationOwners,
   ownerAnnotation,
@@ -44,14 +44,13 @@ import {
   findNaiV5Card,
   type BoardElement,
   type NaiV5Card,
-} from '@/shared/board'
+} from '@/shared/board/element'
 import { failureService } from '@/main/lib/failure'
-
-import { projectArchiveSource } from './project-archive'
-import { readFont } from './fonts'
-import { contentHash } from './project-file'
-import { ProjectSync, type FileBase } from './project-sync'
-import { retainedAssets } from './work-assets'
+import { projectArchiveSource } from '@/main/module/project/archive/project-archive'
+import { readFont } from '@/main/module/project/resource/fonts'
+import { contentHash } from '@/main/module/project/archive/project-file'
+import { ProjectSync, type FileBase } from '@/main/module/project/recovery/project-sync'
+import { retainedAssets } from '@/main/module/project/resource/work-assets'
 
 type BalloonMerge = Extract<Action, { type: 'balloon.merge' }>
 

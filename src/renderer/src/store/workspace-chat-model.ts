@@ -1,14 +1,14 @@
 /** 整理本地对话服务配置与可用模型，保存画布助手的模型和推理选项。 */
 import { readonly, ref } from 'vue'
 
-import type { AiSettingsPublic } from '@/shared/annotations'
+import type { AiSettingsPublic } from '@/shared/review/annotations'
 import {
   aiProviders,
   effortLabel,
   providerForUrl,
   reasoningLevels,
   type ChatProfile,
-} from '@/shared/chat-profiles'
+} from '@/shared/agent/chat-profiles'
 
 const legacyKey = 'chiyo:workspace-chat-model'
 const availableModels = ref<{ id: string; name: string; profileId: string; detail: string }[]>([])

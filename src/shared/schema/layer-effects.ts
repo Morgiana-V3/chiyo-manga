@@ -2,7 +2,7 @@
 
 import { z } from 'zod'
 
-import { groundPlaneSchema, footingSchema } from '@/shared/standing-guide'
+import { groundPlaneSchema, footingSchema } from '@/shared/asset/standing-guide'
 
 const point = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])
 export const motionSchema = z

@@ -1,8 +1,8 @@
 /** 复现旧工程里的压感笔触，用于验证兼容性。 */
 import { makeLayer, type Layer, type Page } from '@/shared/model'
-import { annotationHitPanel } from '@/shared/annotations'
-import { isLayerLocked } from '@/shared/layers'
-import type { Point } from '@/shared/panel-geometry'
+import { annotationHitPanel } from '@/shared/review/annotations'
+import { isLayerLocked } from '@/shared/layer/layers'
+import type { Point } from '@/shared/panel/panel-geometry'
 
 export type InkTool = 'pen' | 'white'
 export type InkSettings = { pressure: boolean; clip: boolean; stabilization: 0 | 1 | 2 }

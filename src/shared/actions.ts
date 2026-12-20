@@ -2,8 +2,6 @@
 import { boardItemPatchSchema } from '@/shared/schema/board'
 import { maxPageVersions, type Project } from '@/shared/schema/project'
 import type { Reviewer } from '@/shared/schema/review'
-
-import { UserIssue } from './outcome'
 import {
   cardImageId,
   compositionSize,
@@ -14,23 +12,28 @@ import {
   findCanvasBoard,
   freezeRemovedBlocking,
   isGenerationCard,
-} from './board'
-import { newStoryboardPage } from './storyboard-page'
-import { reframedMask } from './breakout'
-import { editGroup, syncBoardGroups } from './board-groups'
-import { syncSpeakerStyle } from './manga-fonts'
-import { insertCardLayer } from './card-layer'
-import { panelLayers, editContext, isReference } from './draft-studio'
+} from '@/shared/board/element'
+import { newStoryboardPage, layoutDividers, moveDivider } from '@/shared/storyboard'
+import { reframedMask } from '@/shared/artwork/breakout'
+import { editGroup, syncBoardGroups } from '@/shared/board/board-groups'
+import { syncSpeakerStyle } from '@/shared/lettering/manga-fonts'
+import { insertCardLayer } from '@/shared/board/card-layer'
+import { panelLayers, editContext, isReference } from '@/shared/script/draft-studio'
 import {
   linkedScriptPosition,
   resolveStoryAnchor,
   storyLinkIssue,
   updateStory,
-} from './story-links'
-import { reconcileScript } from './script-reconcile'
-import { featureIssue, featureTargets, featureKey, visiblePrintLayers } from './design-features'
-import { alignShots } from './continuity'
-import { anchoredLayer, remapTailAnchors } from './tail-anchor'
+} from '@/shared/script/story-links'
+import { reconcileScript } from '@/shared/script/script-reconcile'
+import {
+  featureIssue,
+  featureTargets,
+  featureKey,
+  visiblePrintLayers,
+} from '@/shared/asset/design-features'
+import { alignShots } from '@/shared/review/continuity'
+import { anchoredLayer, remapTailAnchors } from '@/shared/lettering/tail-anchor'
 import {
   alignedPatches,
   childrenOf,
@@ -41,18 +44,22 @@ import {
   subtreeIds,
   translateLayers,
   translationTargets,
-} from './layers'
-import { letteringBlocks, letteringParts, speakerDesign, speakerName } from './lettering'
-import { applyImageAction } from './region-actions'
-import { placeSpread } from './book-spreads'
-import { adjustGutter } from './shared-gutter'
-import { layoutDividers, moveDivider } from './storyboard-layout'
-import { mergeBalloons } from './balloon-geometry'
-import { startTransform, transformedLayers } from './free-transform'
-import { applyPanelSplit, applyTemplate } from './panel-actions'
-import { refreshPanelReviews } from './panel-review'
-import { changeReview, linkNewReviews, reviewTarget } from './page-review'
-import { refreshPageReviews } from './review-context'
+} from '@/shared/layer/layers'
+import {
+  letteringBlocks,
+  letteringParts,
+  speakerDesign,
+  speakerName,
+} from '@/shared/lettering/dialogue'
+import { applyImageAction } from '@/shared/artwork/region-actions'
+import { placeSpread } from '@/shared/book/book-spreads'
+import { adjustGutter } from '@/shared/panel/shared-gutter'
+import { mergeBalloons } from '@/shared/lettering/balloon-geometry'
+import { startTransform, transformedLayers } from '@/shared/layer/free-transform'
+import { applyPanelSplit, applyTemplate } from '@/shared/panel/panel-actions'
+import { refreshPanelReviews } from '@/shared/review/panel-review'
+import { changeReview, linkNewReviews, reviewTarget } from '@/shared/review/page-review'
+import { refreshPageReviews } from '@/shared/review/review-context'
 import {
   adoptVariant,
   assignCandidate,
@@ -60,16 +67,18 @@ import {
   duplicateVariant,
   removePage,
   withdrawPage,
-} from './page-variants'
+} from '@/shared/book/page-variants'
 import {
   bindPageHome,
   organizePageBoards,
   pageSlot,
   placeVariant,
   syncWorkspaceLinks,
-} from './page-workspaces'
-import { checkPortalTarget } from './board-portals'
-import { annotationRevisionSlot } from './canvas-panel'
+} from '@/shared/book/page-workspaces'
+import { checkPortalTarget } from '@/shared/board/board-portals'
+import { annotationRevisionSlot } from '@/shared/board/canvas-panel'
+
+import { UserIssue } from './outcome'
 import {
   activePage,
   pageVariants,

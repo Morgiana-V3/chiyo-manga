@@ -1,5 +1,5 @@
 /** 在旧修复样本上验证纹理匹配与偏移选择。 */
-import type { ImageMask } from '@/shared/regions'
+import type { ImageMask } from '@/shared/artwork/regions'
 
 import { edgePixels, sampleGeometry, type Offset } from './sample-repair'
 

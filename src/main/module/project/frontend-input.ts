@@ -2,7 +2,7 @@
 import type { BrowserWindow } from 'electron'
 
 import { outcome, UserIssue, type Outcome } from '@/shared/outcome'
-import type { CanvasDrag } from '@/shared/view'
+import type { CanvasDrag } from '@/shared/desktop/view'
 import { failureService } from '@/main/lib/failure'
 
 import type { ProjectStore } from './project-store'

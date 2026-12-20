@@ -1,6 +1,6 @@
 /** 统一独立 Less 和组件样式的解析方式，检查选择器、声明顺序与布局约束。 */
 export default {
-  plugins: ['./scripts/style-order.mjs'],
+  plugins: ['./scripts/check/style-order.mjs'],
   extends: ['stylelint-config-standard'],
   overrides: [
     { files: ['**/*.less'], customSyntax: 'postcss-less' },

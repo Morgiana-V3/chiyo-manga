@@ -2,11 +2,11 @@
 import { z } from 'zod'
 
 import { UserIssue } from '@/shared/outcome'
-import { findCanvasBoard } from '@/shared/board'
+import { findCanvasBoard } from '@/shared/board/element'
 import { manuscriptPageRows, type Project } from '@/shared/model'
-import { reviewCriteria, reviewProgress, reviewTarget } from '@/shared/page-review'
-import { workspaces } from '@/shared/page-workspaces'
-import { linkedPageSequences } from '@/shared/linked-pages'
+import { reviewCriteria, reviewProgress, reviewTarget } from '@/shared/review/page-review'
+import { workspaces } from '@/shared/book/page-workspaces'
+import { linkedPageSequences } from '@/shared/book/linked-pages'
 import type { ProjectStore } from '@/main/module/project'
 import {
   reviewCreate,

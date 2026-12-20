@@ -25,7 +25,7 @@
 ```powershell
 $env:CHIYO_TEST_LARGE_ARCHIVE = '1'
 try {
-  node --import tsx --test tests/project-archive.test.ts
+  node --import tsx --test tests/project/project-archive.test.ts
 } finally {
   Remove-Item Env:CHIYO_TEST_LARGE_ARCHIVE
 }

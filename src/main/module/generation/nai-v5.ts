@@ -8,7 +8,7 @@ import { failureService } from '@/main/lib/failure'
 import { services } from '@/main/config/services'
 import { mediaLimits, networkLimits, megabyte } from '@/main/config/limits'
 import { UserIssue } from '@/shared/outcome'
-import { balloonNegative } from '@/shared/empty-balloon'
+import { balloonNegative } from '@/shared/lettering/empty-balloon'
 import {
   allBoardItems,
   generatedCardHeight,
@@ -20,13 +20,17 @@ import {
   type NaiV5Recipe,
   type GenerationCard,
   type NaiV5Reference,
-} from '@/shared/board'
+} from '@/shared/board/element'
 import { maxProjectAssets, type AiSettings, type Project } from '@/shared/model'
-import { stagedSubjects } from '@/shared/standing-guide'
-import { blockingSubjects, type BlockingLayout, type BlockingLink } from '@/shared/scene-blocking'
-import { cameraComposition } from '@/shared/camera-composition'
-import { obstaclePrompt } from '@/shared/scene-obstacles'
-import { draftCaptions } from '@/shared/novel-draft'
+import { stagedSubjects } from '@/shared/asset/standing-guide'
+import {
+  blockingSubjects,
+  type BlockingLayout,
+  type BlockingLink,
+} from '@/shared/blocking/scene-blocking'
+import { cameraComposition } from '@/shared/camera/camera-composition'
+import { obstaclePrompt } from '@/shared/blocking/scene-obstacles'
+import { draftCaptions } from '@/shared/script/novel-draft'
 import { mainFetch, readBoundedResponse } from '@/main/lib/http'
 import { cleanCredential, aiSettingsService } from '@/main/module/settings'
 import { prepareV5Image, stageGuideImage } from '@/main/module/asset'

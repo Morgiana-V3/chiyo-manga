@@ -2,7 +2,7 @@
 
 import { z } from 'zod'
 
-import { stagePlacementSchema, type StageSource } from '@/shared/stage-model'
+import { stagePlacementSchema, type StageSource } from '@/shared/stage/stage-model'
 
 import { lensSchema } from './camera'
 

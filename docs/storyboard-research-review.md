@@ -55,28 +55,28 @@
 
 | 优先级及功能 | 可复现的结果 | 修复后怎样验收 |
 | --- | --- | --- |
-| 高 · 剧本落格 | 输入「阿禾：他说“快走”，别回头。」只得到“快走”，说话人变空。旁白内含引语同样可能变成普通对白。 | 带角色前缀的整行保留正文和角色，只有引号的行仍沿用原格式。分别检查对白、旁白、拟声。[剧本解析 · extractScriptEntries](../src/shared/script-entries.ts) |
-| 高 · 整话原文校对 | 已落格的「阿禾：回来吧」改为「小林：回来吧」，气泡仍属阿禾。整书预检未报告。 | 只变更剧本说话人也出现差异，能定位原句和目标气泡，并由作者决定改哪边。[原文锚点 · storyAnchor](../src/shared/story-links.ts) · [校对判定 · storyLinkIssue](../src/shared/story-links.ts) |
-| 高 · 自定义分镜模板 | 把大白格放底层、小深色插格放顶层，设置小格先读。旧模板应用到空页后，大格把小格盖住。 | 已修复。新保存的模板分别记录叠放顺序与阅读顺序。已有模板沿用保存时的顺序，可从原画页重新存一份。[模板保存 · capturePanelTemplate](../src/shared/panel-templates.ts) |
-| 高 · 直接导出印刷 PDF | 1200 × 600 画页按铺满方式导成 40 × 40 mm。原页校样能看见左缘黑块，最终 PDF 已把它裁掉，预检未提示。 | 成品预览与输出使用相同缩放、裁切、出血和标记；同页测试“铺满”和“完整置入”，区分预期出血与重要内容被切。[出稿校样 · proofProject](../src/renderer/src/view/ManuscriptExportDialog.vue) · [净裁判断 · pressGeometry](../src/shared/print-edition.ts) |
-| 高 · PSD 实物尺寸 | 300 × 300 像素、300 PPI、显示单位选像素/厘米的 PSD 被读成 762 DPI。按原稿尺寸出稿时宽 10 mm，正确值为 25.4 mm。 | 对同分辨率、两种显示单位的样本核对像素数、页 DPI 与实际 PDF 尺寸。[分辨率读取 · inspectPsd](../src/main/module/asset/psd-import.ts) |
-| 中 · 重复对白 | 45 行相同的「甲：嗯」，选择第 21 行，未改动原文仍无法定位并落格。 | 内容重复仍可按具体出现位置分别落格。改稿后遇到真实歧义才请作者选句。[原文定位 · resolveStoryAnchor](../src/shared/story-links.ts) |
-| 中 · 旋转格框 | 45° 格框的旧版叠加预览按未旋转位置画，确认后格框才旋转。 | 已修复。叠加预览对格框顶点施加与落页相同的旋转。[叠加预览 · preview](../src/renderer/src/view/PageCanvas.vue) |
-| 中 · 竖排注音 | 竖排正文离装订安全线尚有 3 像素，侧旁注音中心已越线约 6.2 像素，预检无提示。 | 正文、注音都进入印刷边界计算。测试左装、右装和临界位置。[注音绘制 · columns](../src/renderer/src/view/TextBlock.vue) · [预检 · letteringFootprint](../src/shared/preflight.ts) |
-| 中 · 网点圈选 | 在 280 像素的图层上画一圈 720 个采样点，只有头 512 个被保留，末尾约 130 像素的距离由直线封口。 | 沿完整轮廓重采样，保留末段与关键转角。预览、反选和导出使用同一形状。[轮廓采样 · applyMove](../src/renderer/src/view/PageCanvas.vue) |
-| 中 · PSD 色彩 | 内嵌 Display P3 的色块，正确转到 sRGB 是 (149, 65, 190)。分层和合成两种导入都得到 (139, 70, 184)，没有色彩提示。 | 明确工程目标色域，导入时完成色彩转换或说明配置限制。分别核对分层、合成与后续转灰。[像素转换 · buildPsdPage](../src/main/module/asset/psd-import.ts) |
+| 高 · 剧本落格 | 输入「阿禾：他说“快走”，别回头。」只得到“快走”，说话人变空。旁白内含引语同样可能变成普通对白。 | 带角色前缀的整行保留正文和角色，只有引号的行仍沿用原格式。分别检查对白、旁白、拟声。[剧本解析 · extractScriptEntries](../src/shared/script/script-entries.ts) |
+| 高 · 整话原文校对 | 已落格的「阿禾：回来吧」改为「小林：回来吧」，气泡仍属阿禾。整书预检未报告。 | 只变更剧本说话人也出现差异，能定位原句和目标气泡，并由作者决定改哪边。[原文锚点 · storyAnchor](../src/shared/script/story-links.ts) · [校对判定 · storyLinkIssue](../src/shared/script/story-links.ts) |
+| 高 · 自定义分镜模板 | 把大白格放底层、小深色插格放顶层，设置小格先读。旧模板应用到空页后，大格把小格盖住。 | 已修复。新保存的模板分别记录叠放顺序与阅读顺序。已有模板沿用保存时的顺序，可从原画页重新存一份。[模板保存 · capturePanelTemplate](../src/shared/panel/panel-templates.ts) |
+| 高 · 直接导出印刷 PDF | 1200 × 600 画页按铺满方式导成 40 × 40 mm。原页校样能看见左缘黑块，最终 PDF 已把它裁掉，预检未提示。 | 成品预览与输出使用相同缩放、裁切、出血和标记；同页测试“铺满”和“完整置入”，区分预期出血与重要内容被切。[出稿校样 · proofProject](../src/renderer/src/view/export/ManuscriptExportDialog.vue) · [净裁判断 · pressGeometry](../src/shared/export/print-edition.ts) |
+| 高 · PSD 实物尺寸 | 300 × 300 像素、300 PPI、显示单位选像素/厘米的 PSD 被读成 762 DPI。按原稿尺寸出稿时宽 10 mm，正确值为 25.4 mm。 | 对同分辨率、两种显示单位的样本核对像素数、页 DPI 与实际 PDF 尺寸。[分辨率读取 · inspectPsd](../src/main/module/asset/import/psd-import.ts) |
+| 中 · 重复对白 | 45 行相同的「甲：嗯」，选择第 21 行，未改动原文仍无法定位并落格。 | 内容重复仍可按具体出现位置分别落格。改稿后遇到真实歧义才请作者选句。[原文定位 · resolveStoryAnchor](../src/shared/script/story-links.ts) |
+| 中 · 旋转格框 | 45° 格框的旧版叠加预览按未旋转位置画，确认后格框才旋转。 | 已修复。叠加预览对格框顶点施加与落页相同的旋转。[叠加预览 · preview](../src/renderer/src/view/composition/PageCanvas.vue) |
+| 中 · 竖排注音 | 竖排正文离装订安全线尚有 3 像素，侧旁注音中心已越线约 6.2 像素，预检无提示。 | 正文、注音都进入印刷边界计算。测试左装、右装和临界位置。[注音绘制 · columns](../src/renderer/src/view/lettering/TextBlock.vue) · [预检 · letteringFootprint](../src/shared/book/preflight.ts) |
+| 中 · 网点圈选 | 在 280 像素的图层上画一圈 720 个采样点，只有头 512 个被保留，末尾约 130 像素的距离由直线封口。 | 沿完整轮廓重采样，保留末段与关键转角。预览、反选和导出使用同一形状。[轮廓采样 · applyMove](../src/renderer/src/view/composition/PageCanvas.vue) |
+| 中 · PSD 色彩 | 内嵌 Display P3 的色块，正确转到 sRGB 是 (149, 65, 190)。分层和合成两种导入都得到 (139, 70, 184)，没有色彩提示。 | 明确工程目标色域，导入时完成色彩转换或说明配置限制。分别核对分层、合成与后续转灰。[像素转换 · buildPsdPage](../src/main/module/asset/import/psd-import.ts) |
 
-还有一项独立的制作缺口。完全没有落格的剧本台词，从未建立原文链接，整书校对也不会列出。应允许作者把每句标为“已落格、刻意省略、待处理”，并支持一句拆成多个气泡。否则 AI 无法可靠区分漏字与留白。这与已有的锁定检查、批量替换和撤销可以共用同一份台词记录。[整书预检 · preflight](../src/shared/preflight.ts)
+还有一项独立的制作缺口。完全没有落格的剧本台词，从未建立原文链接，整书校对也不会列出。应允许作者把每句标为“已落格、刻意省略、待处理”，并支持一句拆成多个气泡。否则 AI 无法可靠区分漏字与留白。这与已有的锁定检查、批量替换和撤销可以共用同一份台词记录。[整书预检 · preflight](../src/shared/book/preflight.ts)
 
 ## 今天的 AI 实际上能用到哪些信息
 
 | 检查点 | 当前能力 | 对创作的影响 |
 | --- | --- | --- |
-| 创作知识 | 有六项内置工作区技能，涵盖分镜版式、黑白节奏、对白拟声、连续性、脚本拆解和生图提示词。支持导入 Markdown，一次最多选三项。 | 可立即试用配套参考稿。下一步应按场景选相关条目和反例，避免每次把全套资料塞进对话。[内置技能 · builtinWorkspaceSkills](../src/shared/workspace-skills.ts) · [请求格式 · workspaceAgentRequest](../src/shared/workspace-agent.ts) |
+| 创作知识 | 有六项内置工作区技能，涵盖分镜版式、黑白节奏、对白拟声、连续性、脚本拆解和生图提示词。支持导入 Markdown，一次最多选三项。 | 可立即试用配套参考稿。下一步应按场景选相关条目和反例，避免每次把全套资料塞进对话。[内置技能 · builtinWorkspaceSkills](../src/shared/agent/workspace-skills.ts) · [请求格式 · workspaceAgentRequest](../src/shared/agent/workspace-agent.ts) |
 | 画布助手读取 | 能取当前画布清单、所选页的图层文字、说话人、读序、几何和缩略图。结构化页资料没有把页剧本、原句链接及书稿装订信息一起送出。图像预览长边上限 512 像素。 | 即使作者已经把剧本填在页内，助手也可能只看到落格后的那半句话。全页缩略图适合谈构图；小字、注音、手指和视线应另取局部证据。[图层摘要 · inspection](../src/main/module/workspace/workspace-agent.ts) · [取图 · conversationMessage](../src/main/module/workspace/workspace-agent.ts) · [上下文选择 · WorkspaceAgent.complete](../src/main/module/workspace/workspace-agent.ts) |
-| 读向、相邻页与翻页 | 书稿已有按装订配对的对页计算。内置分镜技能提示同排右读，四格等版式也按固定顺序创建格。工作区助手默认挑选同一画布元素，缺乏“取正式书稿前后页”的专门入口。 | 左读作品、首页独占、插页后的揭示位置会受影响。应把正式页序、阅读方向、实际同时可见的页和读序例外一起提供。[书稿对页 · bookSpreads](../src/shared/book-spreads.ts) · [模板生成 · buildTemplatePanels](../src/shared/panel-templates.ts) |
+| 读向、相邻页与翻页 | 书稿已有按装订配对的对页计算。内置分镜技能提示同排右读，四格等版式也按固定顺序创建格。工作区助手默认挑选同一画布元素，缺乏“取正式书稿前后页”的专门入口。 | 左读作品、首页独占、插页后的揭示位置会受影响。应把正式页序、阅读方向、实际同时可见的页和读序例外一起提供。[书稿对页 · bookSpreads](../src/shared/book/book-spreads.ts) · [模板生成 · buildTemplatePanels](../src/shared/panel/panel-templates.ts) |
 | 从建议到编辑 | 助手已有排版、写单格脚本、放文字、绑定参考图等操作。它的版式操作只接受八个内置模板标识，作者刚保存的模板无法直接选用。单格操作主要写名称、说明和顺序。 | 增加读取作者模板和“格与格之间是什么关系”的数据。优先复用现有图层、版本和撤销机制。[操作定义 · operation](../src/main/module/canvas/workspace-operations.ts) |
-| 技巧与创作事实 | 工程能存格框、相机取景、画稿、原句和连续性审阅记录。跨格的时间差、视点归属、线索要到哪一页才能揭晓、哪些小格可并读，尚未形成助手能稳定读取的关系。 | 创建一份可选用的分镜表。字段未知可留空，创作者可锁定要保留的内容。外接 MCP 的项目上下文与内置对话的输入分别检查。[连续性记录 · readingShots](../src/shared/continuity.ts) · [MCP 工具 · schemas](../src/main/module/mcp/mcp.ts) |
+| 技巧与创作事实 | 工程能存格框、相机取景、画稿、原句和连续性审阅记录。跨格的时间差、视点归属、线索要到哪一页才能揭晓、哪些小格可并读，尚未形成助手能稳定读取的关系。 | 创建一份可选用的分镜表。字段未知可留空，创作者可锁定要保留的内容。外接 MCP 的项目上下文与内置对话的输入分别检查。[连续性记录 · readingShots](../src/shared/review/continuity.ts) · [MCP 工具 · schemas](../src/main/module/mcp/server.ts) |
 
 另用本地模拟服务捕获了一次内置助手实际发出的请求。选中一页明确设为左读的工程，页内含独有剧本文字、多边形格框和气泡。请求保留了缩略图、格读序 17、泡读序 3，缺少页剧本、左读设置、首页配对标记及格框顶点。启用内置分镜技能后，请求仍指示同排右读。对同一个自存模板，手动模板操作校验通过，助手接口拒绝其 ID 和完整对象。这些结果反映模型答题前拿到的资料。
 

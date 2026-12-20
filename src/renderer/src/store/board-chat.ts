@@ -1,13 +1,8 @@
 /** 按画布管理对话线程、消息和输入草稿，保留引用关系及当前会话。 */
 import { computed, ref, shallowRef } from 'vue'
 
-import type { WorkspaceAgentMessage, WorkspaceAgentSegment } from '@/shared/workspace-agent'
-import {
-  drawStarters,
-  drawStrip,
-  type Starter,
-  type Frame,
-} from '@/renderer/src/service/starter-art'
+import type { WorkspaceAgentMessage, WorkspaceAgentSegment } from '@/shared/agent/workspace-agent'
+import { drawStarters, drawStrip, type Starter, type Frame } from '@/renderer/src/service/library'
 
 export type ChatLine = WorkspaceAgentMessage & {
   /** 本轮成功应用的修改数量，未应用时省略。 */

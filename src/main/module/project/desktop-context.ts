@@ -3,7 +3,7 @@
 import type { BrowserWindow } from 'electron'
 
 import { UserIssue } from '@/shared/outcome'
-import type { ArtworkView } from '@/shared/layers'
+import type { ArtworkView } from '@/shared/layer/layers'
 import { createWindowRequests } from '@/main/lib/ipc'
 
 import type { ProjectStore } from './project-store'

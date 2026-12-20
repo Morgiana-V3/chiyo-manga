@@ -1,6 +1,6 @@
 /** 将纸面切线定向到阅读顺序，供画布预览、手绘切格和工作台指令共同使用。 */
 import type { Action } from '@/shared/model'
-import { localPoint, splitPanel, splitShotTarget } from '@/shared/panel-geometry'
+import { localPoint, splitPanel, splitShotTarget } from '@/shared/panel/panel-geometry'
 import type { Point } from '@/shared/polygon'
 import type { Layer, Page } from '@/shared/schema/project'
 

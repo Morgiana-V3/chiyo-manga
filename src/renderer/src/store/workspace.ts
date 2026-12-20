@@ -1,10 +1,10 @@
 /** 管理画布标签、阅读位置、视口和待定位目标，协调总览与编辑区的来回切换。 */
 import { readonly, computed, ref, watch, onScopeDispose } from 'vue'
 
-import { pageCardSize, folioLabel } from '@/shared/book-spreads'
+import { pageCardSize, folioLabel } from '@/shared/book/book-spreads'
 import { manuscriptPageRows } from '@/shared/model'
-import { pageSlot, isPageHome, beside, canvasVersionChoice } from '@/shared/page-workspaces'
-import { findCanvasBoard } from '@/shared/board'
+import { pageSlot, isPageHome, beside, canvasVersionChoice } from '@/shared/book/page-workspaces'
+import { findCanvasBoard } from '@/shared/board/element'
 import {
   editorSession,
   documentKey,

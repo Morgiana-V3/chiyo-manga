@@ -11,7 +11,7 @@ import {
   workspaceSkillInputSchema,
   workspaceSkillSchema,
   type WorkspaceSkill,
-} from '@/shared/workspace-skills'
+} from '@/shared/agent/workspace-skills'
 import { atomicFile } from '@/main/lib/atomic-file'
 
 const filename = 'workspace-skills.json'

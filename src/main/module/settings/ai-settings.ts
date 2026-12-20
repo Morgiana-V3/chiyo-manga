@@ -4,8 +4,12 @@ import { join } from 'node:path'
 
 import { services } from '@/main/config/services'
 import { UserIssue } from '@/shared/outcome'
-import { aiSettingsSchema, type AiSettings, type AiSettingsPublic } from '@/shared/annotations'
-import { reasoningLevels, type AiProvider } from '@/shared/chat-profiles'
+import {
+  aiSettingsSchema,
+  type AiSettings,
+  type AiSettingsPublic,
+} from '@/shared/review/annotations'
+import { reasoningLevels, type AiProvider } from '@/shared/agent/chat-profiles'
 import { environment } from '@/main/config/environment'
 import { atomicFile } from '@/main/lib/atomic-file'
 

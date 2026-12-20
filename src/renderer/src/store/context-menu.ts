@@ -2,7 +2,7 @@
 import { shallowReadonly, shallowRef, ref, type Component } from 'vue'
 
 import type { Layer } from '@/shared/model'
-import { isLayerLocked } from '@/shared/layers'
+import { isLayerLocked } from '@/shared/layer/layers'
 import { state, page, commandService, layerService } from '@/renderer/src/service/editor'
 
 import { canPasteLayers, clipboardService } from './layer-clipboard'

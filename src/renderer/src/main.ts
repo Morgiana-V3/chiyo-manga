@@ -2,8 +2,8 @@
 import { createApp } from 'vue'
 
 import App from '@/renderer/src/page/App.vue'
-import PrintPage from '@/renderer/src/view/PrintPage.vue'
-import { printService } from '@/renderer/src/service/print-page'
+import PrintPage from '@/renderer/src/view/export/PrintPage.vue'
+import { printService } from '@/renderer/src/service/export'
 import '@/renderer/src/style/theme.less'
 import '@/renderer/src/style/global.less'
 import '@/renderer/src/style/control.less'

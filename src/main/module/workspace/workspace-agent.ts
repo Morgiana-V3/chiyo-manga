@@ -6,24 +6,24 @@ import { z } from 'zod'
 
 import { networkLimits } from '@/main/config/limits'
 import { UserIssue } from '@/shared/outcome'
-import { soundPresetIds, soundPresets } from '@/shared/sound-presets'
-import { guideById, guideReference } from '@/shared/comic-guides'
-import { skillById, skillMarkdown } from '@/shared/comic-skills'
-import { workflowReference } from '@/shared/production-workflows'
-import { techniqueById, techniqueSources } from '@/shared/storyboard-techniques'
-import { stylePreset, styleTemplate } from '@/shared/technique-reference'
-import { techniqueArt } from '@/shared/technique-art'
-import { findCanvasBoard, type BoardElement as CanvasItem } from '@/shared/board'
-import { reviewCriteria } from '@/shared/page-review'
+import { soundPresetIds, soundPresets } from '@/shared/lettering/sound-presets'
+import { guideById, guideReference } from '@/shared/library/comic-guides'
+import { skillById, skillMarkdown } from '@/shared/library/comic-skills'
+import { workflowReference } from '@/shared/workflow/production-workflows'
+import { techniqueById, techniqueSources } from '@/shared/library/storyboard-techniques'
+import { stylePreset, styleTemplate } from '@/shared/library/technique-reference'
+import { techniqueArt } from '@/shared/library/technique-art'
+import { findCanvasBoard, type BoardElement as CanvasItem } from '@/shared/board/element'
+import { reviewCriteria } from '@/shared/review/page-review'
 import type { Project } from '@/shared/model'
 import {
   workspaceAgentRequest,
   type WorkspaceAgentReply,
   type WorkspaceAgentRequest,
   type WorkspaceReplyListener,
-} from '@/shared/workspace-agent'
-import type { AiSettings } from '@/shared/annotations'
-import { reasoningParams } from '@/shared/chat-profiles'
+} from '@/shared/agent/workspace-agent'
+import type { AiSettings } from '@/shared/review/annotations'
+import { reasoningParams } from '@/shared/agent/chat-profiles'
 import {
   guideIllustrations,
   boardItems,

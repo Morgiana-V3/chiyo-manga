@@ -3,7 +3,7 @@ import tseslint from 'typescript-eslint'
 import vue from 'eslint-plugin-vue'
 import prettier from 'eslint-config-prettier'
 
-import * as chiyo from './scripts/lint-rules.mjs'
+import * as chiyo from './scripts/check/lint-rules.mjs'
 
 export default tseslint.config(
   { ignores: ['out/**', 'node_modules/**', 'release/**'] },

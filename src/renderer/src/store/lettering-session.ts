@@ -1,9 +1,9 @@
 /** 统一管理跨页面保留的台词、脚本草稿和校对筛选，提交回执只消费当次提交的版本。 */
 import { computed, reactive, ref, shallowRef, shallowReadonly } from 'vue'
 
-import { letteringValues } from '@/shared/lettering'
+import { letteringValues } from '@/shared/lettering/dialogue'
 import type { Page, Project, ScriptEdit, TextDrafts } from '@/shared/model'
-import { reviewKey, sameFields, type ReviewEdit } from '@/renderer/src/service/lettering-review'
+import { reviewKey, sameFields, type ReviewEdit } from '@/renderer/src/service/lettering'
 
 type PendingDrafts = { lettering: ReviewEdit[]; scripts: ScriptEdit[] }
 

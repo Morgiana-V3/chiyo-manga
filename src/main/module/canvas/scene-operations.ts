@@ -2,8 +2,8 @@
 import { z } from 'zod'
 
 import { UserIssue } from '@/shared/outcome'
-import { boardCoordinate } from '@/shared/board'
-import { stagePlacementSchema } from '@/shared/stage-model'
+import { boardCoordinate } from '@/shared/board/element'
+import { stagePlacementSchema } from '@/shared/stage/stage-model'
 import {
   actorHeading,
   actorSchema,
@@ -11,8 +11,8 @@ import {
   initialBlocking,
   maxActors,
   type BlockingLayout,
-} from '@/shared/scene-blocking'
-import { maxObstacles, obstacleSchema, obstacleTypes } from '@/shared/scene-obstacles'
+} from '@/shared/blocking/scene-blocking'
+import { maxObstacles, obstacleSchema, obstacleTypes } from '@/shared/blocking/scene-obstacles'
 import {
   cameraSetupSchema,
   lensSchema,
@@ -21,7 +21,7 @@ import {
   wrapYaw,
   type CameraScene,
   type Lens,
-} from '@/shared/camera-stage'
+} from '@/shared/camera/camera-stage'
 
 const actor = actorSchema.shape
 const obstacle = obstacleSchema.shape

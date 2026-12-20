@@ -2,9 +2,9 @@
 
 import { z } from 'zod'
 
-import { emptyBalloonSchema } from '@/shared/empty-balloon'
-import { cameraSchema } from '@/shared/shot-camera'
-import { footingSchema, groundPlaneSchema } from '@/shared/standing-guide'
+import { emptyBalloonSchema } from '@/shared/lettering/empty-balloon'
+import { cameraSchema } from '@/shared/camera/shot-camera'
+import { footingSchema, groundPlaneSchema } from '@/shared/asset/standing-guide'
 
 import { pageAnnotationSchema } from './annotation'
 import { blockingLinkSchema, blockingLayoutSchema } from './blocking'

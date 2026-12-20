@@ -1,7 +1,7 @@
 /** 构造旧版采样修复数据，验证加载与导出。 */
 import type { Asset, Layer } from '@/shared/model'
-import type { Point } from '@/shared/panel-geometry'
-import type { ImageMask } from '@/shared/regions'
+import type { Point } from '@/shared/panel/panel-geometry'
+import type { ImageMask } from '@/shared/artwork/regions'
 
 export type Sample = NonNullable<Layer['sample']>
 export type Offset = Pick<Sample, 'dx' | 'dy'>

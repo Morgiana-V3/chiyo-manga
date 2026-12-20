@@ -5,10 +5,10 @@ import { readFile } from 'node:fs/promises'
 import { readBoundedResponse, cancelResponse } from '@/main/lib/http'
 import { networkLimits, mediaLimits } from '@/main/config/limits'
 import { UserIssue } from '@/shared/outcome'
-import { ownerAnnotation } from '@/shared/board'
-import type { AiSettings, PageAnnotation } from '@/shared/annotations'
+import { ownerAnnotation } from '@/shared/board/element'
+import type { AiSettings, PageAnnotation } from '@/shared/review/annotations'
 import type { Layer, Page, Project } from '@/shared/model'
-import { panelVertices, type Point } from '@/shared/panel-geometry'
+import { panelVertices, type Point } from '@/shared/panel/panel-geometry'
 
 export type RenderPanelInk = (pageId: string, panelId: string) => Promise<Buffer>
 

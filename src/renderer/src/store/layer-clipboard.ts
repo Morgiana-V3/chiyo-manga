@@ -2,7 +2,7 @@
 import { computed, shallowRef, watch } from 'vue'
 
 import { activePage, type Project } from '@/shared/model'
-import { captureLayer, createPasteAction, type LayerCopy } from '@/shared/layer-copy'
+import { captureLayer, createPasteAction, type LayerCopy } from '@/shared/layer/layer-copy'
 import {
   editorSession,
   editorFeedback,

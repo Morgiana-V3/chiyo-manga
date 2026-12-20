@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 
-import { guideFile, type ComicGuide } from '@/shared/comic-guides'
+import { guideFile, type ComicGuide } from '@/shared/library/comic-guides'
 
 /**
  * 读取指导案例中用于比较修改前后效果的插图。

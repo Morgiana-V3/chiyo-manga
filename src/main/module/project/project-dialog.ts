@@ -6,14 +6,14 @@ import { z } from 'zod'
 
 import { fileLimits } from '@/main/config/limits'
 import { UserIssue } from '@/shared/outcome'
-import { fileDecision, type FileDecision, type FileReview } from '@/shared/file-review'
+import { fileDecision, type FileDecision, type FileReview } from '@/shared/desktop/file-review'
 import { createProject } from '@/shared/model'
 import { failureService } from '@/main/lib/failure'
+import { RecentProjects } from '@/main/module/project/recovery/recent-projects'
+import { productionPath } from '@/main/module/project/resource/production-paths'
+import { ProjectFileChanged } from '@/main/module/project/archive/project-file'
+import { TextDraftRecovery } from '@/main/module/project/recovery/text-draft-recovery'
 
-import { RecentProjects } from './recent-projects'
-import { productionPath } from './production-paths'
-import { ProjectFileChanged } from './project-file'
-import { TextDraftRecovery } from './text-draft-recovery'
 import type { DesktopContext } from './desktop-context'
 
 const uuid = z.string().uuid()

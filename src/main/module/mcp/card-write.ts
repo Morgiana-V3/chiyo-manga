@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
 import { UserIssue } from '@/shared/outcome'
-import { findCanvasBoard } from '@/shared/board'
+import { findCanvasBoard } from '@/shared/board/element'
 import type { ProjectStore } from '@/main/module/project'
 import { canvasActions, operation } from '@/main/module/canvas'
 

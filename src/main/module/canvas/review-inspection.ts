@@ -2,12 +2,17 @@
 import sharp from 'sharp'
 
 import { UserIssue } from '@/shared/outcome'
-import { findCanvasBoard, type BoardElement } from '@/shared/board'
-import { visiblePrintLayers } from '@/shared/layers'
-import { reviewProgress, reviewRows, reviewTarget, type ReviewCard } from '@/shared/page-review'
-import { reviewContext } from '@/shared/review-context'
-import { linkedPageSequences } from '@/shared/linked-pages'
-import { readingPanels } from '@/shared/panel-order'
+import { findCanvasBoard, type BoardElement } from '@/shared/board/element'
+import { visiblePrintLayers } from '@/shared/layer/layers'
+import {
+  reviewProgress,
+  reviewRows,
+  reviewTarget,
+  type ReviewCard,
+} from '@/shared/review/page-review'
+import { reviewContext } from '@/shared/review/review-context'
+import { linkedPageSequences } from '@/shared/book/linked-pages'
+import { readingPanels } from '@/shared/panel/panel-order'
 import type { Project } from '@/shared/model'
 
 export type RenderReviewPage = (pageId: string) => Promise<string>

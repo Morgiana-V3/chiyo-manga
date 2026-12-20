@@ -1,9 +1,9 @@
 /** 校验对外编辑动作、批量画布步骤和本地文字草稿，提供可推导的动作类型。 */
 import { z } from 'zod'
 
-import { stageModelSchema } from '@/shared/stage-model'
-import { draftFrameSchema } from '@/shared/draft-schema'
-import { savedPanelTemplateSchema, templateIds } from '@/shared/panel-templates'
+import { stageModelSchema } from '@/shared/stage/stage-model'
+import { draftFrameSchema } from '@/shared/script/draft-schema'
+import { savedPanelTemplateSchema, templateIds } from '@/shared/panel/panel-templates'
 
 import { pageAnnotationSchema } from './annotation'
 import {

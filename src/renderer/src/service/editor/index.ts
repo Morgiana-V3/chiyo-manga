@@ -1,4 +1,4 @@
-/** 工作台编辑入口。会话和命令负责版本与顺序，页面、图层、素材与批注负责各自操作，反馈与审核负责临时界面。 */
+/** 编辑器唯一入口。根目录管理会话、命令和快照，project 负责工程与文件，page 负责画页编辑，feedback 管理提示、弹窗和审阅状态。 */
 export { editorSession, state, documentKey } from './session'
 export {
   editorDialog,
@@ -6,10 +6,16 @@ export {
   isAiSettingsOpen,
   aiSettingsTab,
   isMcpDialogOpen,
-} from './dialog'
-export { error, notice, confirmation, canUndoNotice, editorFeedback } from './feedback'
+} from '@/renderer/src/service/editor/feedback/dialog'
+export {
+  error,
+  notice,
+  confirmation,
+  canUndoNotice,
+  editorFeedback,
+} from '@/renderer/src/service/editor/feedback/notice'
 export { commandService } from './command'
-export { isSavingProject, documentService } from './document'
+export { isSavingProject, documentService } from '@/renderer/src/service/editor/project/document'
 export {
   page,
   selected,
@@ -19,7 +25,7 @@ export {
   activeRegionId,
   activeRegion,
   editorSelection,
-} from './selection'
+} from '@/renderer/src/service/editor/page/selection'
 export {
   annotatingCard,
   reviewingAnnotation,
@@ -27,10 +33,10 @@ export {
   manuscriptExportFormat,
   candidateReview,
   editorReview,
-} from './review'
+} from '@/renderer/src/service/editor/feedback/review'
 export { cloneEditorSnapshot } from './snapshot'
-export { layerService } from './layer'
-export { pageService } from './page'
-export { annotationService } from './annotation'
-export { thumbnailSize, assetUrl, assetService } from './asset'
-export { exportManuscript } from './export'
+export { layerService } from '@/renderer/src/service/editor/page/layer'
+export { pageService } from '@/renderer/src/service/editor/page/variant'
+export { annotationService } from '@/renderer/src/service/editor/page/annotation'
+export { thumbnailSize, assetUrl, assetService } from '@/renderer/src/service/editor/project/asset'
+export { exportManuscript } from '@/renderer/src/service/editor/project/export'

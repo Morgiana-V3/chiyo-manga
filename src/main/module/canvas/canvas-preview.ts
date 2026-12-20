@@ -6,7 +6,7 @@ import {
   outputAsset,
   isGenerationCard,
   type BoardElement as CanvasItem,
-} from '@/shared/board'
+} from '@/shared/board/element'
 import type { Project } from '@/shared/model'
 import type { ProjectStore } from '@/main/module/project'
 
